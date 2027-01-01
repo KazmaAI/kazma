@@ -88,7 +88,8 @@ def test_a_chat_app_approves_only_drafts_it_showed_to_their_end(chat, monkeypatc
         if fits:
             assert [d[-20:] for d in drafts if _squeezed(d) not in seen] == [], f"{app} approves a draft it did not show"
         else:
-            assert _squeezed(t("gateway.hitl.command_cut", lang)) in seen, f"{app} does not say where to approve it"
+            said = [_squeezed(t(f"gateway.hitl.whole_{how}", lang)).split("{mark}")[-1] for how in ("above", "not_confirmed")]
+            assert any(words in seen for words in said), f"{app} does not say where to approve it"
             how_much = _squeezed(t("gateway.hitl.clip_hidden", lang)).split("{shown}")
             assert re.search(r"[\d,]+".join(map(re.escape, how_much)), seen), f"{app} does not say how much is missing"
     said, recorder = _typed(monkeypatch, "/hitl approve thread~gate-1", card)

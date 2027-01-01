@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import sys
 from collections.abc import Callable
 from typing import Any
 
 from kazma_core.english_count import count_noun
-from kazma_core.security.approval_args import deny_only_when_cut, visible_marks
+from kazma_core.security.approval_args import deny_only_when_cut, redact_arguments, visible_marks
 
 from kazma_gateway.adapters.markup import card_message
 from kazma_gateway.approval_words import (BOTH, LANGS, as_written, button_labels, count, lang_of, plain_card, say,
@@ -399,6 +400,7 @@ EXEC_TOOLS = frozenset({
 #: reply instructions and the tool name.
 _ARGS_BUDGET = 3200
 _MULTI_BUDGET = 600
+WHOLE = sys.maxsize  # the room of a text nothing is left out of
 _PATCH_TOOLS = frozenset({"file_apply_patch", "file_apply_patch_set"})
 
 #: Tools whose payload arg is a DOCUMENT, not a decision.
@@ -553,13 +555,13 @@ def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
     return "\n".join(out)
 
 
-def _format_content_preview(tool: str, args: Any, lang: str = "en") -> str | None:
+def _format_content_preview(tool: str, args: Any, lang: str = "en", whole: bool = False) -> str | None:
     """Lead with the decision, then a readable excerpt, its words in *lang*.
     None → fall back.
 
     The decision for a write is *how much, to where*. The body is evidence you
     skim to recognise the document, so it is shown with real line breaks
-    rather than JSON-escaped onto one line.
+    rather than JSON-escaped onto one line. *whole*: all of it.
     """
     fields = _CONTENT_TOOLS.get(tool)
     if not fields or not isinstance(args, dict):
@@ -586,13 +588,13 @@ def _format_content_preview(tool: str, args: Any, lang: str = "en") -> str | Non
             continue
         lines.append(f"{k}: {v!r}")
 
-    shown = all_lines[:_CONTENT_PREVIEW_LINES]
+    shown = all_lines if whole else all_lines[:_CONTENT_PREVIEW_LINES]
     lines.append("")
     lines.append(say_key("gateway.hitl.content_first", lang, shown=len(shown),
                          lines=count("gateway.hitl.lines", len(all_lines))))
     for ln in shown:
         lines.append(
-            ln if len(ln) <= _CONTENT_LINE_CHARS
+            ln if whole or len(ln) <= _CONTENT_LINE_CHARS
             else ln[:_CONTENT_LINE_CHARS] + " …"
         )
     remaining = len(all_lines) - len(shown)
@@ -646,8 +648,6 @@ def _payload_command_cut(payload: dict[str, Any]) -> bool:
     publishes, at the budget the card uses (``_approval_prompt``): the card is drawn again
     from the payload, as every press is judged on the live card. Blocking
     (the card's code-exec note reads settings): run it in a thread."""
-    from kazma_core.security.approval_args import redact_arguments
-
     lang = lang_of(payload)
     tools = payload.get("tools")
     if isinstance(tools, list) and len(tools) > 1:
@@ -737,6 +737,15 @@ def _payload_follow_clipped(payload: dict[str, Any]) -> bool:
     return _is_follow_tool(name) and len(lines) > _ARGS_BUDGET
 
 
+def _call_text(name: str, call: dict[str, Any], lang: str, *, budget: int) -> str:
+    """One call as its card shows it: the login list it came with, else its arguments, credentials masked."""
+    supplied = call.get("login_lines")
+    if isinstance(supplied, str) and supplied.strip():
+        return _clip_to_budget(name, supplied, budget, lang=lang)
+    args = redact_arguments(name, call.get("args") or call.get("arguments") or {})
+    return _format_args_for_approval(name, args, budget=budget, lang=lang)
+
+
 def _format_args_for_approval(
     tool: str, args: Any, *, budget: int = _ARGS_BUDGET, lang: str = "en"
 ) -> str:
@@ -767,13 +776,13 @@ def _format_args_for_approval(
     else:
         preview = _format_patch_preview(tool, args, lang=lang)
         if preview is None:
-            preview = _format_content_preview(tool, args, lang=lang)
+            preview = _format_content_preview(tool, args, lang=lang, whole=budget == WHOLE)
         if preview is not None:
             text = preview
         else:
             try:
                 text = json.dumps(args, ensure_ascii=False, indent=2, default=str)
-            except Exception:  # noqa: BLE001
+            except (TypeError, ValueError, RecursionError):
                 text = str(args)
     # A character the chat app would not draw, or would draw in another
     # order (a right-to-left override), is shown as a mark, and the card
@@ -891,7 +900,7 @@ def _build_approval_prompt(
     payload: dict[str, Any],
     thread_id: str,
     *,
-    platform: str = "telegram",
+    platform: str = "telegram", cut_why: str = "",
 ) -> dict[str, Any]:
     """Build the approval prompt text + platform-specific interactive controls.
 
@@ -906,7 +915,7 @@ def _build_approval_prompt(
     both when it has none (``approval_words``). ``text`` is what a person reads,
     ``card`` the same with the call's own words marked (``adapters.markup.card_message``).
     """
-    out = _approval_prompt(payload, thread_id, platform=platform)
+    out = _approval_prompt(payload, thread_id, platform=platform, cut_why=cut_why)
     answerers = [str(a) for a in payload.get("answered_by") or () if a]
     asker = str(payload.get("asker") or "")
     if answerers and asker and asker not in answerers:
@@ -917,7 +926,7 @@ def _build_approval_prompt(
     return {**out, "text": plain_card(out["text"]), "card": out["text"], "id": _gate_request_id(thread_id, payload)}
 
 
-def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str) -> list[str]:
+def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, *, budget: int = 0) -> list[str]:
     """S1-3: proposal-backed posts -- the STORED drafts this approval
     publishes, resolved server-side from the durable artifact store, their
     invisible characters shown as marks (2026-12). The user approves the
@@ -933,7 +942,7 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str) -> list[str]
             sources.append(payload["proposal"])
         if isinstance(tools, list):
             sources.extend(t["proposal"] for t in tools if isinstance(t, dict) and isinstance(t.get("proposal"), dict))
-        budget = _MULTI_BUDGET if isinstance(tools, list) and len(tools) > 1 else _ARGS_BUDGET
+        budget = budget or (_MULTI_BUDGET if isinstance(tools, list) and len(tools) > 1 else _ARGS_BUDGET)
         for proposal in sources:
             items = proposal.get("items") or []
             if not isinstance(items, list) or not items:
@@ -985,25 +994,20 @@ def _approval_prompt(
     payload: dict[str, Any],
     thread_id: str,
     *,
-    platform: str = "telegram",
+    platform: str = "telegram", cut_why: str = "",
 ) -> dict[str, Any]:
     """The card's text and controls, as everyone who may answer sees it."""
     request_id = _gate_request_id(thread_id, payload)
     lang = lang_of(payload)
     tool = str(payload.get("tool") or "")
-    args = payload.get("args", {})
     # Credentials never reach the chat-visible card (http_request's
     # Authorization header, MCP env keys, git token URLs, vault_store's
     # value): the one approval-card redactor, shared with the swarm bus's card
     # (audit 2026-11-10: this card's own exact-name list missed access_token,
     # client_secret, bot_token...).
-    from kazma_core.security.approval_args import redact_arguments
-
-    supplied = payload.get("login_lines")
-    if isinstance(supplied, str) and supplied.strip():
-        args_str = _clip_to_budget(str(tool or ""), supplied, _ARGS_BUDGET, lang=lang)
-    else:
-        args_str = _format_args_for_approval(tool, redact_arguments(tool, args), lang=lang)
+    args_str = _call_text(tool, payload, lang, budget=_ARGS_BUDGET)
+    cut_why = cut_why and _command_cut_words(lang, cut_why)
+    why_cut = cut_why or _command_cut_words(lang)
     tools = payload.get("tools") or []
     _public, _labels = _public_card(tool, tools, lang, card=payload)
     # "Asks you every time" is an always-ask tool's line; a card one-time
@@ -1026,23 +1030,18 @@ def _approval_prompt(
             "",
         ]
         chat_approve = not _forget_refused and not _draft_cut(proposal_lines)
-        why_multi = _forget_refused or ("" if chat_approve else _command_cut_words(lang))
+        why_multi = _forget_refused or ("" if chat_approve else why_cut)
         for i, item in enumerate(tools, 1):
             if not isinstance(item, dict):
                 continue
             tname = str(item.get("name") or item.get("tool") or "")
-            targs = redact_arguments(tname, item.get("args") or item.get("arguments") or {})
-            supplied = item.get("login_lines")
-            if isinstance(supplied, str) and supplied.strip():
-                tstr = _clip_to_budget(tname, supplied, _MULTI_BUDGET, lang=lang)
-            else:
-                tstr = _format_args_for_approval(tname, targs, budget=_MULTI_BUDGET, lang=lang)
+            tstr = _call_text(tname, item, lang, budget=_MULTI_BUDGET)
             if _follow_card_clipped(tname, tstr):
-                chat_approve = False
+                chat_approve, why_multi = False, why_multi or cut_why
             elif _command_card_cut(tname, tstr):
                 # A cut command is approved where it is read whole (2026-12).
                 chat_approve = False
-                why_multi = why_multi or _command_cut_words(lang)
+                why_multi = why_multi or why_cut
             if tname:
                 lines.append(f"{i}. {_tool_named(tname)}: {as_written(tstr)}")
             else:   # no name: the catalog's word, a line per language
@@ -1077,7 +1076,7 @@ def _approval_prompt(
     _command_cut = _command_card_cut(tool, args_str) or _draft_cut(proposal_lines)
     chat_approve = (not _follow_card_clipped(str(tool or ""), args_str) and not _forget_refused
                     and not _command_cut)
-    _why = _forget_refused or (_command_cut_words(lang) if _command_cut else "")
+    _why = _forget_refused or (why_cut if _command_cut else cut_why)
     text = _single_tool_card_text(
         tool, args_str, proposal_lines, request_id, _public, always=_always_tool and not _always_said,
         notes=_note_lines, approve=chat_approve, why=_why, lang=lang,
@@ -1085,11 +1084,11 @@ def _approval_prompt(
     return _card_with_buttons(platform, request_id, text, payload, _labels, approve=chat_approve)
 
 
-def _command_cut_words(lang: str) -> str:
-    """Where a cut command is approved, with the page's address on its own line when Kazma knows one."""
+def _command_cut_words(lang: str, why: str = "") -> str:
+    """Where a cut command is approved (*why*: what a card says of its whole text), with the page's address on its own line when Kazma knows one."""
     from kazma_core.swarm.approval_card import public_page
 
-    return "\n".join(filter(None, (say_key("gateway.hitl.command_cut", lang), public_page("/dashboard"))))
+    return "\n".join(filter(None, (why or say_key("gateway.hitl.command_cut", lang), public_page("/dashboard"))))
 
 
 def _card_with_buttons(platform: str, request_id: str, text: str, payload: dict[str, Any], labels: dict[str, Any],
