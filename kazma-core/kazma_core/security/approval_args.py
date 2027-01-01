@@ -369,9 +369,9 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     elif code:
         plain = quoted and bool(after(_IN_CODE))
     else:
-        # a shell that is not PowerShell runs what the variable holds
+        # a shell that is not PowerShell runs what the variable holds, which an option's name (--password) doesn't set
         variable = after(_VARIABLE) if quoted else None
-        plain = bool(after(_SETTING) or after(_LOGIN) or variable and not re.search(rf"(?<![$\w]){variable['name']}\b", text))
+        plain = bool(after(_SETTING) or after(_LOGIN) or variable and not re.search(rf"(?<![$\w-]){variable['name']}\b", text))
     return cut if plain else 0
 
 
