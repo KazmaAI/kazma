@@ -344,6 +344,11 @@ def _query_value(word: str, named: bool, requested: bool) -> bool:
     return word[0] == "*" or "/" not in word and mixed and (len(word) >= 16 if requested else named)
 
 
+def _has_label(found: re.Match[str], before: re.Match[str] | None) -> bool:
+    """Whether the hidden part's own label, or the name *before* it, says that it is a key."""
+    return bool(found["head"] and not found["member"] or before and _names_a_key(before["member"] or before["name"]))
+
+
 def _in_json(text: str, at: int, opened: int, mark: str) -> bool:
     """A bare double quote ends the double quotes around it, and the value at *at* is a word of its own."""
     return text[at] != (mark or " ") and (
@@ -377,8 +382,7 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     path, inside = "/" in word, opened >= 0 and (code or text[opened] != "#")  # in code the words of a string or comment
     mark = text[opened] if inside and not code else ""
     begins = not mark or not opened or text[opened - 1].isspace()  # without a shell a quote counts at a word's start alone
-    name = after(_NAME)
-    named = bool(found["head"] and not found["member"] or name and _names_a_key(name["member"] or name["name"]))
+    named = _has_label(found, after(_NAME))
     if after(_SIGN_IN) and text[cut:cut + 1] == "@" and (inside or not code):
         return cut
     if after(_QUERY) and (inside or not code):  # in a command ``x?token=...`` may be a file
