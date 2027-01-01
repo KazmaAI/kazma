@@ -670,8 +670,39 @@ def test_timeout_during_answer_check(monkeypatch, alerts, web_session, asked, an
     graph = build_graph(script)
     notice = _timed_out_text(TurnBudget(1, "env"), asked)
     expected = answer + "\n\n" + notice
-    app = run(run_agent_turn(graph=graph, thread_id="app", state=_turn_input("app", asked)))
-    frames = run(_web_segment(graph, "web", web_session, _turn_input("web", asked)))
+
+    async def run_checked(coro):
+        """The turn's own timer fires when the checked answer is saved and the next step thinks, however slow this PC is."""
+        loop = asyncio.get_running_loop()
+        real_call_later, real_think = loop.call_later, script.think
+        fired: list[Any] = []
+        waiting = asyncio.Event()
+
+        def hold_budget(delay, cb, *args, **kwargs):
+            if getattr(cb, "__qualname__", "").endswith("_budget_window.<locals>.fire"):
+                fired.append(cb)
+                return type("_Timer", (), {"cancel": lambda self: None})()
+            return real_call_later(delay, cb, *args, **kwargs)
+
+        async def wait_for_budget(_seconds):
+            script.events.append("thinking")
+            assert fired, "turn budget timer was not armed"
+            fired.pop()()
+            try:
+                async with asyncio.timeout(5):
+                    await waiting.wait()
+            except asyncio.CancelledError:
+                script.events.append("cancelled")
+                raise
+
+        loop.call_later, script.think = hold_budget, wait_for_budget
+        try:
+            return await coro
+        finally:
+            loop.call_later, script.think = real_call_later, real_think
+
+    app = run(run_checked(run_agent_turn(graph=graph, thread_id="app", state=_turn_input("app", asked))))
+    frames = run(run_checked(_web_segment(graph, "web", web_session, _turn_input("web", asked))))
     assert app.text == expected and sum(str(m["content"]).count(answer) for m in app.state["messages"]) == 1
     assert [d["notice"] for e, d in frames if e == "done"] == [notice]
     assert _reply_row(web_session)["content"] == expected

@@ -117,6 +117,24 @@ def test_a_space_with_nothing_connected_sees_nothing(vault, matrix, enforced) ->
         assert _seen() == {"imap": False, "address": "", "host": ""}
 
 
+def test_another_space_does_not_get_the_owners_default_provider(
+    vault, matrix, enforced, monkeypatch, tmp_path
+) -> None:
+    from kazma_skills.native.email_manager import credentials, router
+
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "microsoft")
+    with _owner():
+        assert router.resolve_provider("auto") == "microsoft"
+    with matrix.as_a():
+        assert router.resolve_provider("auto") == "sandbox"
+        assert router.get_backend("auto").name == "sandbox"
+        credentials.set_account_env("EMAIL_DEFAULT_PROVIDER", "imap")
+        assert router.resolve_provider("auto") == "imap"
+    with _owner():
+        assert router.resolve_provider("auto") == "microsoft"
+
+
 def test_control_the_install_scoped_names_as_they_were(vault, matrix, enforced, monkeypatch) -> None:
     """The names and environment as they were: A's connect overwrote the
     owner's mailbox, and B read A's."""

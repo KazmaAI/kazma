@@ -303,3 +303,53 @@ def test_the_launch_gate_catches_a_default_launch():
         {"x.py": 'cfg = {"proxy_headers": False}\nuvicorn.run(**cfg)\n'}) == []
     image = 'CMD ["python", "-m", "uvicorn", "kazma_ui.app:create_app", "--factory"]'
     assert _CLI_LAUNCH.search(image), "the image pattern must see a CLI launch"
+
+
+# -- the recipe with nginx in front (docker-compose.ha.yml) -------------------
+
+
+def _recipe() -> tuple[dict, str]:
+    import yaml
+
+    recipe = yaml.safe_load((REPO_ROOT / "docker-compose.ha.yml").read_text(encoding="utf-8"))
+    declared = recipe["services"]["kazma"]["environment"].get("KAZMA_TRUSTED_PROXIES", "")
+    return recipe, re.sub(r"^\$\{KAZMA_TRUSTED_PROXIES:-(.*)\}$", r"\1", declared)
+
+
+def test_the_recipe_names_its_nginx_by_one_address():
+    from ipaddress import ip_address, ip_network
+
+    recipe, declared = _recipe()
+    services = recipe["services"]
+    assert services["nginx"]["networks"] == {"edge": {"ipv4_address": declared}}
+    kazma = services["kazma"]["networks"]
+    assert set(kazma) == {"default", "edge"} and "networks" not in services["db"]
+    (network,) = recipe["networks"]["edge"]["ipam"]["config"]
+    hosts = list(ip_network(network["subnet"]).hosts())
+    # Not the first: that is the gateway, the address visitors arrive from.
+    assert {ip_address(declared), ip_address(kazma["edge"]["ipv4_address"])} <= set(hosts[1:])
+    assert declared != kazma["edge"]["ipv4_address"]
+
+
+def test_people_sign_in_through_the_recipes_nginx(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+
+    from kazma_ui.routes_direct.auth import register_auth_routes
+
+    _, declared = _recipe()
+    monkeypatch.setenv("KAZMA_TRUSTED_PROXIES", declared)
+    monkeypatch.setenv("KAZMA_SECRET", "s" * 32)
+    stub = SimpleNamespace(app=FastAPI())
+    register_auth_routes(stub)
+
+    def sign_in(peer: str) -> int:
+        client = TestClient(ForwardedHeadersMiddleware(stub.app), client=(peer, 40123))
+        return client.post("/api/auth/login", json={"secret": "s" * 32}, headers=FORWARDED).status_code
+
+    assert sign_in(declared or "10.231.77.2") == 200
+    assert sign_in("10.231.77.1") == 403  # its neighbours speak for nobody
+    probe = TestClient(ForwardedHeadersMiddleware(_probe_app()), client=(declared, 40123))
+    seen = probe.get("/probe", headers={"X-Forwarded-For": f"198.51.100.9, {VISITOR}"}).json()
+    assert (seen["client"], seen["peer_trust"]) == (VISITOR, False)

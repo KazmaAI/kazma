@@ -304,6 +304,7 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
         if result.get("status") == "ok":
             # A removed server's tools leave the agent now, not at the next start.
             stopped = await agent.stop_mcp_server(name)
+            agent.tools.mcp.stopped.discard(name)  # added again, it is a new server
             if stopped.get("status") != "ok":
                 logger.warning("[mcp_api] %s removed but still running: %s", name, stopped.get("error"))
         return result
