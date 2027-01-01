@@ -404,6 +404,8 @@ async def supervisor_node(
             "consecutive_tool_failures": 0,
             "consecutive_refusals": 0,
             "refused_signatures": [],
+            "cards_without_result": [],
+            "approval_stop": "",
             "tool_argument_rechecks": 0,
             "checked_answer": "",
             # What the last turn read from outside is not this turn's; a
@@ -1982,7 +1984,8 @@ async def supervisor_node(
         checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
     checked = state.get("checked_answer") if iteration else ""
-    if checked and any(m.get("role") == "user" for m in messages[before_steer:]):
+    if any(m.get("role") == "user" for m in messages[before_steer:]):
+        breaker_reset["cards_without_result"] = []  # the person spoke: their approvals count anew
         checked = breaker_reset["checked_answer"] = ""
 
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:

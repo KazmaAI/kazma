@@ -8,6 +8,7 @@ import logging
 import time
 from typing import Any
 
+from kazma_core.agent.approval_stop import ASK_THE_PERSON
 from kazma_core.agent.chat_reasoning import chat_reasoning_kwargs
 from kazma_core.agent.graph_helpers import (
     is_unusable_assistant_content,
@@ -21,6 +22,7 @@ from kazma_core.agent.plan_fence import (
 )
 from kazma_core.agent.source_grounding import with_source_grounding
 from kazma_core.agent.state import SupervisorState
+from kazma_core.agent.task_ledger import asks_at_the_end
 from kazma_core.llm_stream import invoke_llm_chat
 from kazma_core.memory.local_model import saw_turn, turn_route
 from kazma_core.observability.log_words import error_for_log
@@ -145,6 +147,8 @@ def _partial_notice(
     summary: str,
 ) -> str:
     """The one wording of a turn that ended without a finished answer."""
+    if state.get("approval_stop"):
+        return str(state["approval_stop"])  # the question its approvals ended with (approval_stop)
     cause, remedy = _stop_cause(state, max_hit=max_hit, junk_final=junk_final)
     summary = f", and {summary}" if summary else ""
     return f"⚠️ Partial result: {cause}{summary}. {_what_ran(state, messages)} {remedy}"
@@ -491,7 +495,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                         "the user can ask for.\n"
                         "- Start with a one-line status (done / partial / blocked).\n"
                         "- Match the user's language (Arabic if they wrote Arabic)."
-                    ),
+                    ) if not state.get("approval_stop") else ASK_THE_PERSON,
                 }
                 _synth_started = time.monotonic()
                 saw_turn(route, _llm)
@@ -508,6 +512,8 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                 if _content.strip() and not is_unusable_assistant_content(_content):
                     # Prefer synthesis as the terminal message; keep prior
                     # drafts in history but surface the complete answer last.
+                    if state.get("approval_stop") and not asks_at_the_end(_content):
+                        _content = f"{_content}\n\n{state['approval_stop']}"
                     messages.append({"role": "assistant", "content": _content})
                     logger.info(
                         "[Respond] Synthesized final answer (%d chars, prior_draft=%d)",

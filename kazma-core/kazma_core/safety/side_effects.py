@@ -40,7 +40,7 @@ __all__ = [
     "ToolEffectProfile", "get_effect_profile", "classify_mcp_tool_effect",
     "DESTINATIONS", "MCP_DESTINATION_FIELDS", "REACH", "destination_defaults",
     "command_segments", "git_write_call", "destination_fields", "is_plain_read", "is_read_only", "reach",
-    "read_only_arguments", "requires_semantic_check",
+    "leaves_result", "read_only_arguments", "requires_semantic_check",
     "requires_security_approval", "without_write_arguments", "writes_only_working_state",
 ]
 
@@ -802,6 +802,52 @@ def _destinations_declared(tool_name: str) -> bool:
     if reach(tool_name, step_kind="external") != Reach.OUTSIDE:
         return True
     return destination_fields(tool_name) is not None
+
+
+#: Tools that write or act by their register and leave nothing the person asked for (:func:`leaves_result`).
+NO_RESULT = frozenset({
+    "request_path_access", "memory_store",  # opens a folder; a note Kazma keeps for later
+    "download_image", "x_download_media", "read_url_to_file",  # fetch from the web
+    "generate_image", "generate_ui_mockup",  # a picture counts once it is sent or posted
+    "x_upload_media", "send_approval_request",  # X shows nothing until a post uses the file; a question is no result
+    "dispatch_swarm", "handoff_to_worker", "start_deep_research",  # hand the work on; its result comes later
+})
+
+#: The same for a tool no register names (an MCP server's), by the words of its name.
+_NO_RESULT_WORDS = frozenset({
+    "auth", "browser", "click", "command", "connect", "crawl", "download", "eval", "evaluate", "exec", "execute",
+    "fetch", "login", "navigate", "request", "run", "scrape", "screenshot", "shell",
+})
+
+
+def _result_by_register(tool_name: str) -> bool | None:
+    """:func:`leaves_result` as the registers say it; None when none does
+    (never for a tool of ``TOOL_TIERS``: ``tests/test_stop_after_five_approvals.py``)."""
+    effect = get_effect_profile(tool_name).effect
+    if (tool_name in NO_RESULT or TOOL_TIERS.get(tool_name) == "read"
+            or effect in (EffectKind.READ, EffectKind.WORKING_STATE, EffectKind.EXEC)
+            or (tool_name in _PROF and effect == EffectKind.NONE)):
+        return False
+    if effect in _LOCAL_EFFECTS or effect in (EffectKind.OUTBOUND, EffectKind.IDENTITY):
+        return True
+    # Delegation, and a tool known by its tier alone: by where its writes land.
+    from kazma_core.store_registry import TOOL_WRITES
+
+    write = TOOL_WRITES.get(tool_name)
+    return None if write is None else any(
+        target not in ("none", "host") for group in write.groups() for target in group.targets)
+
+
+def leaves_result(tool_name: str, arguments: Any = None) -> bool:
+    """Whether a call of *tool_name* that succeeded left something the person asked for: a file, a sent
+    message, a booked entry, a commit (``agent.approval_stop``). What nothing can judge counts as one."""
+    known = git_write_call(tool_name, arguments) or _result_by_register(tool_name)
+    if known is not None:
+        return known
+    from kazma_core.mcp.manager import _READ_VERBS, _leaf_words
+
+    words = _leaf_words(tool_name)
+    return bool(words) and words[0] not in _READ_VERBS and _NO_RESULT_WORDS.isdisjoint(words)
 
 
 def requires_semantic_check(tool_name: str, *, enabled: bool = True) -> bool:
