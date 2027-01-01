@@ -2145,7 +2145,6 @@ class SecretVault:
             return
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
-            end = "ROLLBACK"
             try:
                 first = at_start and self._conn.execute(
                     "INSERT OR IGNORE INTO vault_meta (key, value) VALUES (?, ?)",
@@ -2155,9 +2154,10 @@ class SecretVault:
                         "INSERT INTO vault_meta (key, value) SELECT ?, ? WHERE EXISTS "
                         "(SELECT 1 FROM secrets WHERE name = ?) ON CONFLICT(key) DO UPDATE "
                         "SET value = excluded.value WHERE NOT ?", (_PLACE_META + name, place, name, at_start))
-                end = "COMMIT"
-            finally:
-                self._conn.execute(end)
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
 
     def place_of(self, name: str) -> str:
         """The digest of the address the key *name* was typed for, "" when none is remembered."""
