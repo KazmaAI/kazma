@@ -14,6 +14,7 @@ the Arabic page mirrors the layout. On a phone the buttons are always there.
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -100,7 +101,9 @@ def _open(p, harness: Harness, lang: str, sid: str, phone: bool = False):
 def test_the_avatar_sits_at_the_bubble_foot(harness: Harness, lang: str) -> None:
     from playwright.sync_api import sync_playwright
 
+    years = {time.localtime().tm_year}
     sid = _plant()
+    years.add(time.localtime().tm_year)  # the message was written in one of them
     with sync_playwright() as p:
         browser, page, errors = _open(p, harness, lang, sid)
         try:
@@ -120,7 +123,8 @@ def test_the_avatar_sits_at_the_bubble_foot(harness: Harness, lang: str) -> None
     assert rest["timeTop"] >= rest["avatarBottom"] - 1, rest
     assert abs(rest["timeCentre"] - rest["avatarCentre"]) <= 2, rest
     assert float(rest["timeSize"].rstrip("px")) < 12, rest
-    assert "2026" in rest["title"] or "٢٠٢٦" in rest["title"], rest
+    title = rest["title"].translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    assert any(str(year) in title for year in years), rest
     assert rest["actions"] == "0" and hover["actions"] == "1", (rest, hover)
     assert not rest["authorTag"], "a name shows only in a shared space"
     if lang == "ar":
