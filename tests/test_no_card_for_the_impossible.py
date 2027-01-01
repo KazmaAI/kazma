@@ -117,6 +117,7 @@ def test_in_a_chat_a_call_that_can_work_still_asks(host, tool, args):
     ([("file_write", {"path": f"{n}.md"}) for n in range(9)], 6),
     ([("browser_navigate", {"url": f"file:///{n}"}) for n in range(9)], 6),
     ([("browser_navigate", {"url": f"http://localhost:{n + 1}"}) for n in range(9)], 6),
+    ([("file_write", {"path": ABROAD, "content": f"{n}"}) for n in range(9)], 6),
     ([("python_exec", {"code": f"{n}\nfrom reportlab.pdfgen import canvas"}) for n in range(9)], 6),
     ([("generate_image", {"prompt": f"{n}" * 1200}) for n in range(1, 10)], 6),
 ])
@@ -140,6 +141,16 @@ def test_a_hook_that_puts_the_call_right_has_its_say_first(host, monkeypatch, to
     for matcher, ran in ("another_tool", 0), (tool, 1):
         monkeypatch.setattr(tool_hooks, "_pre_hooks", [(matcher, lambda _event: {"updatedInput": put_right})])
         assert len(_chat((tool, args), outside=False)[2]) == ran
+
+
+def test_a_hook_does_not_loosen_what_the_host_refuses(host, monkeypatch):
+    """It is refused before the hook is waited for: no card, and nothing runs."""
+    from kazma_core.agent import tool_hooks
+
+    monkeypatch.setenv("KAZMA_HOST_SHELL", "0")
+    monkeypatch.setattr(tool_hooks, "_pre_hooks", [("*", lambda _event: {"decision": "allow"})])
+    cards, said, ran = _chat(("shell_exec", {"command": "git status"}))
+    assert (cards, len(said), ran) == ([], 1, []) and "no approval was asked" in said[0]
 
 
 @pytest.mark.parametrize("address", ["javascript:alert(1)", "data:text/html,x", "file:///G:/x.html", "http://[::1]/"])
