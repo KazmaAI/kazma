@@ -234,7 +234,8 @@ TABLE_RULES: dict[tuple[str, str], TableRule] = {
     # Undo copies of files, by the folder they were edited in: the space's own
     # folder's are its files' words (2026-12: they outlived its erase).
     ("file_checkpoints.db", "file_checkpoints"): TableRule("folder", column="workspace_root"),
-    ("vault.db", "vault_meta"): _keep("the vault's own salt and version"),
+    ("vault.db", "vault_meta"): _keep(
+        "the vault's own salt and version, and a digest of the address each of the install's keys is used at"),
     # A repeat card's answers carry the space of the receipts they answer
     # (effect_journal.record_answer): a space's count, export and erase take them.
     ("tool_effects.db", "tool_effect_answers"): TableRule("column", column="space"),

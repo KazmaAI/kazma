@@ -48,6 +48,7 @@ from kazma_core.config_availability import (
 )
 from kazma_core.db import availability as _availability
 from kazma_core.diagnostic_scope import refuse_write, writes_suppressed
+from kazma_core.security.key_places import note_saved
 from kazma_core.security.url_credentials import (
     mask_urls_in_text,
     url_has_credentials,
@@ -1555,6 +1556,15 @@ class ConfigStore(_ChangeNotices):
             # alive while the next attempt tries the same database.
             self.close()
             raise
+
+    def _announce(self, keys: Iterable[str] | None) -> None:
+        if not _CARRIED_POINTERS.get():
+            try:
+                note_saved(self, keys)
+            except Exception:  # the write has committed, as for a listener
+                logger.warning("[ConfigStore] Where a saved key is used could not be written down; "
+                               "a restore may ask for that key again", exc_info=True)
+        super()._announce(keys)
 
     def _use_postgres(self) -> bool:
         try:

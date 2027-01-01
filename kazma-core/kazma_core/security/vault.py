@@ -255,6 +255,9 @@ class VaultScopeError(PermissionError):
 #: once its oldest rows prove the key (S1-33 review, 2026-12-02).
 _KEY_CHECK_META = "key_check"
 _KEY_CHECK_TEXT = "kazma vault key check v1"
+#: ``vault_meta`` rows: where each key is used (``security.key_places``), and when the older keys' were written.
+_PLACE_META = "place:"
+_PLACES_NOTED_META = "places_noted"
 
 #: The key states in which the vault seals nothing and rewrites no copy.
 _KEY_REFUSED = frozenset({"wrong", "undecided"})
@@ -2131,6 +2134,36 @@ class SecretVault:
             "tenant_scope(...) or read through retrieve_scoped().",
             name, shown,
         )
+
+    # ── Where each key is used (security.key_places) ────────────────────
+
+    def note_places(self, places: dict[str, str], *, at_start: bool = False) -> None:
+        """Remember, for each name in *places* that this vault holds, the
+        digest of the address its key was typed for. *at_start*: only where
+        none is remembered, and only once in a vault's life."""
+        if writes_suppressed() or not self.key_proven():
+            return
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            end = "ROLLBACK"
+            try:
+                first = at_start and self._conn.execute(
+                    "INSERT OR IGNORE INTO vault_meta (key, value) VALUES (?, ?)",
+                    (_PLACES_NOTED_META, datetime.now(UTC).isoformat())).rowcount
+                for name, place in places.items() if first or not at_start else ():
+                    self._conn.execute(
+                        "INSERT INTO vault_meta (key, value) SELECT ?, ? WHERE EXISTS "
+                        "(SELECT 1 FROM secrets WHERE name = ?) ON CONFLICT(key) DO UPDATE "
+                        "SET value = excluded.value WHERE NOT ?", (_PLACE_META + name, place, name, at_start))
+                end = "COMMIT"
+            finally:
+                self._conn.execute(end)
+
+    def place_of(self, name: str) -> str:
+        """The digest of the address the key *name* was typed for, "" when none is remembered."""
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM vault_meta WHERE key = ?", (_PLACE_META + name,)).fetchone()
+        return str(row["value"]) if row else ""
 
     def describe_secret(self, name: str) -> list[dict[str, Any]]:
         """Per-scope facts about `name` WITHOUT returning the secret.
