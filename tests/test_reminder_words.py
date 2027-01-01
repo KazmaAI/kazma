@@ -101,10 +101,10 @@ def test_non_times():
     for text in (
         "one of the days", "the second day", "two-day trip in May", "three cats", "a couple of people", "after five calls", "six",
         "in ten places", "forty-five pages", "one daytime trip",
-        "مرة ثانية", "ثلاث بنات", "عشرة كتب", "بعد خمس مكالمات", "اثنين", "عشرين شخص", "نص ريال", "ربع دينار", "أحد عشر بيت", "ثلاث ساعاتية",
+        "مرة ثانية", "ثلاث بنات", "عشرة كتب", "بعد خمس مكالمات", "اثنين", "عشرين شخص", "نص ريال", "ربع دينار", "أحد عشر بيت", "ثلاث ساعاتية", "يوم الاثنين",
     ):
         assert not resolve_remind(text, request_at=NOW).time_expressions, text
-    for text, hours in (("for two people in 3 days", 72), ("after three hours", 3), ("after an hour", 1), ("an hour and a half", 1.5), ("يوم الاثنين", 24)):
+    for text, hours in (("for two people in 3 days", 72), ("after three hours", 3), ("after an hour", 1), ("an hour and a half", 1.5), ("ذكرني يوم واحد", 24)):
         assert resolve_remind(text, request_at=NOW).fire_at == NOW + timedelta(hours=hours)
     assert resolve_remind("a day before", request_at=NOW).time_expressions[0].lead == timedelta(days=1)
 

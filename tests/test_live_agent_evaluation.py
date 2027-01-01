@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -169,3 +170,25 @@ def test_isolated_worker_runs_native_provider_http_path(case, monkeypatch, tmp_p
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("module,name", [("live_eval", "write_report"), ("x_shadow", "_write")])
+def test_a_report_is_written_whole_and_touches_no_other_file(tmp_path, monkeypatch, module, name):
+    import importlib
+
+    write = getattr(importlib.import_module(f"scripts.{module}"), name)
+    report, neighbour = tmp_path / "new" / "report.json", tmp_path / "new" / "report.json.writing"
+    write(report, {"answer": "\u0646\u0639\u0645"})
+    neighbour.write_text("somebody else's", encoding="utf-8")
+    write(report, {"answer": 2})
+    assert json.loads(report.read_text(encoding="utf-8")) == {"answer": 2}
+    assert neighbour.read_text(encoding="utf-8") == "somebody else's"
+
+    def full(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError, match="disk full"):
+        write(report, {"answer": 3})
+    assert json.loads(report.read_text(encoding="utf-8")) == {"answer": 2}
+    assert sorted(p.name for p in report.parent.iterdir()) == ["report.json", "report.json.writing"]

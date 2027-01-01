@@ -225,9 +225,9 @@ A chat you keep out of memory does neither. When a long chat is trimmed, the sum
 
 **Fix:** `pip install -e ".[rag]"`. The embedder (local `BAAI/bge-m3` by default) loads on first use; check the boot log for `[Memory] V2 embedder ready`. If remote embeddings are configured (`memory.embedding.provider: openai-compatible`), verify the API key + `base_url`.
 
-### 2.3 Embedding dimension mismatch (cosmetic)
+### 2.3 Embedding dimensions
 
-`kazma.yaml` declares `storage.vector_dim: 384`, but the default model (`BAAI/bge-m3`) is **1024-d**. This value is informational; V2's `vector_engine.py` compares vectors by their real length. Don't rely on the config value for dimension logic.
+Check that `memory.embedding.dim` matches your embedding model. The default model (`BAAI/bge-m3`) produces vectors with 1024 dimensions.
 
 ### 2.4 Previously-documented V1 bugs (historical)
 

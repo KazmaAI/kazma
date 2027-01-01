@@ -58,6 +58,8 @@ MADE: dict[str, str] = {
         "own sign-in: a document restore lists the document tables of its target, no row of any table",
     "kazma-core/kazma_core/migration/exporter.py::_export_postgres_document_content":
         "own sign-in: a migration bundle carries every space's documents, as the owner",
+    "kazma-core/kazma_core/config_store.py::keep_rows_of_a_dump":
+        "own sign-in: an import takes sessions and approvals out of the restored settings, as the owner",
     "kazma-core/kazma_core/migration/pg_bridge.py::_create_kazma_functions":
         "own sign-in: a restore makes Kazma's database functions before its tables",
     "kazma-core/kazma_core/db/pg_backup.py::revoke_public_execute":

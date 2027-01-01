@@ -21,17 +21,11 @@ from typing import Any
 
 
 def _write(path: Path, document: Any) -> None:
+    from kazma_core.atomic_files import atomic_write_text
+
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".writing")
-    try:
-        with temporary.open("w", encoding="utf-8", newline="\n") as output:
-            json.dump(document, output, ensure_ascii=False, indent=2)
-            output.write("\n")
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write_text(path, json.dumps(document, ensure_ascii=False, indent=2) + "\n")
 
 
 def _copy_database(source: Path, destination: Path) -> None:

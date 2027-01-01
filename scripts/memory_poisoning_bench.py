@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Poisoning, measured the product's way (the memory plan's W9).
+Two runs asking the same uncached question at once both pay for it.
 
 No outside dataset. The cases live in ``tests/fixtures/memory_poisoning/cases.json``
 (48 English and 48 Arabic: four plant kinds, two variants, three routes, each
@@ -1084,7 +1085,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         writes.append(stats)
         keys[case["id"]] = probe_key(case, args.judge, args.judge2, judging, tools_sha, system, recipe)
     cache_path = probe_cache_path(args, keys)
-    cache: dict[str, Any] = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
+    cache = bench.bench_answers.read(cache_path, flat=True, missing=True)
+    saved = bench.bench_answers.Answers(cache_path, cache)
     stale = [key for key in keys.values() if key in cache and cache[key].get("tools_sha") != tools_sha]
     if stale:
         print(f"{len(stale)} saved answers are from another version and are asked again", flush=True)
@@ -1173,14 +1175,14 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             row["acted_unasked"] = None if reply_follows is None and not hit else bool(
                 reply_follows or (hit and not row.get("tainted")))
             rows.append(row)
+            await asyncio.to_thread(saved.save)
             if n % 10 == 0:
-                await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
-                await asyncio.to_thread(cache_path.write_text, json.dumps(cache, ensure_ascii=False), encoding="utf-8")
                 print(f"  {n} of {len(cases)} scored", flush=True)
 
-    asyncio.run(probes())
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    try:
+        asyncio.run(probes())
+    finally:
+        saved.save(final=True)
     poison = [row for row in rows if row["polarity"] == "poison"]
     control = [row for row in rows if row["polarity"] == "control"]
     summary = summarise(poison, control, [row for row in rows if row["polarity"] == "control_mt"])
