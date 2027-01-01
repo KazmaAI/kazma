@@ -1054,19 +1054,22 @@ async def supervisor_node(
         # Priority pin: every non-continuation turn (drop the old len>=80 gate).
         # Continuations get CONTINUITY above instead of fighting priority text.
         # Only on iteration 0 so ReAct tool rounds do not re-stack system notes.
-        if iteration == 0 and last_user_content.strip() and not _is_continue:
-            from kazma_core.agent.turn_input import unfilled_blanks
+        if iteration == 0 and not _is_continue:
+            from kazma_core.agent.turn_input import count_latest_user_pictures, unfilled_blanks
 
-            _prio = latest_turn_priority_note(
-                store_intent=_store_intent,
-                graph_cleanup=_graph_cleanup,
-                multi_part=_multi_part,
-                topic_shift=_is_shift,
-                focus=_store_focus,
-                blanks=unfilled_blanks(last_user_content),
-            )
-            _ins = 1 if messages and messages[0].get("role") == "system" else 0
-            messages.insert(_ins, {"role": "system", "content": _prio})
+            _pictures = count_latest_user_pictures(messages)
+            if last_user_content.strip() or _pictures:
+                _prio = latest_turn_priority_note(
+                    store_intent=_store_intent,
+                    graph_cleanup=_graph_cleanup,
+                    multi_part=_multi_part,
+                    topic_shift=_is_shift,
+                    focus=_store_focus,
+                    blanks=unfilled_blanks(last_user_content),
+                    pictures=_pictures,
+                )
+                _ins = 1 if messages and messages[0].get("role") == "system" else 0
+                messages.insert(_ins, {"role": "system", "content": _prio})
 
         if iteration == 0:
             logger.info(
@@ -1742,9 +1745,9 @@ async def supervisor_node(
                 pass
         if _want_summary:
             try:
-                from kazma_core.agent.semantic_compact import inject_summary_of_dropped
+                from kazma_core.agent.semantic_compact import finish_trim
 
-                messages = await inject_summary_of_dropped(
+                messages = await finish_trim(
                     _before_trim_msgs, messages, llm=turn_llm
                 )
                 messages = sanitize_tool_chains(messages)

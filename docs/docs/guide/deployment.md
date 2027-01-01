@@ -85,6 +85,10 @@ the stopped owner on the same local state, keep verified backups, and
 qualify restore before replacing its host. PostgreSQL alone does not make
 the whole framework safe for multiple active runtimes.
 
+The recipe names its nginx in `KAZMA_TRUSTED_PROXIES`, by one fixed address.
+With a load balancer in front of nginx, name both in `.env`:
+`KAZMA_TRUSTED_PROXIES=10.231.77.2,<the load balancer's address>`.
+
 Readiness requires settings, database, registry, agent, provider and a graph
 bound to its initialized saver. Optional failures remain visible. Add
 deployment dependencies in the configuration:

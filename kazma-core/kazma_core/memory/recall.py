@@ -2447,7 +2447,7 @@ def _with_the_rest(hits: list[RecallHit], rows: dict[str, Any], limit: int) -> l
     for hit in hits[limit:]:
         of = first.get(_event_of(rows.get(hit.id)))
         if of is not None:
-            of.metadata["more"] = int(of.metadata.get("more") or 0) + 1
+            of.metadata["more_events"] = int(of.metadata.get("more_events") or 0) + 1
     return shown
 
 
@@ -2731,7 +2731,7 @@ def _without_other_occasions(rows: dict[str, Any]) -> dict[str, Any]:
 def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Connection | None,
               tenant_id: str, *, first: bool = False) -> tuple[list[RecallHit], list[RecallHit]]:
     """*ranked*, where a hit that is an occasion of an event stands for all of
-    them: the latest, with how many more there are (``more``) -- with *first*,
+    them: the latest, with how many more there are (``more_events``) -- with *first*,
     the earliest that happened on a day it holds; a plan, and an event without
     a day ("stayed at Hotel Forum"), stay as they are -- for a
     question about a period ("what did I do last month") or one asking for all
@@ -2776,7 +2776,7 @@ def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Conne
                           source=hit.source, metadata=dict(hit.metadata)) for bid in order]
         if days or not every:
             if count > 1:
-                hits[0].metadata["more"] = count - 1
+                hits[0].metadata["more_events"] = count - 1
             if days and capped:
                 hits[0].metadata["possibly_earlier"] = True
             out.append(hits[0])
@@ -3257,17 +3257,20 @@ def _with_neighbours(conn: sqlite3.Connection, hits: list[RecallHit], tenant_id:
             if not joined:
                 continue
             meta = hit.metadata
-            text = str(meta.get("display") or hit.content or "")
+            lead_in = then = ""
             for row in joined:
                 # Each follow-up under its own author (finding 23): in a
                 # group the next turn is often another member's.
                 part, _more = display_parts(row[2], row[3], row[4], question_max=LIST_SHOW_QUESTION,
                                             answer_max=LIST_SHOW_ANSWER, one_max=LIST_SHOW_ONE,
                                             who=_who(row[5], row[2] or row[3]))
-                text = (f"(before that: {part}) {text}" if row is before
-                        else f"{text} -> then: {part}")
+                if row is before:
+                    lead_in = f"(before that: {part}) "
+                else:
+                    then += f" -> then: {part}"
                 shown.add(str(row[0]))
-            meta["display"] = text
+            meta["display"] = f"{lead_in}{meta.get('display') or hit.content or ''}{then}"
+            meta["beside"] = (lead_in, then)  # for a reader with more room for the turn itself (memory_search)
             meta["joined"] = [str(r[0]) for r in joined]
         return hits
     except sqlite3.Error:
@@ -5196,7 +5199,7 @@ def _dated_line(hit: RecallHit, shown: str) -> str:
         # that" -- the question asked about this one.
         return f"[{meta.get('since') or '?'} to {meta['until']}{read}] {shown}"
     if meta.get("on"):
-        more = f", and {int(meta['more'])} more" if meta.get("more") else ""
+        more = f", and {int(meta['more_events'])} more" if meta.get("more_events") else ""
         caveat = ", possibly earlier" if meta.get("possibly_earlier") else ""
         shown = f"[{meta['on']}{read}{more}{caveat}] {shown}"
     elif meta.get("since"):

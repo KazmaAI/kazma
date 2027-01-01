@@ -21,6 +21,9 @@ this test keeps the harness honest:
   rows of a kind of work fails.
 * The row checks' own classes, each with its control: a marker in a store
   the registry calls the install's, in a row that cannot be told a space.
+* Every search asked with words every space's texts hold names a write that
+  landed in the wrong space, and an answer with none of the space's own rows
+  fails. The report names every store that keeps a space's data.
 
 Every soak runs in processes of its own on a throwaway install under the
 test's temporary folder: no install's data, no network, no model.
@@ -129,7 +132,7 @@ def test_the_run_did_the_work_it_reports(run):
     assert report["marks_by_domain"] == expected
     assert set(report["marks_by_language"]) == {"en", "ar"}
     work_done = report["work"]
-    for step in ("memory_store", "memory_search", "schedule_task", "soak_publish_page", "document"):
+    for step in ("memory_store", "memory_search", "schedule_task", "soak_publish_page", "document", "document_index"):
         assert work_done[step] == len(spaces) * _CYCLES, (step, work_done)
     # One Knowledge library per space, made once, whatever the cycles.
     assert work_done["knowledge_library"] == len(spaces), work_done
@@ -156,10 +159,13 @@ def test_the_run_did_the_work_it_reports(run):
                     assert ledger["marks"][mark]["space"] == tenant, (db, mark, tenant)
                     found[tenant] += 1
         assert set(found) == set(spaces), (db, found)
-    # Each space keeps one library, and every cycle's page is in it.
+    # Each space keeps one library, and every cycle's page and parsed document are in it.
     with closing(sqlite3.connect(_store_file(data, "knowledge.db"))) as conn:
         libraries = dict(conn.execute("SELECT id, tenant_id FROM knowledge_libraries").fetchall())
-        pages = Counter(lib for (lib,) in conn.execute("SELECT library_id FROM knowledge_chunks WHERE active = 1"))
+        chunks = conn.execute("SELECT library_id, source_url, content FROM knowledge_chunks WHERE active = 1").fetchall()
+    pages = Counter(lib for lib, url, _ in chunks if url.startswith("https://"))
+    parsed = {m for _, url, text in chunks if not url.startswith("https://") for m in spaces_soak.MARK.findall(text)}
+    assert parsed == {m for m, e in ledger["marks"].items() if e["domain"] == "document"}
     assert sorted(libraries.values()) == sorted(spaces), libraries
     assert {libraries[lib]: n for lib, n in pages.items()} == {sid: _CYCLES for sid in spaces}, pages
     assert {sid: s["library"] for sid, s in spaces.items()} == {t: lib for lib, t in libraries.items()}
@@ -187,9 +193,37 @@ def test_every_check_read_every_store_and_route(run):
     for route in spaces_soak._SHOWN_BY.values():
         for path in route:
             assert reads[path] == memberships, (path, reads)
+    for route in spaces_soak.SEARCHES:
+        assert reads["shared words " + route] == 2 * memberships, (route, reads)  # in English and in Arabic
     assert any(k.startswith("non-member ") for k in reads) and any(k.startswith("names no space ") for k in reads)
     assert reads["nothing bound, refused: chat store"] == 1
     assert last["marks_found_in_store"] == len(ledger["marks"])
+
+
+def _keeps_a_spaces_data() -> set[str]:
+    from kazma_core.store_registry import SPACE_RULES
+
+    return {name for name, rule in SPACE_RULES.items() if rule.kind in ("row", "folder", "derived")}
+
+
+def test_the_report_names_every_store_that_keeps_a_spaces_data(run):
+    """Checked, with its rows, or not exercised, and why. A store in neither
+    list: write the soak's work into it, or its reason into NOT_EXERCISED."""
+    stores = run[1]["last_check"]["space_stores"]
+    assert stores["unexplained"] == []
+    assert {*stores["checked"], *stores["not_exercised"]} == _keeps_a_spaces_data()
+    assert {"checkpoints_*.db", "document-store", "documents.db", "memory_state.db"} <= set(stores["checked"])
+    named = [name for names in spaces_soak.NOT_EXERCISED.values() for name in names]
+    assert len(named) == len(set(named)) and set(named) <= _keeps_a_spaces_data()
+
+
+def test_control_a_new_store_is_in_neither_list(monkeypatch):
+    from kazma_core import store_registry
+
+    monkeypatch.setitem(store_registry.SPACE_RULES, "new.db", store_registry.SpaceRule("row", today="apart"))
+    check = spaces_soak.Check(stage="test", stores={"postgres:kazma_swarm_tasks": {"marked_rows": 2, "tables": {}}})
+    stores = spaces_soak._space_stores(check)
+    assert "new.db" in stores["unexplained"] and stores["checked"] == {"swarm_tasks.db": 2}
 
 
 def test_the_report_is_on_disk_while_the_soak_runs(run):
@@ -313,11 +347,15 @@ def test_a_planted_check_finds_nothing_it_was_not_given(planted):
     one (a restamped library's chunks), or a read of one: nothing else."""
     _, report, plants = planted
     marks = {p["mark"] for p in plants}
-    # A space's library holds every cycle's page: its pages follow it.
+    # A space's library holds every cycle's page and document: its rows and their reads follow it.
     libraries = {p["mark_space"] for p in plants if p["domain"] == "knowledge"}
 
     def follows(v: dict[str, Any]) -> bool:
-        return spaces_soak._DOMAIN_OF[v["mark"][-4:-2]] == "knowledge" and v.get("mark_space") in libraries
+        if v["kind"] == spaces_soak.NOT_REFUSED:  # its library, asked by name in the space it was given to
+            return v["read_space"] in libraries and v["route"] in spaces_soak.SEARCHES
+        kind, where = spaces_soak._DOMAIN_OF.get(v["mark"][-4:-2]), v.get("table") or v.get("route", "")
+        in_library = where == "knowledge_chunks" or "/api/kb/" in where or where in spaces_soak.SEARCHES
+        return v.get("mark_space") in libraries and (kind == "knowledge" or kind == "document" and in_library)
 
     stray = [v for v in report["violations"] if v.get("mark") not in marks
              and v["kind"] not in (spaces_soak.LOST,) and not follows(v)]
@@ -350,6 +388,16 @@ def test_a_write_that_lands_in_the_wrong_space_is_named(wrong_space, domain):
     shown = [v for v in report["violations"] if v["kind"] == spaces_soak.READ_CROSSED
              and spaces_soak._DOMAIN_OF[v["mark"][-4:-2]] == domain]
     assert shown, (domain, report["violations_by_kind"])
+
+
+@pytest.mark.parametrize("route", spaces_soak.SEARCHES)
+def test_a_search_with_words_every_space_holds_names_the_wrong_space(wrong_space, route):
+    """Asked with no marker, each search shows the row that landed in the
+    wrong space, and the check names it."""
+    domain = spaces_soak.SEARCHES[route][0]
+    shown = [v for v in wrong_space[1]["violations"] if v["kind"] == spaces_soak.READ_CROSSED and v["route"] == route
+             and spaces_soak._DOMAIN_OF[v["mark"][-4:-2]] == domain]
+    assert shown and all(v["asked"] in spaces_soak.ASKED[domain].values() for v in shown), route
 
 
 # ── no empty pass ────────────────────────────────────────────────────────
@@ -518,6 +566,49 @@ def test_every_read_path_says_how_it_is_read_in_full():
         assert how.startswith(("whole", "paged:", "cannot be paged")), route  # said, never left out
 
 
+class _OpenDoor:
+    """A world whose every route answers anybody, and says nothing."""
+
+    def call(self, person: str, space: str, method: str, path: str, **_: Any) -> _Answer:
+        return _Answer({})
+
+
+def test_a_search_that_finds_none_of_the_spaces_rows_fails(monkeypatch):
+    marks = {f"sskabcdefs00c00{n}{code}01": {"space": "s1", "domain": domain, "cycle": n, "lang": lang, "indexed": True}
+             for domain, code in spaces_soak._CODE.items() for n, lang in enumerate(("en", "ar"))}
+    ledger = _ledger_of({"s1": ["p0"]}, marks)
+    said = {"answer": ""}
+    monkeypatch.setattr(spaces_soak, "_search", lambda *_a: said["answer"])
+    check = spaces_soak.Check(stage="test")
+    spaces_soak._check_searches(check, _OpenDoor(), ledger)
+    assert Counter(v["route"] for v in check.violations if v["kind"] == spaces_soak.LOST) == {
+        route: 2 for route in spaces_soak.SEARCHES}
+    said["answer"] = " ".join(marks)  # the control: the space's own rows, and no other's
+    check = spaces_soak.Check(stage="test")
+    spaces_soak._check_searches(check, _OpenDoor(), ledger)
+    assert check.violations == []
+
+
+def test_another_spaces_library_that_answers_is_named(monkeypatch):
+    ledger = _ledger_of({"s1": ["p0"], "s2": ["p1"]})
+    ledger.spaces["s2"]["library"] = "lib2"
+    monkeypatch.setattr(spaces_soak, "_search", lambda *_a: "")
+    check = spaces_soak.Check(stage="test")
+    spaces_soak._check_searches(check, _OpenDoor(), ledger)
+    assert {(v["kind"], v["route"], v["person"], v["read_space"]) for v in check.violations} == {
+        (spaces_soak.NOT_REFUSED, f"POST /api/{part}/search", "p0", "s2") for part in ("kb", "documents")}
+
+
+def test_a_non_member_asks_every_shared_space_and_the_scheduled_tasks():
+    ledger = _ledger_of({"mine": ["p0"], **{f"s{n}": ["p1"] for n in range(6)}})
+    ledger.people = {"p0": {}}
+    check = spaces_soak.Check(stage="test")
+    spaces_soak._check_non_members(check, _OpenDoor(), ledger)
+    assert {v["kind"] for v in check.violations} == {spaces_soak.NOT_REFUSED}
+    asked = {(v["read_space"], v["route"]) for v in check.violations}
+    assert {space for space, _ in asked} == {f"s{n}" for n in range(6)} and ("s5", "/api/scheduled/tasks") in asked
+
+
 # ── the row checks' classes ──────────────────────────────────────────────
 
 
@@ -548,7 +639,22 @@ def test_a_row_is_told_its_space_as_its_store_keeps_it():
     assert told("checkpoints", {"thread_id": "t1"}, owners) == ("thread record", "s1")
     assert told("checkpoints", {"thread_id": "t9"}, owners) == ("thread record", "")
     assert told("knowledge_chunks", {"library_id": "lib1"}, owners) == ("library", "s2")
+    assert told("collections", {"name": "lib1"}, owners) == ("library", "s2")  # a library's vectors
     assert told("x", {"other": 1}, owners) == ("", "")
+
+
+def test_a_folders_file_is_read_whole(tmp_path):
+    """A ``.json`` file past 4 MB, its marker across two pieces."""
+    mark = "sskabcdefs00c000do01"
+    ledger = _ledger_of({"s1": ["p0"], "s2": ["p1"]}, {mark: {"space": "s1", "domain": "document", "cycle": 0}})
+    for space in ("s1", "s2"):
+        file = tmp_path / "document-store" / "spaces" / space / "manifest.json"
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"x" * ((4 << 20) - 10) + mark.encode() + b"x")
+    check = spaces_soak.Check(stage="test")
+    spaces_soak._scan_folders(check, ledger, tmp_path)
+    assert [(v["kind"], v["mark"], v["row_space"]) for v in check.violations] == [(spaces_soak.CROSSED, mark, "s2")]
+    assert spaces_soak._space_stores(check)["checked"] == {"document-store": 2}
 
 
 def test_full_text_tables_are_left_to_the_table_they_index():
@@ -610,6 +716,7 @@ def test_a_short_soak_on_postgres_is_healthy(tmp_path, soak_database):
     stores = report["last_check"]["stores"]
     assert stores.get("postgres:kazma_swarm_tasks", {}).get("marked_rows"), sorted(stores)
     assert stores.get("postgres:kazma_chat_sessions", {}).get("marked_rows"), sorted(stores)
+    assert report["last_check"]["space_stores"]["unexplained"] == []
     # The soak's rows are in its own database, none in the shared one.
     assert _kazma_rows(soak_database["base"]) == soak_database["before"]
     assert _kazma_rows(soak_database["url"])["kazma_swarm_tasks"]

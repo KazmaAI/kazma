@@ -705,12 +705,13 @@ class SettingsRouterBuilder:
             force (a stored choice, else the engine setup installed), the Docker
             context this server pinned, and which engines this machine has.
             Saved through ``PUT /api/settings/single`` (validated)."""
-            from kazma_core.container_engine import engine_setting
-            from kazma_core.docker_cli import ENGINE_KEY, engine_installed, normalize_engine
+            from kazma_core.container_engine import engine_choices
+            from kazma_core.docker_cli import engine_installed
 
+            stored, effective = engine_choices(config_store)
             return {
-                "engine": normalize_engine(config_store.get(ENGINE_KEY)),
-                "effective": engine_setting(),
+                "engine": stored,  # None: it could not be read, so the page saves nothing over it
+                "effective": effective,
                 "context": os.environ.get("DOCKER_CONTEXT") or None,
                 "installed": {name: engine_installed(name) for name in ("kazma", "desktop")},
             }
@@ -1546,7 +1547,8 @@ class SettingsRouterBuilder:
                     # Public properties (TT-08): this read an attribute the
                     # recorder did not have, the AttributeError was swallowed,
                     # and "Restart required" never cleared after a restart.
-                    effective = int(rec.max_snapshots)
+                    # 0 while it is unread: the next step it saves takes the saved one.
+                    effective = int(rec.max_snapshots) or store.get("max_snapshots")
                     limits = dict(rec.limits)
             except Exception:
                 logger.debug("[Settings] live time-travel cap unavailable", exc_info=True)

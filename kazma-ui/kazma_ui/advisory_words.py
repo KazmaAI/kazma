@@ -43,7 +43,7 @@ def advisory_words(adv: dict[str, Any], lang: str) -> dict[str, str]:
     command = f"{_install_python(installed_project_root())} -m kazma_cli update --reinstall -y" if case == "update" else ""
     step = word("todo", step=word(case, command=command))
     part = word("part", part=f"{adv['package']} {adv['version']}")
-    if adv["fixed"] and (case == "wait" or case != "no_fix" and adv["fix_released_at"]):
+    if adv["fixed"] and (case == "wait" or case not in ("no_fix", "unread") and adv["fix_released_at"]):
         part += " " + word("released" if adv["fix_released_at"] else "fixed", fixed=adv["fixed"])
     since = ""
     if adv["first_seen"]:
@@ -72,6 +72,6 @@ def advisory_rows(lang: str) -> list[dict[str, Any]]:
         rows.append({
             "package": str(adv.get("package") or ""), "version": str(adv.get("version") or ""),
             "id": str(adv.get("id") or ""), "summary": str(adv.get("summary") or ""),
-            "fixed": str(adv.get("fixed") or ""), **advisory_words(adv, lang),
+            "fixed": str(adv.get("fixed") or ""), "details_read": adv["details_read"], **advisory_words(adv, lang),
         })
     return rows

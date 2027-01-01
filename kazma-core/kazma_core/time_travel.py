@@ -56,9 +56,11 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from kazma_core.config_store import apply_sqlite_pragmas
+from kazma_core.db.pg_helpers import store_errors
 
 __all__ = [
     "CAPTURE_ALL_UNTIL",
@@ -534,7 +536,8 @@ class SnapshotStore:
             ).fetchall()
         return [_row_to_record(r) for r in rows]
 
-    def clear_threads(self, thread_ids: list[str], *, space_id: str | None = None) -> int:
+    def clear_threads(self, thread_ids: list[str], *, space_id: str | None = None,
+                      before: float | None = None) -> int:
         """Delete every snapshot of these threads. Returns rows deleted.
 
         Only threads of the work's space (*space_id*, else the bound one):
@@ -546,10 +549,21 @@ class SnapshotStore:
         if not ids:
             return 0
         marks = ",".join("?" for _ in ids)
+
+        def captured_at(stamp: str) -> float | None:
+            # Parse the recorder's UTC ISO text without losing fractional seconds.
+            try:
+                parsed = datetime.fromisoformat(stamp)
+                return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).timestamp()
+            except (TypeError, ValueError, OverflowError, OSError):
+                return None
+
         with self._conn_lock:
-            return self._conn.execute(
-                f"DELETE FROM snapshots WHERE thread_id IN ({marks})", ids
-            ).rowcount
+            sql = f"DELETE FROM snapshots WHERE thread_id IN ({marks})"
+            if before is None:
+                return self._conn.execute(sql, ids).rowcount
+            self._conn.create_function("captured_at", 1, captured_at)
+            return self._conn.execute(sql + " AND (captured_at(timestamp) > ?) IS NOT TRUE", (*ids, before)).rowcount
 
     def clear_thread(self, thread_id: str, *, space_id: str | None = None) -> int:
         """Delete all snapshots for a thread.  Returns count deleted."""
@@ -656,20 +670,22 @@ class SnapshotStore:
                     if extra > 0:
                         doomed = [r[0] for r in rows[1:1 + extra] if r[0] != record.id]
                         out["per_turn"] = self._delete_ids(doomed)
-                out["thread_count"] = self._conn.execute(
-                    "DELETE FROM snapshots WHERE thread_id = ? AND id NOT IN ("
-                    "SELECT id FROM snapshots WHERE thread_id = ? ORDER BY seq DESC LIMIT ?)",
-                    (thread, thread, max(1, int(max_snapshots))),
-                ).rowcount
+                if max_snapshots:
+                    out["thread_count"] = self._conn.execute(
+                        "DELETE FROM snapshots WHERE thread_id = ? AND id NOT IN ("
+                        "SELECT id FROM snapshots WHERE thread_id = ? ORDER BY seq DESC LIMIT ?)",
+                        (thread, thread, max(1, int(max_snapshots))),
+                    ).rowcount
                 out["thread_bytes"] = self._trim_bytes(
                     "WHERE thread_id = ? AND id != ?", (thread, record.id), max_thread_bytes,
                     "WHERE thread_id = ?", (thread,),
                 )
-                out["total_count"] = self._conn.execute(
-                    "DELETE FROM snapshots WHERE id NOT IN ("
-                    "SELECT id FROM snapshots ORDER BY seq DESC LIMIT ?)",
-                    (max(1, int(max_global_snapshots)),),
-                ).rowcount
+                if max_global_snapshots:
+                    out["total_count"] = self._conn.execute(
+                        "DELETE FROM snapshots WHERE id NOT IN ("
+                        "SELECT id FROM snapshots ORDER BY seq DESC LIMIT ?)",
+                        (max(1, int(max_global_snapshots)),),
+                    ).rowcount
                 out["total_bytes"] = self._trim_bytes(
                     "WHERE id != ?", (record.id,), max_total_bytes, "", (),
                 )
@@ -760,6 +776,28 @@ class SnapshotRecorder:
         # concurrent to_thread captures cannot double-create it.
         self._store: SnapshotStore | None = store
         self._store_lock = threading.Lock()
+        self._pending: dict[str, tuple[str, Any]] = {}
+        self._retry_at: float | None = None
+
+    def _read_counts(self) -> None:
+        # Capture already runs off the loop. Serialize retries across concurrent captures.
+        with self._store_lock:
+            if self._retry_at is not None and monotonic() < self._retry_at:
+                return
+            for name, (key, fallback) in list(self._pending.items()):
+                try:
+                    value = _stored_limit(key)
+                except store_errors() as exc:
+                    if self._retry_at is None:
+                        logger.warning("Cannot read %s (%s), will retry", key, type(exc).__name__)
+                    # A configured count is always >= 1. Zero means no count cap in force.
+                    setattr(self, "_" + name, 0)
+                    continue
+                default = DEFAULT_MAX_SNAPSHOTS if name == "max_snapshots" else DEFAULT_MAX_GLOBAL_SNAPSHOTS
+                count = _limit(key, value, fallback)
+                setattr(self, "_" + name, default if count is None else max(1, count))
+                del self._pending[name]
+            self._retry_at = monotonic() + 5
 
     @property
     def enabled(self) -> bool:
@@ -828,6 +866,8 @@ class SnapshotRecorder:
         """
         if not self._enabled:
             return None
+        if self._pending:
+            self._read_counts()
 
         thread_id = str(state.get("thread_id") or "unknown")
         iteration = state.get("iteration", 0)
@@ -922,11 +962,11 @@ class SnapshotRecorder:
         return self.forget_threads([thread_id], db_path=db_path, space_id=space_id)
 
     def forget_threads(self, thread_ids: list[str], *, db_path: str | Path | None = None,
-                       space_id: str | None = None) -> int:
+                       space_id: str | None = None, before: float | None = None) -> int:
         """Delete every snapshot of these thread keys -- those of the work's
         space (*space_id*, else the bound one). Returns rows deleted."""
         try:
-            return self._get_store(db_path).clear_threads(list(thread_ids), space_id=space_id)
+            return self._get_store(db_path).clear_threads(list(thread_ids), space_id=space_id, before=before)
         except sqlite3.Error as exc:
             raise SnapshotStoreError(f"snapshot store unwritable: {exc}") from exc
 
@@ -1043,6 +1083,22 @@ _LIMIT_KEYS = (
 )
 
 
+def _stored_limit(key: str) -> Any:
+    from kazma_core.config_store import get_config_store
+
+    return get_config_store().get(key, None)
+
+
+def _limit(key: str, *sources: Any) -> int | None:
+    for source in sources:
+        if source is not None:
+            try:
+                return int(source)
+            except (TypeError, ValueError):
+                logger.warning("[TimeTravel] %s is not a number, ignored", key)
+    return None
+
+
 def create_recorder(
     *,
     config: dict[str, Any] | None = None,
@@ -1061,26 +1117,27 @@ def create_recorder(
     enabled = tt_cfg.get("enabled", True)
     explicit = {"max_snapshots": max_snapshots, "max_global_snapshots": max_global_snapshots}
     limits: dict[str, int] = {}
-    stored: dict[str, Any] = {}
-    try:
-        from kazma_core.config_store import get_config_store
-
-        cs = get_config_store()
-        for name, key in _LIMIT_KEYS:
-            stored[name] = cs.get(key, None)
-    except Exception:  # noqa: BLE001 - never break startup over the override
-        logger.debug("[TimeTravel] ConfigStore override unavailable; using yaml/default", exc_info=True)
-    for name, _key in _LIMIT_KEYS:
-        for source in (explicit.get(name), stored.get(name), tt_cfg.get(name)):
-            if source is None:
+    pending = {}
+    for name, key in _LIMIT_KEYS:
+        if name in explicit:
+            value = _limit(key, explicit[name])
+            if value is None:
+                pending[name] = (key, tt_cfg.get(name))
                 continue
+        else:
             try:
-                limits[name] = int(source)
-                break
-            except (TypeError, ValueError):
-                logger.warning("[TimeTravel] %s=%r is not a number; ignored", name, source)
+                stored = _stored_limit(key)
+            except store_errors() as exc:
+                logger.debug("Cannot read %s (%s), using YAML or default", key, type(exc).__name__)
+                stored = None
+            value = _limit(key, stored, tt_cfg.get(name))
+        if value is not None:
+            limits[name] = value
     _db = db_path or tt_cfg.get("db_path") or None
-    return SnapshotRecorder(enabled=enabled, db_path=_db, store=store, **limits)
+    recorder = SnapshotRecorder(enabled=enabled, db_path=_db, store=store, **limits)
+    recorder._pending = pending
+    recorder._read_counts()
+    return recorder
 
 
 _process_lock = threading.Lock()
@@ -1123,7 +1180,7 @@ def process_recorder() -> SnapshotRecorder:
 
 
 def forget_thread_snapshots(thread_keys: list[str], *, recorder: SnapshotRecorder | None = None,
-                            space_id: str | None = None) -> int:
+                            space_id: str | None = None, before: float | None = None) -> int:
     """Delete every snapshot of a conversation, under every key it has
     (TT-05): chat delete, forgetting the chat, ``/replay clear``. Only keys
     of the work's space (*space_id*, else the bound one; a forget names it):
@@ -1132,7 +1189,7 @@ def forget_thread_snapshots(thread_keys: list[str], *, recorder: SnapshotRecorde
     if not keys:
         return 0
     rec = recorder or process_recorder()
-    n = rec.forget_threads(keys, space_id=space_id)
+    n = rec.forget_threads(keys, space_id=space_id, before=before)
     if n:
         logger.info("[TimeTravel] deleted %d snapshot(s) of %s", n, ",".join(k[:12] for k in keys))
     return n
@@ -1472,13 +1529,16 @@ async def apply_snapshot_to_thread(
     graph: Any,
     state: dict[str, Any],
     thread_id: str,
+    *,
+    memory_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write a snapshot onto ``thread_id`` as a quiescent, turn-boundary state.
 
     Called by ``kazma_ui.thread_rewind`` only (the gate in
     ``tests/test_time_travel_rewind.py``), which holds the thread's mutation
     lock and has refused a running turn or a pending approval. Callers pass
-    the live thread for a restore and a new id for a fork.
+    the live thread for a restore and a new id for a fork. A restore collects
+    the memory result separately from the payload written to the graph.
     """
     config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
     # The state being replaced: its later turns leave memory.
@@ -1489,9 +1549,12 @@ async def apply_snapshot_to_thread(
     # (Memory audit M09); a fork's new thread holds none.
     from kazma_core.memory.forget import rewind_memory
 
-    await rewind_memory(thread_id, old_messages, list(payload.get("messages") or []),
-                        tenant_id=space_of_state(
-                            {"tenant_id": payload.get("tenant_id") or state.get("tenant_id")}))
+    memory = await rewind_memory(
+        thread_id, old_messages, list(payload.get("messages") or []),
+        tenant_id=space_of_state({"tenant_id": payload.get("tenant_id") or state.get("tenant_id")}),
+    )
+    if memory_result is not None:
+        memory_result.update(memory)
     return payload
 
 

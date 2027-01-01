@@ -19,6 +19,17 @@ def _page_module():
     return module
 
 
+def test_answer_shown_column():
+    page = _page_module()
+    data = page._result(page.MEMORY)
+    data["scores"]["arabic.answer_shown"] = 0.123
+    data["scores"]["second.overall.answer_shown"] = 0.456
+    text = "\n".join(page._memory(data))
+    assert "| Hit rate | Answer shown |" in text
+    assert "| Asked in Arabic | 100.0 % | 12.3 % |" in text
+    assert "**45.6 %**" in text and "every word the answer needs" in text
+
+
 def test_the_page_says_what_the_results_say() -> None:
     assert _page_module().main(["--check"]) == 0, "run scripts/benchmarks_page.py"
 

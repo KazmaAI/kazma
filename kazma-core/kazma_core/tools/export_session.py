@@ -115,7 +115,7 @@ def _export_json(messages: list[dict[str, Any]]) -> str:
     export: dict[str, Any] = {
         "exported_at": datetime.now(UTC).isoformat(),
         "message_count": len(shown),
-        "messages": [{k: v for k, v in m.items() if k != "task_notice"} for m in shown],
+        "messages": [{k: v for k, v in m.items() if k not in ("task_notice", "compacted")} for m in shown],
     }
     if len(messages) > len(shown):
         export["system_messages_left_out"] = len(messages) - len(shown)
