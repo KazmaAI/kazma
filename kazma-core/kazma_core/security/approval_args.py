@@ -220,7 +220,8 @@ _PHRASE = re.compile(r"(?:[\w-]{1,60}:|[\w-]{0,60}" + _LABEL_AND_SEPARATOR + r"(
 _CURL_HEADER = re.compile(r"(?:\A|[;&|\n])[^\S\n]*+curl\s(?:[^\n;|&]*\s)?(?:-H|--header)[\s=]*[\"'][\w-]+:\Z")
 _SQL = re.compile(r'(?i:(?:alter|create) (?:user|role) ["\w]{1,60} with password) ')
 #: In a command outside quotes also after PowerShell's ``$name =``, and after the option that takes docker's password.
-_VARIABLE = re.compile(r"(?:\A|[\s({;|])\$[\w.:]+\s*=\s*\Z")
+_VARIABLE = re.compile(r"(?:\A|(?<![`\\])[{;]|[^\s`\\,|&(][ \t]*+\r?\n)\s*+\$(?P<name>\w+)[\w.:]*\s*=\s*\Z")
+_ADDRESS = re.compile(r"""://[^\s'"`;|<>]*+\Z""")
 _LOGIN = re.compile(r"(?:\A|[;&|\n])[^\S\n]*+(?:docker|podman)\s+login\s[^\n;|&<>()`'\"]*(?<=\s)(?:-p|--password)[ \t]+\Z")
 #: What a label is followed by that is surely no secret, so the card shows it: a value read from the environment by
 #: its name, and the first word of a block (``if not password:`` and ``raise`` on the next line).
@@ -354,7 +355,7 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     named = bool(found["head"] and not found["member"] or name and _names_a_key(name["member"] or name["name"]))
     if after(_SIGN_IN) and text[cut:cut + 1] == "@" and (inside or not code):
         return cut
-    if after(_QUERY) and (inside or not code):
+    if after(_QUERY) and (inside if code else after(_ADDRESS)):
         plain = _query_value(word, named, bool(after(_ASKED_FOR)))
     elif not named:
         plain = bool(after(_LOGIN))
@@ -369,7 +370,9 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     elif code:
         plain = quoted and bool(after(_IN_CODE))
     else:
-        plain = bool(after(_SETTING) or after(_LOGIN) or quoted and after(_VARIABLE))
+        # a shell that is not PowerShell runs what the variable holds
+        variable = after(_VARIABLE) if quoted else None
+        plain = bool(after(_SETTING) or after(_LOGIN) or variable and not re.search(rf"(?<![$\w]){variable['name']}\b", text))
     return cut if plain else 0
 
 
