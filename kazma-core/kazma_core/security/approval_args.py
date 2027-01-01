@@ -39,10 +39,14 @@ covers more than a value offers Deny alone too (:func:`covered_notes`).
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import io
 import json
 import re
+import tokenize
 import unicodedata
+import warnings
 from contextlib import suppress
 from typing import Any
 
@@ -197,7 +201,11 @@ _ONE_VALUE = re.compile(
 _SIGN_IN = re.compile(r"://(?:[^\s/]*:)?\Z")
 _QUERY = re.compile(r"[?&][\w.-]*=\Z")
 _MEMBER = re.compile(r"""[{,]\s*\\?["'][^"'\\\n]+\\?["']\s*[:\uFF1A]\s*\\?\Z""")
-_ASSIGNED = re.compile(r"""(?:\A|(?<!\\)[\s({\[,;|"'])[\w.:-]*=\\?\Z""")
+_SETTING = re.compile(
+    r"""(?:\A|[;|&\n])[ \t]*+(?:(?:export|set|env|echo)[ \t]++|mysql[ \t]++--(?=password=))?"""
+    r"""(?:\w++=[\w./+-]++[ \t]++)*+["']?[^\W\d]\w*+=\Z""")
+_CONNECTION = re.compile(r"""["'](?:\w++=[\w./+-]++[ \t]++)*+[\w-]++=\Z""")
+_CALL_AFTER = re.compile(r"(?:\s|\\\r?\n)*+\(")
 _IN_CODE = re.compile(r"[\w\]][ \t]*[=:][ \t]*\Z")
 #: and the name it is given to, as a member's or as it stands. In an address ``key``, ``code`` and ``state`` may name
 #: what is asked for.
@@ -234,7 +242,7 @@ _CONSTANT = re.compile(_LABEL_AND_SEPARATOR + r"[ \t]*+(?:None|True|False|null|u
 #: and a value read by its name: ``%s``, ``$NAME`` where a shell reads it, ``{name}`` in an f-string, ``${name}``.
 _REFERENCE = re.compile("(?:" + _LABEL_AND_SEPARATOR + r"""[ \t]*+)?(?:(?P<any>%s)|"?(?:(?P<shell>\$[A-Za-z_]++)|(?P<both>\$\{[A-Za-z_]++\})|"""
                         r"""(?P<code>\{[A-Za-z_]++\})))[])},;:&|\\'"`]*+""")
-_F_STRING = re.compile(r"(?i)f(?:\"\"|'')?\Z")
+_F_STRING = re.compile(r"(?i)(?:fr?|rf)(?:\"\"|'')?\Z")
 #: A hidden value in an address ends at ``&`` where each parameter after it is one of these, which hold no secret.
 _KEPT = "\ufdd0(\\d+)\ufdd0"
 _PARAMETERS = re.compile(rf"""[\w-]+=\*{{4}}(?P<kept>{_KEPT})?(?P<after>(?:&(?:page|per_page|limit|offset|q|lang|format|sort|order|fields|"""
@@ -245,7 +253,7 @@ _AFTER = re.compile(r"""(?<=\*{4})[])},;:&|\\'"]+""")
 _QUOTE_OR_COMMENT = re.compile(r"""\\.|['"\n]|(?<!\S)#""", re.DOTALL)
 
 
-def _quote_at(text: str, at: int, end: int, opened: int, code: bool) -> tuple[int, int]:
+def _quote_at(text: str, at: int, end: int, opened: int) -> tuple[int, int]:
     """Read *text* from *at* to *end*, or just past a character escaped there, where the quote or comment that began
     at *opened* (-1 for none) is open: how far, and where what is open then began."""
     while (found := _QUOTE_OR_COMMENT.search(text, at, end + 1)) and found.start() < end:
@@ -253,10 +261,55 @@ def _quote_at(text: str, at: int, end: int, opened: int, code: bool) -> tuple[in
         if quote == "#":
             opened = -1 if "\n" in mark else opened
         elif mark[0] == "\\":
-            at -= quote == "'" and not code  # a shell reads no escape there
+            at -= quote == "'"  # a shell reads no escape there
         elif mark != "\n" and quote in ("", mark):
             opened = -1 if quote else found.start()
     return max(at, end), opened
+
+
+#: A word that is hidden may be what an alias runs, or decoded to code where the text names an encoding of its own.
+_NEVER_HIDDEN = re.compile(r"(?im)alias|^[^#\n]*+#[^\n]*?coding[:=](?![ \t]*utf-?8(?![\w.-]))")
+
+
+def _is_python(text: str) -> bool:
+    """Whether *text* is read as Python, each line ending as the card shows it."""
+    if re.search(r"\r(?!\n)|[\f\0]", text):
+        return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            warnings.simplefilter("ignore", DeprecationWarning)
+            ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return True
+
+
+def _fixed_words(text: str) -> list[tuple[int, int, int, bool]]:
+    """Where Python reads a comment, or what a string holds as it stands (not in the braces of an f-string, where a name
+    is run), in *text*: each with the last quote, or the ``#``, that begins it. [] where it reads none."""
+    lines = [0, *(line.end() for line in re.finditer("\n", text)), len(text)]
+    found: list[tuple[int, int, int, bool]] = []
+    begun: list[int] = []
+    with suppress(SyntaxError, tokenize.TokenError, IndexError, UnicodeError):
+        for token in tokenize.generate_tokens(io.StringIO(text.replace("\ufdd0", "_")).readline):
+            kind = tokenize.tok_name[token.type]
+            start, end = (lines[row - 1] + column for row, column in (token.start, token.end))
+            if kind in ("FSTRING_START", "TSTRING_START"):
+                begun.append(end - 1)
+            elif kind in ("FSTRING_END", "TSTRING_END"):
+                begun.pop()
+            elif kind in ("FSTRING_MIDDLE", "TSTRING_MIDDLE"):
+                found.append((start, end, begun[-1], True))
+            elif kind == "COMMENT":
+                found.append((start, end, start, True))
+            elif kind == "STRING":
+                # Python 3.11 gives the whole f-string as one token. Only show references.
+                if mark := re.match(r"""(?i)([rbuft]*+)(?:'{3}|"{3}|['"])""", token.string):
+                    found.append((start, end, start + mark.end() - 1, not re.search("(?i)[ft]", mark[1])))
+        found.reverse()  # each masking pass consumes the spans from left to right
+        return found
+    return []
 
 
 def _names_a_key(name: Any) -> bool:
@@ -271,6 +324,12 @@ def _like_a_key(word: str) -> bool:
     return word[:1] == "*" or len(word) >= 16 or bool(re.search(r"\d", word) and re.search(r"[^\W\d_]", word))
 
 
+def _query_value(word: str, named: bool, requested: bool) -> bool:
+    """A query word must be mixed, and long when it can name the requested item."""
+    mixed = bool(re.search(r"\d", word) and re.search(r"[A-Za-z]", word))
+    return word[0] == "*" or "/" not in word and mixed and (len(word) >= 16 if requested else named)
+
+
 def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> int:
     """Where the one plain value ends that a hidden ``text[start:end]`` surely is, with or without its label, or 0."""
     if not (found := _ONE_VALUE.fullmatch(text, start, end)):
@@ -278,23 +337,24 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     at, cut, word, quoted = max(start, found.end("head")), found.start("rest"), found["word"], bool(found["open"])
     if not word:  # nothing but a label
         return cut if found["scheme"] else at
-    if not _like_a_key(word):
+    if not _like_a_key(word) or _CALL_AFTER.match(text, cut):
         return 0
     if not found["head"] and start and text[start - 1] in "'\"" and text[cut:cut + 2].lstrip("\\")[:1] == text[start - 1]:
+        if _CALL_AFTER.match(text, cut + 1):
+            return 0
         at, quoted = at - 1, True  # a token in quotes of its own
         opened = -1 if opened == at else opened
 
     def after(place: re.Pattern[str]) -> re.Match[str] | None:
         return place.search(text, max(0, at - 200), at)
 
-    path, inside = "/" in word, opened >= 0 and (code or text[opened] != "#")
+    path, inside = "/" in word, opened >= 0 and (code or text[opened] != "#")  # in code the words of a string or comment
     name = after(_NAME)
     named = bool(found["head"] and not found["member"] or name and _names_a_key(name["member"] or name["name"]))
-    if after(_SIGN_IN) and text[cut:cut + 1] == "@":
+    if after(_SIGN_IN) and text[cut:cut + 1] == "@" and (inside or not code):
         return cut
-    if after(_QUERY):
-        mixed = bool(re.search(r"\d", word) and re.search(r"[A-Za-z]", word))
-        plain = word[0] == "*" or not path and mixed and (len(word) >= 16 if after(_ASKED_FOR) else named)
+    if after(_QUERY) and (inside or not code):
+        plain = _query_value(word, named, bool(after(_ASKED_FOR)))
     elif not named:
         plain = bool(after(_LOGIN))
     elif re.fullmatch(_LABEL, word):
@@ -303,12 +363,12 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
         plain = not path
     elif inside:
         plain = bool(after(_AUTHORIZATION) or not path and (
-            after(_ASSIGNED) or after(_CURL_HEADER) or after(_IN_CODE) and text[opened] == "#"
+            (after(_CONNECTION) if code else after(_SETTING)) or after(_CURL_HEADER) or after(_IN_CODE) and text[opened] == "#"
             or _PHRASE.fullmatch(text, opened + 1, at) or _SQL.fullmatch(text, opened + 1, at)))
     elif code:
         plain = quoted and bool(after(_IN_CODE))
     else:
-        plain = bool(after(_ASSIGNED) or after(_LOGIN) or quoted and after(_VARIABLE))
+        plain = bool(after(_SETTING) or after(_LOGIN) or quoted and after(_VARIABLE))
     return cut if plain else 0
 
 
@@ -347,20 +407,34 @@ def _shown(text: str, code: bool, covered: list[str]) -> str:
         return stars
     words: list[str] = []
     seen = ("", 0, -1)
-    alias = re.search("(?i)alias", text)  # the word that is hidden may be what runs
+    never, python, fixed = _NEVER_HIDDEN.search(text), code and _is_python(text), []
+    # A debug field copies the expression into another constant as well.
+    debug = code and re.search(r"=\s*+[!:}]", text)
 
     def read(shown: str) -> str:
         return re.sub("\\*{4}" + _KEPT, lambda m: words[int(m[1])], shown)
 
     def hide(text: str, start: int, end: int) -> str:
-        nonlocal seen
+        nonlocal seen, fixed
         if seen[0] is not text or seen[1] > start:
+            if code:
+                fixed = _fixed_words(text)
             seen = (text, 0, -1)
-        seen = (text, *_quote_at(text, seen[1], start, seen[2], code))
-        if kept := _no_secret(text, start, end, seen[2], code):
+        if code:
+            # A reference like ?token={key} starts exactly where the literal part ends.
+            while fixed and fixed[-1][1] < start:
+                fixed.pop()
+            _, until, opened, literal = fixed[-1] if fixed and fixed[-1][0] <= start else (0, 0, -1, False)
+        else:
+            seen = (text, *_quote_at(text, seen[1], start, seen[2]))
+            opened = seen[2]
+        if kept := _no_secret(text, start, end, opened, code):
             words.append(read(kept))
             return f"{URL_PASSWORD_MASK}\ufdd0{len(words) - 1}\ufdd0"
-        if not alias and (cut := _plain_value(text, start, end, seen[2], code)):
+        if code and (not python or not literal or start == until):
+            opened = -1
+        if not never and not debug and (cut := _plain_value(text, start, end, opened, code)) and (
+                not code or opened < 0 or cut <= until or text[start] in "'\""):
             return URL_PASSWORD_MASK + text[cut:end]
         covered.append(HIDDEN)
         return URL_PASSWORD_MASK
@@ -443,6 +517,24 @@ def _runs(tool: Any) -> str:
     return "command" if profile.effect is EffectKind.EXEC or not profile.registered or is_proposal_tool(tool) else ""
 
 
+_WRITTEN_NAME = re.compile(_LABEL_AND_SEPARATOR + r"""\s*+["']?\w""")
+
+
+def _written_names(tool: str, args: Any, covered: list[str]) -> None:
+    """Check masked names in the text being written. A file card keeps calls masked even when a code card shows them."""
+    from kazma_core.security.token_shapes import has_token
+
+    if tool not in {"file_write", "file_append", "file_apply_patch", "file_apply_patch_set"} or not isinstance(args, dict):
+        return
+    items = args.get("patches") if tool == "file_apply_patch_set" else [args]
+    for item in items if isinstance(items, list) else ():
+        if isinstance(item, dict):
+            for key in ("content", "new_string", "patch"):
+                text = item.get(key)
+                if isinstance(text, str) and (_WRITTEN_NAME.search(text) or has_token(text)):
+                    _shown(text, False, covered)
+
+
 def covered_notes(card: Any) -> list[dict[str, Any]]:
     """The notes (``safety.card_notes``) of an approval *card* (its payload) where a mask hides more than a secret in
     any of its calls, or in a draft it publishes, or where it names a draft by its number alone: it can only be denied,
@@ -456,8 +548,10 @@ def covered_notes(card: Any) -> list[dict[str, Any]]:
         if isinstance(args, str):  # a worker's call is the JSON text
             with suppress(ValueError):
                 args = json.loads(args)
-        _walk(args, 0, covered, _runs(call.get("name") or call.get("tool")))
-        if (is_proposal_tool(call.get("name") or call.get("tool")) and isinstance(args, dict)
+        tool = str(call.get("name") or call.get("tool") or "").strip()
+        _walk(args, 0, covered, _runs(tool))
+        _written_names(tool, args, covered)
+        if (is_proposal_tool(tool) and isinstance(args, dict)
                 and (args.get("proposal_id") or args.get("proposal_ref")) and not (args.get("text") or call.get("proposal") or call.get("tools"))):
             covered.append(HIDDEN)
         proposal = call.get("proposal")
