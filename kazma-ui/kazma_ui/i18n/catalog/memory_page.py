@@ -609,8 +609,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
               "ثم الصحة والصيانة، ثم النسخ الاحتياطية والصيانة، ثم اعرض النسخ، واضغط استعادة بجانب تلك النسخة.",
     },
     "memory.page.backup_none_whole": {
-        "en": "Memory's file is damaged, and no copy here is whole. An earlier full backup may be: see Settings, Backup.",
-        "ar": "ملف الذاكرة تالف، ولا توجد هنا نسخة سليمة. قد تجد واحدة في نسخة احتياطية كاملة سابقة: انظر الإعدادات، ثم النسخ الاحتياطي.",
+        "en": "Memory's file is damaged, and no copy here is whole. If Show backups on the Memory page lists a copy with a "
+              "Restore button, that one still brings its memories back. An earlier full backup may be whole: see Settings, Backup.",
+        "ar": "ملف الذاكرة تالف، ولا توجد هنا نسخة سليمة. إن ظهرت ضمن «اعرض النسخ» في صفحة الذاكرة نسخة بجانبها زر «استعادة»، "
+              "فهي ما زالت تعيد ذكرياتها. وقد تجد نسخة سليمة في نسخة احتياطية كاملة سابقة: انظر الإعدادات، ثم النسخ الاحتياطي.",
     },
     "memory.page.backup_file_untold": {
         "en": "Memory's file is damaged. Kazma found no whole copy here, but not every copy could be read just now. "
