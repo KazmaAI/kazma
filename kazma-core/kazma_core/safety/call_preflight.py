@@ -94,6 +94,10 @@ def address_refusal(name: str, args: dict[str, Any]) -> str | None:
 _ASKED_BY_THE_REGISTRY: Any = object()
 
 
+class ArgumentRefusal(str):
+    """A refusal over what the call asks for: the model, or a pre-tool hook, can still put it right."""
+
+
 async def call_refusal(name: str, arguments: Any, *, user_text: Any = _ASKED_BY_THE_REGISTRY) -> str | None:
     """Why this call would be refused before it acts, or None. *user_text*:
     the person's latest message, passed by the chat graph (None when there is
@@ -103,27 +107,39 @@ async def call_refusal(name: str, arguments: Any, *, user_text: Any = _ASKED_BY_
     chat = user_text is not _ASKED_BY_THE_REGISTRY
     said = user_text if chat else None
     args = arguments if isinstance(arguments, dict) else {}
+    return await _policy_refusal(name, args, said, chat=chat) or await _argument_refusal(name, args, chat=chat)
+
+
+async def _argument_refusal(name: str, args: dict[str, Any], *, chat: bool) -> ArgumentRefusal | None:
+    why = address_refusal(name, args)
+    if name in FILE_PATHS:
+        from kazma_core.safety.file_preflight import path_refusal
+        why = await asyncio.to_thread(path_refusal, str(args.get("path") or ""))
+    elif name == "computer_use":
+        from kazma_core.tools.computer_use import computer_use_enabled
+        why = why if computer_use_enabled() else "computer_use is disabled (KAZMA_COMPUTER_USE=0)."
+    elif chat:  # the graph's worker asks this one, the registry does not
+        from kazma_core.agent.raw_document_guard import raw_document_refusal
+        why = why or raw_document_refusal(name, args)
+    return ArgumentRefusal(why) if why else None
+
+
+async def _policy_refusal(name: str, args: dict[str, Any], said: Any, *, chat: bool) -> str | None:
+    """What the policy or this host refuses, whatever a hook would change: asked first."""
     if name in INSTALL_PREFLIGHT_TOOLS:
         from kazma_core.safety.install_edits import preflight_install_refusal
 
         refused = await asyncio.to_thread(preflight_install_refusal, name, args, chat=chat)
         if refused:
             return refused
-    if chat:  # the graph's worker asks this one, the registry does not
-        from kazma_core.agent.raw_document_guard import raw_document_refusal
-
-        if by_hand := raw_document_refusal(name, args):
-            return by_hand
     if name in FILE_CHECKS or name.startswith("mcp__"):
         from kazma_core.safety.file_preflight import file_refusal
 
         return await asyncio.to_thread(file_refusal, name, args)
-    if refused := address_refusal(name, args):
-        return refused
     if name in INSTALL_PAID_TOOLS:
         from kazma_core.spaces.install_paid import own_key_refusal
 
-        return own_key_refusal(name, args, said) or (_picture_refusal(args) if name == "generate_image" else None)
+        return own_key_refusal(name, args, said)
     if name == "shell_exec":
         from kazma_core.safety.shell_paths import shell_target_refusal
         from kazma_core.safety.shell_preflight import shell_refusal
@@ -133,11 +149,6 @@ async def call_refusal(name: str, arguments: Any, *, user_text: Any = _ASKED_BY_
         # folders resolve to (Kazma's own files, the workspace boundary,
         # options that start a program): the tool refuses each of these.
         return await shell_refusal(command) or await shell_target_refusal(command, chat=chat)
-    if name == "computer_use":
-        from kazma_core.tools.computer_use import computer_use_enabled
-
-        if not computer_use_enabled():
-            return "computer_use is disabled (KAZMA_COMPUTER_USE=0)."
     if name in BROWSER_TOOLS:
         return await browser_refusal()
     if name in OUTBOUND_CHECKED:
@@ -164,16 +175,6 @@ async def call_refusal(name: str, arguments: Any, *, user_text: Any = _ASKED_BY_
         return await asyncio.to_thread(
             grant_refusal, str(args.get("path") or ""), str(args.get("mode") or "read"))
     return None
-
-
-def _picture_refusal(args: dict[str, Any]) -> str | None:
-    """Why ``generate_image`` would draw nothing, or not with the service named."""
-    from kazma_core.tools.image_backends.router import provider_refusal
-    from kazma_core.tools.image_gen import DEFAULT_HEIGHT, DEFAULT_WIDTH, request_problem
-
-    said = {key: value for key, value in args.items() if value is not None}  # null: the tool's default
-    return (request_problem(said.get("prompt"), said.get("width", DEFAULT_WIDTH), said.get("height", DEFAULT_HEIGHT))
-            or provider_refusal(str(said.get("provider") or "")))
 
 
 #: The tools that name a recipient (``side_effects.OUTBOUND_TARGET_FIELDS``)
@@ -258,8 +259,9 @@ OWN_MEMORY_ASKS = frozenset({"memory_forget_mentions"})
 #: with a project folder (N21, ``spaces.approvals``).
 ALWAYS_ASK_TOOLS = frozenset({*ALWAYS_HITL_TOOLS, "request_path_access"}) - OWN_MEMORY_ASKS - GIT_CHANGES
 
-FILE_CHECKS = frozenset({"file_write", "file_append", "file_apply_patch", "python_exec", "code_exec",
-                         "document_import", "convert_document"})
+FILE_CHECKS = frozenset({"file_write", "python_exec", "code_exec", "document_import", "convert_document"})
+#: The tools whose ``path`` is asked of the path policy before a card.
+FILE_PATHS = frozenset({"file_write", "file_append", "file_apply_patch"})
 
 
 def needs_preflight(name: str) -> bool:
@@ -270,5 +272,5 @@ def needs_preflight(name: str) -> bool:
 PREFLIGHT_TOOLS = frozenset({
     "shell_exec", *BROWSER_TOOLS, *INSTALL_PAID_TOOLS, *OUTBOUND_CHECKED, *X_PUBLISH_TOOLS,
     "github_follow", "github_unfollow", *INSTALL_PREFLIGHT_TOOLS, "request_path_access",
-    "file_restore", *FILE_CHECKS, *FETCH_URL_FIELDS,
+    "file_restore", *FILE_CHECKS, *FILE_PATHS, *FETCH_URL_FIELDS,
 })

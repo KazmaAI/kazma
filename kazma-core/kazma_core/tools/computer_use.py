@@ -383,9 +383,11 @@ async def _act(action: ComputerAction, screen: Screen = Screen()) -> str:
             target = (action.url or "").strip()
             if not target:
                 return "Error: navigate needs url"
-            from kazma_core.security.ssrf import web_address
+            from kazma_core.security.ssrf import validate_url, web_address
 
             target = web_address(target)
+            if target.lower() != "about:blank":  # a name is looked up by the browser's own network guard
+                await asyncio.to_thread(validate_url, target, look_up=False)
             title, body = await _run_sync(_navigate_sync, target)
             return f"title={title} text={(body or '')[:400]}"
         if action.action == "click":

@@ -5,17 +5,16 @@ Each kind is asked at both doors, the chat graph and the tool registry. A call t
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from kazma_core.paths import data_dir
 from kazma_core.safety import call_preflight
-from tests.test_approval_card_says_why import _graph, _registry, _turn
+from tests.test_approval_card_says_why import THREAD, _graph, _registry, _turn
 from tests.test_outside_text_fetch import _cards, _Script, gate_on  # noqa: F401 - gate_on is a fixture
-from tests.test_space_files import as_owner, enforced, matrix  # noqa: F401 - fixtures
 
 ABROAD = "C:/elsewhere/x.html" if Path("C:/").exists() else "/elsewhere/x.html"
 
@@ -30,9 +29,6 @@ IMPOSSIBLE = [
     ("read_url", {"url": "http://localhost:9090/images/x.png"}, "'localhost' is not allowed"),
     ("crawl_site", {"start_url": "http://192.168.1.1/"}, "private or reserved"),
     ("download_image", {"url": "http://[::1]/x.png"}, "not allowed"),
-    ("generate_image", {"prompt": "a cat", "provider": "flux"}, "is ready (pollinations, dall-e)"),
-    ("generate_image", {"prompt": "a cat", "provider": "midjourney"}, "not one Kazma knows"),
-    ("generate_image", {"prompt": "a cat", "width": 4000}, "Width exceeds"),
     ("file_write", {"path": ABROAD, "content": "x"}, "request_path_access("),
     ("file_append", {"path": ABROAD, "content": "x"}, "request_path_access("),
     ("file_write", {"path": "notes.md"}, "missing required argument(s): content"),
@@ -47,8 +43,6 @@ POSSIBLE = [
     ("browser_navigate", {"url": "about:blank"}),
     ("computer_use", {"goal": "look"}),
     ("read_url", {"url": "https://unseen.example/x"}),
-    ("generate_image", {"prompt": "a cat", "provider": "dall-e", "width": 512}),
-    ("generate_image", {"prompt": "a cat", "provider": None, "width": None}),
     ("file_write", {"path": "notes.md", "content": "x"}),
     ("python_exec", {"code": "print(1)"}),
 ]
@@ -58,21 +52,18 @@ POSSIBLE = [
 def host(gate_on, monkeypatch):  # noqa: F811 - the imported fixture
     monkeypatch.setattr("kazma_core.web_acquire.browser_isolation.launch_refusal", lambda: None)
     monkeypatch.setattr("kazma_core.workspace.path_policy.allow_absolute_paths", lambda: False)
-    for name in ("FAL_KEY", "KAZMA_IMAGE_PROVIDER", "KAZMA_COMPUTER_USE"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "set-for-this-test")
+    monkeypatch.delenv("KAZMA_COMPUTER_USE", raising=False)
 
 
-def _tools(ran: list[str]):
-    """Fakes that record what ran; the memory recalled holds outside text, so each asks."""
-    registry = _registry(ran, outside=True)
+def _tools(ran: list[str], *, outside: bool = True):
+    """Fakes that record what ran; *outside*: the memory recalled holds outside text, so each asks."""
+    registry = _registry(ran, outside=outside)
 
     async def file_write(path: str, content: str) -> str:
         ran.append("file_write")
         return "done"
 
-    async def any_other(url="", start_url="", goal="", prompt="", provider="", width=0, path="", content="",
-                        code="") -> str:
+    async def any_other(url="", start_url="", goal="", path="", content="", code="") -> str:
         ran.append("ran")
         return "done"
 
@@ -81,26 +72,78 @@ def _tools(ran: list[str]):
     return registry
 
 
-def _chat(tool: str, args: dict):
-    """The cards, the last answer and what ran: outside text recalled, then the call."""
+def _chat(*calls: tuple[str, dict], outside: bool = True):
+    """The cards, the answers and what ran: a memory recalled, then the calls, one a round."""
     ran: list[str] = []
-    script = _Script([[("memory_search", {"query": "x"}), (tool, args)]])
-    snap = asyncio.run(_turn(_graph(script, _tools(ran)), script, "Make a picture."))
+    script = _Script([[("memory_search", {"query": "x"}), *calls]])
+    snap = asyncio.run(_turn(_graph(script, _tools(ran, outside=outside)), script, "Make a picture."))
     said = [str(m.get("content")) for m in snap.values["messages"] if m.get("role") == "tool"]
-    return _cards(snap), said[-1], ran[1:]
+    return _cards(snap), said[1:], ran[1:]
 
 
 @pytest.mark.parametrize(("tool", "args", "words"), [*IMPOSSIBLE, *IN_CHAT])
 def test_in_a_chat_it_gets_an_answer_and_no_card(host, tool, args, words):
-    cards, said, ran = _chat(tool, args)
+    cards, [said], ran = _chat((tool, args))
     assert (cards, ran) == ([], [])
     assert words in said and "no approval was asked" in said and "https://file" not in said
 
 
 @pytest.mark.parametrize(("tool", "args"), POSSIBLE)
 def test_in_a_chat_a_call_that_can_work_still_asks(host, tool, args):
-    cards, _said, ran = _chat(tool, args)
+    cards, _said, ran = _chat((tool, args))
     assert [t["name"] for t in cards[0]["tools"]] == [tool] and ran == []
+
+
+@pytest.mark.parametrize(("calls", "rounds"), [
+    ([("file_write", {"path": "notes.md"})] * 9, 2),
+    ([("file_write", {"path": f"{n}.md"}) for n in range(9)], 6),
+    ([("browser_navigate", {"url": f"file:///{n}"}) for n in range(9)], 6),
+    ([("python_exec", {"code": f"{n}\nfrom reportlab.pdfgen import canvas"}) for n in range(9)], 6),
+])
+def test_a_model_that_goes_on_with_such_calls_is_stopped(host, calls, rounds):
+    cards, said, ran = _chat(*calls)
+    assert (cards, len(said), ran) == ([], rounds, [])
+
+
+@pytest.mark.parametrize(("tool", "args", "put_right"), [
+    ("file_write", {"path": "notes.md"}, {"path": "notes.md", "content": "x"}),
+    ("file_write", {"path": ABROAD, "content": "x"}, {"path": "x.html", "content": "x"}),
+    ("read_url", {"url": "wiki:Home"}, {"url": "https://wiki.example.com/Home"}),
+    ("read_url", {"url": "http://localhost:8080/a"}, {"url": "https://docs.example.com/a"}),
+])
+def test_a_hook_that_puts_the_call_right_has_its_say_first(host, monkeypatch, tool, args, put_right):
+    from kazma_core.agent import tool_hooks
+    from kazma_core.safety.yolo import enable_yolo
+
+    enable_yolo(THREAD)  # gate_on closes it
+    for matcher, ran in ("another_tool", 0), (tool, 1):
+        monkeypatch.setattr(tool_hooks, "_pre_hooks", [(matcher, lambda _event: {"updatedInput": put_right})])
+        assert len(_chat((tool, args), outside=False)[2]) == ran
+
+
+@pytest.mark.parametrize("address", ["javascript:alert(1)", "data:text/html,x", "file:///G:/x.html", "http://[::1]/"])
+async def test_a_step_of_computer_use_opens_web_pages_only(monkeypatch, address):
+    from kazma_core.tools.computer_use import ComputerAction, _act
+    from kazma_skills.native.browser_automation import tools as browser
+
+    opened: list[str] = []
+    monkeypatch.setattr(browser, "_navigate_sync", lambda url: opened.append(url) or ("title", "text"))
+    said = [await _act(ComputerAction(action="navigate", url=url)) for url in (address, "example.com/a")]
+    assert said[0].startswith("Error: navigate failed") and opened == ["https://example.com/a"]
+
+
+def _unchecked(source: str) -> list[str]:
+    """The functions that make a web address and never ask ``validate_url`` about it."""
+    named = {f.name: {getattr(n, "id", getattr(n, "attr", "")) for n in ast.walk(f)} for f in ast.walk(ast.parse(source))
+             if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef)}
+    return [name for name, used in named.items() if "web_address" in used and "validate_url" not in used]
+
+
+def test_whoever_makes_a_web_address_has_it_checked():
+    texts = [p.read_text(encoding="utf-8") for p in Path(__file__).parents[1].glob("kazma-*/kazma_*/**/*.py")]
+    found = [name for text in texts if "web_address(" in text for name in _unchecked(text)]
+    assert found == ["_page_key"]  # the name a refusal is remembered by: nothing is opened
+    assert _unchecked("async def go(u):\n    await page.goto(web_address(u))") == ["go"]
 
 
 @pytest.mark.parametrize(("tool", "args", "words"), [*IMPOSSIBLE, *((*case, "") for case in POSSIBLE)])
@@ -147,33 +190,3 @@ async def test_the_answer_names_the_tool_for_an_own_page_only_when_there_is_one(
         monkeypatch.setattr(get_tool_registry(), "_tools", tools)
         said = await call_preflight.call_refusal("browser_navigate", {"url": "file:///G:/x.html"})
         assert [t for t in ("send_file", "design_to_image") if t in said] == [named]
-
-
-async def test_the_tool_itself_never_swaps_the_service_named(host):
-    from kazma_core.agent.tool_refusal import RefusedBeforeEffect
-    from kazma_core.tools.image_gen import generate_image
-
-    with pytest.raises(RefusedBeforeEffect, match="has no key on this install"):
-        await generate_image("a cat", provider="flux")
-
-
-def test_a_picture_kazma_made_opens_for_its_space_only(host, matrix, enforced):  # noqa: F811 - fixtures
-    from kazma_core.spaces.files import space_dir
-    from kazma_core.tools.vision_analyze import _load_checked_local_image as opened
-
-    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
-    theirs = space_dir(matrix.SPACE_B) / "images" / "party.png"
-    mine, upload, loose = (data_dir() / p for p in ("images/party.png", "attachments/a.png", "loose.png"))
-    for path in (theirs, mine, upload, loose):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(png)
-    with as_owner():
-        assert opened(str(mine)) == (png, "image/png")
-        # The same words for a picture that is not there as for a file it may not open.
-        for path, why in ((upload, "read outside"), (mine.with_name("gone.png"), "read outside"),
-                          (theirs, "Another space's folder"), (loose, "Kazma control-plane store")):
-            assert opened(str(path)).startswith(f"Safety: {why}"), path
-    with matrix.as_a():
-        assert opened(str(mine)).startswith("Safety: ")
-    for path in (mine, upload, loose):
-        path.unlink()

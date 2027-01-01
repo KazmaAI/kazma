@@ -1052,10 +1052,11 @@ class LocalToolRegistry:
         return self._tools.get(name)
 
     def cannot_start(self, name: str, arguments: Any) -> str | None:
-        """Why a call of *name* cannot start (an argument it needs is missing), or None (asked before any card)."""
+        """Why a call of *name* cannot start (an argument it needs is missing), or None. Asked before
+        any card; *arguments* None: a hook still has its say about them."""
         tool = self.get_tool(name)
         try:
-            params = inspect.signature(tool.func).parameters.values() if tool else ()
+            params = inspect.signature(tool.func).parameters.values() if tool and arguments is not None else ()
         except (ValueError, TypeError):
             return None
         given = arguments if isinstance(arguments, dict) else {}

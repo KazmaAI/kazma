@@ -25,9 +25,7 @@ async def analyze_local_image(path: str, query: str = "Describe this image in de
     Returns:
         Structured textual description of the image content.
     """
-    from kazma_core.documents.image_inputs import in_kazma_folder
-    if not path.startswith(("http://", "https://")) and not await asyncio.to_thread(
-            in_kazma_folder, path, ("images",)):
+    if not path.startswith(("http://", "https://")):
         p, scope_err = await resolve_in_scope(path, "reads")
         if scope_err:
             return scope_err

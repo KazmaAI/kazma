@@ -67,28 +67,39 @@ def _host_path(value: Any) -> bool:
     ) or "/attachments/" in value
 
 
+def path_refusal(raw: str) -> str | None:
+    """Why no file is written at *raw*, or None. In Kazma's install the owner's switch can allow an approved write."""
+    from kazma_core.safety.deployment_policy import policy_read_failures
+    from kazma_core.workspace.path_policy import check_path_access, denied_message
+
+    try:
+        access = check_path_access(raw, "write") if raw else None
+    except policy_read_failures():
+        logger.warning("[file_write] Path policy unavailable before approval. The tool will check it.")
+        return None
+    if access is None or access.allowed or access.via == "install":
+        return None
+    return denied_message(raw, "write", result=access)
+
+
 def file_refusal(name: str, args: dict[str, Any]) -> str | None:
     if name == "file_write":
         from kazma_core.safety.deployment_policy import policy_read_failures
         from kazma_core.tools.text_newlines import encoding_refusal, save_refusal
-        from kazma_core.workspace.path_policy import check_path_access, denied_message
+        from kazma_core.workspace.path_policy import check_path_access
 
         raw, text = str(args.get("path") or ""), str(args.get("content") or "")
         if why := encoding_refusal(args.get("encoding"), text):
             return why.removeprefix("Error: ")
-        if raw:
+        if raw and "\ufffd" in text:
             try:
                 access = check_path_access(raw, "write")
-                if not access.allowed:  # Kazma's install: the owner's switch lets an approved call through
-                    return None if access.via == "install" else denied_message(raw, "write", result=access)
             except policy_read_failures():
                 logger.warning("[file_write] Path policy unavailable before approval. The tool will check it.")
                 return None
-            if "\ufffd" in text:
+            if access.allowed:
                 return save_refusal(Path(access.resolved), raw, before_card=True) or None
         return None
-    if name in ("file_append", "file_apply_patch"):
-        return file_refusal("file_write", {"path": args.get("path")})
     if name == "document_import":
         return workspace_file(str(args.get("path") or ""))[1]
     if name == "convert_document":
