@@ -60,7 +60,7 @@ class AgentSkill:
     location: Path  # absolute path to SKILL.md
     scope: str  # "user" | "project" | "bundled"
     parsed: ParsedSkill
-    enabled: bool = True
+    enabled: bool | None = True
     source: str = ""  # install source URL / owner/repo if known
     checksum: str = ""  # SHA-256 of SKILL.md at install time (integrity)
     signature: str = ""  # HMAC-SHA256 of the checksum (integrity), empty if unsigned
@@ -78,7 +78,7 @@ class AgentSkill:
     def version(self) -> str:
         return self.parsed.version
 
-    def to_summary(self) -> dict[str, str | bool | list[str]]:
+    def to_summary(self) -> dict[str, str | bool | list[str] | None]:
         return {
             "name": self.name,
             "description": self.description,
@@ -217,19 +217,15 @@ def _iter_skill_md_files(base: Path) -> Iterable[Path]:
             ]
 
 
-def read_skill_switch(skill_name: str) -> bool:
-    """Look up the parsed name without applying discovery's fallback on errors."""
-    from kazma_core.config_store import get_config_store
-
-    val = get_config_store().get(f"agent_skills.enabled.{skill_name}")
+def _switch_value(val: Any) -> bool:
     return val is None or str(val).lower() in ("1", "true", "yes", "on")
 
 
-def _is_enabled(skill_name: str) -> bool:
-    try:
-        return read_skill_switch(skill_name)
-    except Exception:
-        return True
+def read_skill_switch(skill_name: str) -> bool:
+    """Read one switch for the security report, propagating store errors."""
+    from kazma_core.config_store import get_config_store
+
+    return _switch_value(get_config_store().get(f"agent_skills.enabled.{skill_name}"))
 
 
 def skill_files(
@@ -256,7 +252,15 @@ def discover_skills(
     include_disabled: bool = False,
 ) -> dict[str, AgentSkill]:
     """Discover all Agent Skills. Project skills override user skills by name."""
+    from kazma_core.config_store import get_config_store
+    from kazma_core.db.pg_helpers import store_errors
+
     found: dict[str, AgentSkill] = {}
+    try:
+        switches = get_config_store().snapshot("agent_skills.enabled")
+    except store_errors():
+        logger.debug("[skills] could not read Agent Skill switches", exc_info=True)
+        switches = None
 
     for scope, skill_md in skill_files(project_root=project_root, workspace_root=workspace_root):
         try:
@@ -273,8 +277,8 @@ def discover_skills(
         if parsed is None:
             continue
 
-        enabled = _is_enabled(parsed.name)
-        if not enabled and not include_disabled:
+        enabled = None if switches is None else _switch_value(switches.get(f"agent_skills.enabled.{parsed.name}"))
+        if enabled is False and not include_disabled:
             continue
 
         _meta = read_install_meta(skill_md.parent)

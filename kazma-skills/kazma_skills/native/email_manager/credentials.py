@@ -374,17 +374,10 @@ def status_summary() -> dict[str, Any]:
     generic_pw = bool(cred("EMAIL_PASSWORD", "email.imap.password"))
     imap_host = account_env("EMAIL_IMAP_HOST")
     pop_host = account_env("EMAIL_POP_HOST")
+    imap_configured = bool(generic_addr and generic_pw and imap_host and generic_proto != "pop")
+    pop_configured = bool(generic_addr and generic_pw and pop_host and not imap_configured)
     if not generic_proto:
-        if generic_addr and generic_pw and imap_host:
-            generic_proto = "imap"
-        elif generic_addr and generic_pw and pop_host:
-            generic_proto = "pop"
-    imap_configured = bool(
-        generic_addr and generic_pw and (generic_proto == "imap" or imap_host)
-    )
-    pop_configured = bool(
-        generic_addr and generic_pw and (generic_proto == "pop" or pop_host)
-    )
+        generic_proto = "imap" if imap_configured else "pop" if pop_configured else ""
 
     ms_cid = account_env("EMAIL_MS_CLIENT_ID") or vault_retrieve("email.microsoft.client_id")
     return {
