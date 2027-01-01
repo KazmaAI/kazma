@@ -840,18 +840,24 @@ def _outbound_attachments(text: str, platform: str, raw_attachments: Any) -> lis
                 data=att["data"],
             ))
     if platform == "telegram":
+        from pathlib import Path
+
+        from kazma_core.chat_files import plain_name
         from kazma_gateway.agent_handler.attachments import find_auto_attach_paths
 
+        there = {plain_name(Path(a.filename)) for a in attachments}  # Given ones may already have their plain name.
+        found: set[str] = set()
         for fpath in find_auto_attach_paths(text):
-            if any(a.filename == fpath.name for a in attachments):
+            if (name := plain_name(fpath)) in there or fpath.name in found:
                 continue
             try:
                 attachments.append(Attachment(
                     kind="document",
-                    filename=fpath.name,
+                    filename=name,
                     mime="application/pdf" if fpath.suffix.lower() == ".pdf" else "application/octet-stream",
                     data=fpath.read_bytes(),
                 ))
+                found.add(fpath.name)
             except OSError as exc:
                 logger.warning("[telegram] auto-attach file failed: %s", exc)
     return attachments

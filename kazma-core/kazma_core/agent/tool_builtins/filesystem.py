@@ -854,6 +854,7 @@ def register_filesystem_tools(registry: Any) -> None:
 
         # Resolve the target chat from the gateway ContextVar (set by the
         # agent handler on every turn from the inbound message's sender).
+        from kazma_core.chat_files import plain_name
         from kazma_core.tools.send_message import SendResult, get_current_delivery_target, send_failed, send_file_message
 
         target_id = get_current_delivery_target()
@@ -879,20 +880,21 @@ def register_filesystem_tools(registry: Any) -> None:
         if not target_id:
             return f"File saved in workspace at {p}. (No active Telegram/chat channel configured)"
 
+        shown = plain_name(p)
         try:
             answer = await send_file_message(
                 target_id=target_id,
-                text=caption or f"📎 {p.name}",
+                text=caption or f"📎 {shown}",
                 file_path=str(p),
                 backend=backend,
             )
-            result = SendResult.from_backend(answer, target_id, caption or p.name)
+            result = SendResult.from_backend(answer, target_id, caption or shown)
             if send_failed(result):
                 if result.unconfirmed:
                     return effect_unknown(str(result))
                 raise RefusedBeforeEffect(f"Error: {p.name} was not sent: {result}")
             await asyncio.to_thread(note_made, file_path if verified else p, "sent")  # Not its private copy.
-            return f"File sent: {p.name} ({size // 1024} KB) → {result}"
+            return f"File sent: {shown} ({size // 1024} KB) → {result}"
         except RefusedBeforeEffect:
             raise
         except Exception as exc:

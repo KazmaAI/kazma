@@ -19,7 +19,7 @@ from typing import Any
 from kazma_core import language_lock
 from kazma_core.agent.effect_journal import EffectUncertain, execute_operation
 from kazma_core.agent.turn_input import is_tool_allowed_under_constraints
-from kazma_core.chat_files import load_shared, share_file
+from kazma_core.chat_files import load_shared, plain_name, share_file
 from kazma_core.db.pg_helpers import store_errors
 from kazma_core.spaces import chat_apps, identity
 from kazma_core.spaces.scope import OWNER_SPACE_ID, bound_asker, space_of_state, spaces_enforced
@@ -135,10 +135,12 @@ def _made_this_turn(state: Any) -> dict[str, dict[str, Any]]:
     return files
 
 
-def _named(said: str, path: str, only_one: bool) -> bool:
-    """By its path from any folder above it, or its name alone if *only_one* has it."""
+def _named(said: str, path: str, only_one: bool, only_plain: bool = False) -> bool:
+    """By its path from any folder above it, or its name alone (or plain name) if *only_one* (*only_plain*) has it."""
     parts = path.replace("\\", "/").casefold().split("/")
     ways = [re.escape("/".join(parts[at:])) for at in range(len(parts) - (not only_one))]
+    if only_plain:
+        ways.append(re.escape(plain_name(Path(path.replace("\\", "/"))).casefold()))
     return any(re.search(rf"(?<![a-z0-9_./-])(?:\./)?{way}(?![a-z0-9_-]|\.\w)", text.replace("\\", "/").casefold())
                for text in (said, re.sub(r"\\([_.*~-])", r"\1", said)) for way in ways)  # Or Markdown's ny\_2027.png.
 
@@ -146,7 +148,9 @@ def _named(said: str, path: str, only_one: bool) -> bool:
 def _wanted(said: str, files: dict[str, dict[str, Any]], few: bool) -> list[dict[str, Any]]:
     """The files the answer names (written ones if *few*) and the turn's one finished and new one, once. Blocking."""
     names = [Path(path).name.casefold() for path in files]
-    named = [f for path, f in files.items() if _named(said, path, names.count(Path(path).name.casefold()) == 1)]
+    plains = [plain_name(Path(path)).casefold() for path in files]
+    named = [f for f, name, plain in zip(files.values(), names, plains, strict=True)
+             if _named(said, f["path"], names.count(name) == 1, plains.count(plain) == 1)]
     finished = [f for f in files.values() if f["finished"]]
     if len(finished) == 1 and finished[0]["new"] and finished[0] not in named:
         named += finished
@@ -174,9 +178,10 @@ async def _put(platform: str, target: str, file: dict[str, Any]) -> str:
         if data is None:
             return {"outcome": "not_sent"}
         shown = data.startswith((b"\x89PNG", b"\xff\xd8\xff")) and len(data) <= 5 << 20
+        name = plain_name(path)
         return {"outcome": (await send_message(target, "", backend=platform, attachments=[{
-            "kind": "image" if shown else "file", "filename": path.name, "data": data,
-            "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream"}])).outcome}
+            "kind": "image" if shown else "file", "filename": name, "data": data,
+            "mime": mimetypes.guess_type(name)[0] or "application/octet-stream"}])).outcome}
 
     try:
         data = await asyncio.to_thread(as_made)

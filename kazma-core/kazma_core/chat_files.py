@@ -37,6 +37,7 @@ __all__ = [
     "SharedFile",
     "copy_shared_files",
     "load_shared",
+    "plain_name",
     "relink",
     "remove_shared_files",
     "share_file",
@@ -50,6 +51,7 @@ INLINE_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/w
 MAX_SHARED_BYTES = 50 * 1024 * 1024
 
 _ID_RE = re.compile(r"^att_[0-9a-f]{32}$")
+_EXPORT_IDS_RE = re.compile(r"-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{32}\Z")
 _SIGNATURES = (
     (b"\x89PNG\r\n\x1a\n", "image/png"),
     (b"\xff\xd8\xff", "image/jpeg"),
@@ -113,6 +115,12 @@ def web_chat_thread() -> str:
     return str(get_current_thread_id() or "").strip()
 
 
+def plain_name(path: Path) -> str:
+    """*path*'s name without the document service's export ids, or unchanged."""
+    matched = _EXPORT_IDS_RE.search(path.stem)
+    return f"{path.stem[:matched.start()]}{path.suffix}" if matched and matched.start() > 0 else path.name
+
+
 def share_file(path: Path, *, thread_id: str, data: bytes | None = None) -> SharedFile:
     """Copy *path* into the shared store for the chat *thread_id*. *data*: its bytes, read and checked already.
 
@@ -138,7 +146,7 @@ def share_file(path: Path, *, thread_id: str, data: bytes | None = None) -> Shar
     file_id = f"att_{uuid.uuid4().hex}"
     root = _shared_dir()
     root.mkdir(parents=True, exist_ok=True)
-    shared = SharedFile(id=file_id, name=src.name, mime=mime, size=size, thread_id=thread_id)
+    shared = SharedFile(id=file_id, name=plain_name(src), mime=mime, size=size, thread_id=thread_id)
     try:
         if data is None:
             shutil.copyfile(src, root / file_id)
