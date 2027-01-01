@@ -1,9 +1,7 @@
 """The files a turn's tools made for the person, and their way into the chat.
 
-The tool notes the file, the tool worker keeps the note in the call's result, and the turn's last step
-puts the files the answer names, and the turn's one finished document or picture, into its chat. No card
-is asked: only the turn's own files go, unchanged, to the person who asked, in their own private chat.
-A project's files stay in its folder. Elsewhere, and for any other file, ``send_file`` asks.
+The turn's last step puts the files the answer names, and the turn's one finished document or picture, into its chat
+with no card: only the turn's own, unchanged files, in the asker's own private chat. Otherwise ``send_file`` asks.
 """
 
 from __future__ import annotations
