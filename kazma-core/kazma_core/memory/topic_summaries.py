@@ -72,7 +72,7 @@ from typing import Any
 from kazma_core.memory.episode_text import BARE_SOURCES, read_metadata, speakers
 from kazma_core.memory.legacy_tables import LEGACY_SESSION_PREFIX, LEGACY_TURN
 from kazma_core.memory.limits import turn_key
-from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, _local_ref, read_turn
+from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, _local_ref, embedding_filter, may_embed, read_turn
 
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
 from kazma_core.observability.log_words import error_for_log
@@ -860,7 +860,8 @@ def _store(
     from kazma_core.memory.recall import _summaries_enabled
 
     # The vector is made before the write transaction, never inside it.
-    blob = encode_text_to_blob(f"{title}\n{summary}")
+    mark = _mark(turns)
+    blob = encode_text_to_blob(f"{title}\n{summary}") if may_embed(mark) else None
     now = time.time()
     fields = (
         title, summary, len(turns), len({t.chat for t in turns}), min(t.at for t in turns),
@@ -1321,8 +1322,8 @@ def _reembed(conn: sqlite3.Connection) -> int:
 
     model = get_embedding_model_name()
     rows = conn.execute(
-        "SELECT id, tenant_id, title, summary_text, updated_at FROM memory_summaries WHERE status = 'active' "
-        "AND (embedding IS NULL OR COALESCE(embedding_model_version, '') != ?) LIMIT ?",
+        f"SELECT id, tenant_id, title, summary_text, updated_at FROM memory_summaries WHERE status = 'active' "
+        f"AND (embedding IS NULL OR COALESCE(embedding_model_version, '') != ?){embedding_filter('memory_summaries')} LIMIT ?",
         (model or "", _REEMBED_PER_PASS),
     ).fetchall()
     done = 0

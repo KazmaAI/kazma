@@ -396,6 +396,15 @@ class KazmaAppBuilder:
         boot_wall = time.time()
         wait_for_settings_store(get_config_store,
                                 on_wait=lambda waited: read_only_after(waited, since=boot_wall))
+        from kazma_core.eventloop import run_where_no_loop
+
+        # Both the CLI and the factory can have configured logging before this wait.
+        try:
+            from kazma_core.logging_config import setup_logging
+
+            run_where_no_loop(setup_logging)
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            logger.warning("[App] Could not refresh logging settings: %s", exc)
         availability._state.on_wrong = _restart_normally
 
         # Ensure KAZMA_SECRET and KAZMA_VAULT_KEY are configured
@@ -465,7 +474,6 @@ class KazmaAppBuilder:
 
         # A failed migration must never skip enforcement. Refuse to serve
         # until the switch has been read, before deciding on the second lock.
-        from kazma_core.eventloop import run_where_no_loop
         from kazma_core.spaces import identity
 
         run_where_no_loop(identity.watch_enforcement, name="kazma-spaces-switch")
