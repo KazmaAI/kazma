@@ -363,16 +363,25 @@ def _keep_broken(live: Path, stage: Path) -> bool:
 
     kept = backups_dir() / f"{live.name}.broken"
     part = kept.with_name(f"{kept.name}.part")
+    log, kept_log = Path(f"{live}-wal"), Path(f"{kept}-wal")
     try:
-        copy, broken = stage.stat().st_size, live.stat().st_size  # still to come: the copy's log and the live file's growth
+        # Still to come: the copy's log and the live file's growth.
+        copy, broken = stage.stat().st_size, live.stat().st_size + (log.stat().st_size if log.exists() else 0)
         if (free := _free_bytes(kept.parent)) is not None and free < copy + max(copy, broken):
             raise OSError(errno.ENOSPC, "Insufficient space beside the restore")
-        part.unlink(missing_ok=True)
-        private = create_private(part)
-        data_files._raw(live, part)  # a child process where a plain close would drop SQLite's locks
-        if not (restrict_to_owner(part) and private):
-            logger.warning("[memory] could not restrict the broken memory file to this account")
+        part_log = Path(f"{part}-wal")
+        for source, target in ((live, part), (log, part_log)):
+            target.unlink(missing_ok=True)
+            if source == log and not (log.exists() and log.stat().st_size):
+                continue
+            private = create_private(target)
+            data_files._raw(source, target)  # a child process where a plain close would drop SQLite's locks
+            if not (restrict_to_owner(target) and private):
+                logger.warning("[memory] could not restrict the broken memory file to this account")
+        kept_log.unlink(missing_ok=True)  # an older file's log would mix with this one
         os.replace(part, kept)
+        if part_log.exists():
+            os.replace(part_log, kept_log)
     except OSError as exc:
         logger.warning("[memory] the broken memory file could not be kept: %s", type(exc).__name__)
         with suppress(OSError):
@@ -397,15 +406,18 @@ def _put_in_place(stage: Path, live: Path) -> bool:
     """The one step. True when it replaced a broken file, which is kept."""
     from kazma_core.db.sqlite_snapshot import snapshot_copy
 
+    # The live file's own answer, before the first try: with a whole header SQLite writes over a broken one without an error.
+    # A file that can't be kept stays: a rescue tool may still find rows in it.
+    if (broken := _is_broken(live)) and not _keep_broken(live, stage):
+        raise BrokenMemoryHeld
     try:
         snapshot_copy(stage, live)
-        return False
+        return broken
     except sqlite3.DatabaseError as exc:
-        # The error may come from the private copy: only the live file's own answer allows a reset.
-        if not _is_broken(live):
+        # The error may come from the private copy.
+        if not broken:
             raise
-        # Python 3.11 has no reset. A file that can't be kept stays: a rescue tool may still find rows in it.
-        if not (hasattr(sqlite3, "SQLITE_DBCONFIG_RESET_DATABASE") and _keep_broken(live, stage)):
+        if not hasattr(sqlite3, "SQLITE_DBCONFIG_RESET_DATABASE"):  # Python 3.11
             raise BrokenMemoryHeld from exc
     try:
         snapshot_copy(stage, live, broken=True)
