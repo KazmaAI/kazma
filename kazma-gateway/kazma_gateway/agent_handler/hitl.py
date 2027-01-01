@@ -1244,12 +1244,12 @@ async def _resume_into_chat(
         if not await manager.send(card_message(platform, target_id, {"card": text}, {})):
             logger.warning("[%s] a notice did not reach %s (thread=%s)", label, platform, thread_id[:12])
 
-    async def done(work: Any, what: str, level: int = logging.WARNING) -> bool:
+    async def done(work: Any, *, label: str, level: int = logging.WARNING) -> bool:
         """Whether *work* was done. One that raises is logged, and stops nothing that comes after it."""
         try:
             return await work is not False
         except Exception:
-            logger.log(level, "[%s] %s thread=%s failed", label, what, thread_id[:12], exc_info=True)
+            logger.log(level, "[%s] thread=%s failed", label, thread_id[:12], exc_info=True)
             return False
 
     async def resume() -> None:
@@ -1257,16 +1257,16 @@ async def _resume_into_chat(
         async with (lock if lock is not None else contextlib.AsyncExitStack()):
             result_state, chained = await _run_resume(graph, resume_cmd, resume_config, thread_id)
         if not notice_first:
-            await done(tell(notice), "a notice to")
+            await done(tell(notice), label=f"{label}: a notice")
         await _deliver_resume(
             manager, platform=platform, target_id=target_id, ctx={}, thread_id=thread_id,
             result_state=result_state, chained=chained, fallback_text=fallback_text,
         )
 
-    if notice_first and not await done(_write_on_card(manager, platform, card, notice), "the card of"):
-        await done(tell(notice), "a notice to")
-    if not await done(resume(), "resuming", logging.ERROR):
-        await done(tell(failed_text), "a notice to")
+    if notice_first and not await done(_write_on_card(manager, platform, card, notice), label=f"{label}: the card"):
+        await done(tell(notice), label=f"{label}: a notice")
+    if not await done(resume(), label=f"{label}: resuming", level=logging.ERROR):
+        await done(tell(failed_text), label=f"{label}: a notice")
 
 
 async def _write_on_card(manager: Any, platform: str, card: str, text: str) -> bool:
