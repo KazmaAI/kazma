@@ -264,7 +264,7 @@ async def send_chunks_with_retry(
                 result = resp.json()
                 if result.get("ok"):
                     chunk_sent = True
-                    send_report.part_delivered()
+                    send_report.part_delivered((result.get("result") or {}).get("message_id"))
                     break
                 logger.error("[telegram] sendMessage not ok: %s", _reason(result))
                 chunk_sent = False
