@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
 from kazma_ui.models import SkillInstallRequest, SkillToggleRequest
+from kazma_ui.i18n import t
 from kazma_ui.rate_limit import rate_limit
 from kazma_core.errors import safe_error, validation_error
 from kazma_core.agent_skills.tools import marketplace_items
@@ -219,7 +220,7 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
             for m in manifests
         ]
 
-    async def _get_installed_skills(lang: str = "en", *, admin: bool = False) -> list[dict[str, Any]]:
+    async def _get_installed_skills(lang: str = "en", *, admin: bool = False) -> list[dict[str, Any]] | str:
         """Get list of installed skills: built-in, from the hub, Agent Skills.
 
         Only real skill bundles are shown -- low-level built-in tools
@@ -232,7 +233,10 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
         """
         sources: list[list[dict[str, Any]]] = []
         try:
-            sources.append(await asyncio.to_thread(_native_skill_entries, lang))
+            native = await asyncio.to_thread(_native_skill_entries, lang)
+            if any(entry["enabled"] is None for entry in native):
+                return t("skills.switches_unavailable", lang)
+            sources.append(native)
         except Exception as exc:
             logger.warning("Native skills scan failed: %s", exc)
         try:
@@ -289,6 +293,9 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
         """Render the skills management page."""
         installed = await _get_installed_skills(
             lang=_request_lang(request), admin=await asyncio.to_thread(_is_admin, request))
+        if isinstance(installed, str):
+            return templates.TemplateResponse(request, "error.html", {"code": 503, "message": installed},
+                                              status_code=503)
         return templates.TemplateResponse(
             request,
             "skills.html",
@@ -300,12 +307,15 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
             },
         )
 
-    @router.get("/api/skills")
-    async def api_list_skills(request: Request) -> list[dict[str, Any]]:
+    @router.get("/api/skills", response_model=list[dict[str, Any]])
+    async def api_list_skills(request: Request) -> list[dict[str, Any]] | JSONResponse:
         """List installed skills (descriptions localized to UI language); the
         folder each is in for the admin only."""
-        return await _get_installed_skills(
+        installed = await _get_installed_skills(
             lang=_request_lang(request), admin=await asyncio.to_thread(_is_admin, request))
+        if isinstance(installed, str):
+            return JSONResponse({"error": installed}, status_code=503)
+        return installed
 
     @router.get("/api/skills/hub/search")
     async def api_search_hub(request: Request, q: str = "") -> Any:
