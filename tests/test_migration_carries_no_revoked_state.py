@@ -23,6 +23,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -154,6 +155,29 @@ def test_the_old_config_import_kept_a_revoked_grant_working(tmp_path):
     assert out["granted_after_revoke"] is True
     assert any(k.startswith(f"hitl_grant.{THREAD}.shell_exec.") for k in out["runtime_keys"])
     assert out["session_keys"]
+
+
+@pytest.mark.parametrize("breaks", [False, True])
+def test_a_postgres_dump_leaves_the_same_rows_behind(monkeypatch, breaks):
+    """The rows ``pg_restore`` brought, by the rule of the SQLite way above, in one transaction."""
+    psycopg = pytest.importorskip("psycopg")
+    from kazma_core.migration import importer
+
+    carried = {"agent.language", "mcp.servers", "account.name", "connectors.telegram.allowed_users"}
+    left = {"web_session.a", "hitl_grant.t.x", "yolo.t", "path_grant.t", "tenant.x.task_grant.t", "mcp.command_key_yes"}
+    db = MagicMock()
+    db.__enter__.return_value = db.cursor.return_value = db
+    db.__exit__.return_value = False
+    db.fetchall.return_value = [(key,) for key in sorted(carried | left)]
+    db.execute.side_effect = [None, psycopg.OperationalError("lost") if breaks else None, None]
+    monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: db)
+    report = importer.ImportReport()
+    assert importer._drop_uncarried_rows("postgresql://test", report, lambda _m: None) is not breaks
+    assert len(report.errors) == breaks
+    assert (db.__exit__.call_args.args[0] is None) is not breaks  # committed whole, or not at all
+    _read, delete, *record = (call.args for call in db.execute.call_args_list)
+    assert delete[0].startswith("DELETE FROM kazma_settings") and set(delete[1][0]) == left
+    assert breaks or "('mcp.command_key_yes', '{}', 'mcp')" in record[0][0]  # no key on a command line is allowed yet
 
 
 def test_a_bundle_with_a_postgres_dump_writes_no_settings_over_it(tmp_path, monkeypatch):

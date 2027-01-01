@@ -55,7 +55,8 @@ flowchart LR
 | What the backup holds | What a restore does |
 |---|---|
 | A setting | Writes the backup's value, through the same checks as a Settings save. A value Settings would refuse is listed and left as it is. |
-| A key you have now | Keeps yours. It is never replaced. |
+| A key you have now | Keeps yours, for the address it was saved with: where the backup names another address, the entry comes back without its key, or the address you have now stays. |
+| Who may use Kazma from a chat app | A list with somebody in it stays as it is now, and the backup's other names are shown to you. |
 | A key you no longer have | Brings it back from this install's vault when the backup's reference still opens, so you enter nothing. Otherwise it is listed for you to enter again in Settings. |
 | Providers, MCP servers, mail accounts | Merges by name. Entries and fields added since the backup stay, and each keeps its keys. A mail account comes back only while the vault still holds its sign-in. |
 | Kazma's own state, credentials | Never written. |

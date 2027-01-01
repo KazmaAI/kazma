@@ -222,7 +222,7 @@ An export that cannot read a file names it in the manifest, and `verify` (and so
 For Postgres bundles, import first saves the target database as
 `postgres.dump` in that same backup folder. Allow disk space for both dumps.
 Import stops before loading the bundle if the backup cannot be written or
-fails its header and size checks. When a later step fails after the load,
+fails its header and size checks. After the load, browser sessions, approvals and folder grants are taken out of the settings. When a later step fails after the load,
 import tries to put the saved database back together with the SQLite files. If
 that fails, keep the recovery file and check the reported error before
 proceeding. If the load itself fails, it normally changed nothing (one
