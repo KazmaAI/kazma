@@ -605,6 +605,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "That file is not a backup of memory, so nothing was restored.",
         "ar": "هذا الملف ليس نسخة احتياطية من الذاكرة، لذلك لم يُستعد شيء.",
     },
+    "memory.page.restore_held": {
+        "en": "Nothing was restored. Memory's file is damaged and can't be replaced while Kazma runs. Stop Kazma, move {file} to another folder, start Kazma, and restore this copy again.",
+        "ar": "لم يُستعد شيء. ملف الذاكرة تالف ولا يمكن استبداله وكاظمه تعمل. أوقف كاظمه، وانقل {file} إلى مجلد آخر، ثم شغّل كاظمه واستعد هذه النسخة مرة أخرى.",
+    },
+    "memory.page.restore_broken_kept": {"en": "The damaged file is kept in the backups folder as {file}.", "ar": "الملف التالف محفوظ في مجلد النسخ الاحتياطية باسم {file}."},
+    "memory.page.restore_broken_lost": {"en": "The damaged file could not be kept and is gone. Nothing in it could be read.", "ar": "تعذّر الاحتفاظ بالملف التالف ولم يعد موجودًا. لم يكن شيء فيه قابلًا للقراءة."},
     "memory.page.restore_confirm": {
         "en": "Bring memory back to the copy made {when}? What Kazma learned since is replaced; the "
               "conversations since are read again, and what you asked it to forget stays forgotten.",

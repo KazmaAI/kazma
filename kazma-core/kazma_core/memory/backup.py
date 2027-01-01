@@ -20,6 +20,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -312,6 +313,10 @@ class RestoreNeedsSpace(OSError):
         super().__init__(errno.ENOSPC, f"Memory restore needs {needed} free bytes")
 
 
+class BrokenMemoryHeld(RuntimeError):
+    """SQLite can't open memory's file, and it can't be replaced while Kazma runs: nothing was restored."""
+
+
 #: One restore at a time: they share the private copy's folder.
 _restore_lock = threading.Lock()
 
@@ -349,7 +354,58 @@ def clear_unfinished_restore() -> None:
             _restore_lock.release()
 
 
-def _prepare_and_copy(src: Path, live: Path, needed: int) -> int:
+def _keep_broken(live: Path, stage: Path) -> bool:
+    """Keep the file SQLite can't open: the newest alone, for this account alone, under a name no list of backups takes."""
+    from kazma_core.backup import data_files
+    from kazma_core.data_folder import _free_bytes
+    from kazma_core.paths import backups_dir
+    from kazma_core.security.file_access import create_private, restrict_to_owner
+
+    kept = backups_dir() / f"{live.name}.broken"
+    part = kept.with_name(f"{kept.name}.part")
+    try:
+        copy, broken = stage.stat().st_size, live.stat().st_size  # still to come: the copy's log and the live file's growth
+        if (free := _free_bytes(kept.parent)) is not None and free < copy + max(copy, broken):
+            raise OSError(errno.ENOSPC, "Insufficient space beside the restore")
+        part.unlink(missing_ok=True)
+        private = create_private(part)
+        data_files._raw(live, part)  # a child process where a plain close would drop SQLite's locks
+        if not (restrict_to_owner(part) and private):
+            logger.warning("[memory] could not restrict the broken memory file to this account")
+        os.replace(part, kept)
+    except OSError as exc:
+        logger.warning("[memory] the broken memory file could not be kept: %s", type(exc).__name__)
+        with suppress(OSError):
+            part.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def _put_in_place(stage: Path, live: Path) -> bool | None:
+    """The one step. None over a file SQLite opens; over a broken one, whether that was kept."""
+    from kazma_core.db.sqlite_snapshot import snapshot_copy
+
+    try:
+        snapshot_copy(stage, live)
+        return None
+    except sqlite3.DatabaseError as exc:
+        # A file that is locked, out of reach or without rights is not broken.
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise
+        if not hasattr(sqlite3, "SQLITE_DBCONFIG_RESET_DATABASE"):  # Python 3.11
+            raise BrokenMemoryHeld from exc
+    # Kept or not, go on: SQLite reads nothing in this file, so memory can't get worse.
+    kept = _keep_broken(live, stage)
+    try:
+        snapshot_copy(stage, live, broken=True)
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", sqlite3.SQLITE_BUSY) & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        raise BrokenMemoryHeld from exc
+    return kept
+
+
+def _prepare_and_copy(src: Path, live: Path, needed: int) -> tuple[int, bool | None]:
     """Bring *src* up to date in a private copy, forgets first, then put it over *live*
     in one step. Raises :class:`ForgetsPending`, *live* untouched, while one still waits.
     The copy has a folder of its own, so that SQLite's side files are private too."""
@@ -388,8 +444,7 @@ def _prepare_and_copy(src: Path, live: Path, needed: int) -> int:
                 journal = forget.converge(conn)["journal"]
                 if journal["pending"]:
                     raise ForgetsPending(journal["pending"])
-            snapshot_copy(stage, live)
-            return journal["applied"]
+            return journal["applied"], _put_in_place(stage, live)
         finally:
             _drop_private_copy(folder)
 
@@ -431,7 +486,7 @@ def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> di
     started = time.monotonic()
     needed = 2 * size
     try:
-        applied = _prepare_and_copy(Path(src), Path(primary_memory_db()), needed)
+        applied, kept = _prepare_and_copy(Path(src), Path(primary_memory_db()), needed)
     except (OSError, sqlite3.Error) as exc:
         if not (getattr(exc, "errno", None) == errno.ENOSPC or exc.args == (errno.ENOSPC,)
                 or getattr(exc, "winerror", None) in (39, 112)
@@ -448,5 +503,6 @@ def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> di
         "forgets_pending": journal["pending"],
         "turns_rebuilt": int(reconcile.get("turns_written") or 0),
         "more": not reconcile.get("done", True),
+        "broken_file_kept": kept,
         "seconds": round(time.monotonic() - started, 3),
     }
