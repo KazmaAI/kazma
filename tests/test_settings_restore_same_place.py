@@ -298,7 +298,7 @@ def test_a_slack_app_token_alone_keeps_people_out_and_the_bot_token_comes_back(s
     put(name, "made-up-app")
     text = sr.backup_text(store)
     _lose_the_settings(store)
-    assert sr.restore(text, store)["plan"] and store.get(token) == "made-up"
+    assert restore(text, store)["plan"] and store.get(token) == "made-up"
     store.vault.delete("cfg:" + token)
     _lose_the_settings(store)
     assert _restore(store, {users: "U99"})["left_out"] == {users: ["U99"]} and not store.get(users)
@@ -377,7 +377,7 @@ def test_a_speech_key_and_its_owner_come_back_together(store):  # noqa: F811
     assert save_choice(store, "nvidia", HERE, "made-up", key_for=None, other=[])
     text = sr.backup_text(store)
     _lose_the_settings(store)
-    assert not sr.restore(text, store)["plan"]["refused"] and saved_key("nvidia", store) == "made-up"
+    assert not restore(text, store)["plan"]["refused"] and saved_key("nvidia", store) == "made-up"
 
 
 @pytest.mark.parametrize("secret,field", [("voice.stt.nvidia.api_key", "nvidia_base_url"), ("voice.stt_api_key", "old_key")])
