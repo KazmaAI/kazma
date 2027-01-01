@@ -219,6 +219,7 @@ async def test_nothing_is_written_while_the_settings_are_away(machine, monkeypat
     store, _ = machine
     await asyncio.to_thread(store.delete, KEY)
     agent = KazmaAgent.__new__(KazmaAgent)
+    agent.tools = SimpleNamespace()
     agent.stored_mcp_servers = lambda: (_ for _ in ()).throw(RuntimeError("away"))
     agent.get_mcp_servers_config = list
     agent._move_mcp_secrets_to_vault = lambda: pytest.fail("a key was moved before the servers were recorded")

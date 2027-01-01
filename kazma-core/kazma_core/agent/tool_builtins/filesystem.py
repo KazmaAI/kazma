@@ -16,6 +16,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePath
 from typing import Any
 
+from kazma_core.agent.made_files import note_before, note_made
 from kazma_core.agent.tool_scope import resolve_in_scope
 from kazma_core.tools.file_apply_patch import PatchItem
 from kazma_core.workspace.binding import resolve_tool_path
@@ -487,6 +488,7 @@ def register_filesystem_tools(registry: Any) -> None:
                 text = content if nl is None else in_newline_style(content, nl)
                 text.encode(encoding)
                 p.parent.mkdir(parents=True, exist_ok=True)
+                how = note_before(p)
                 # CRLF ends of a new text stay as they are: text mode made them \r\r\n (file_write).
                 f = open(p, "a", encoding=encoding, newline=None if nl is None and "\r\n" not in content else "")
             except (OSError, ValueError, LookupError, TypeError) as exc:
@@ -494,6 +496,7 @@ def register_filesystem_tools(registry: Any) -> None:
             try:
                 with f:
                     f.write(text)
+                note_made(p, how)
                 try:
                     from kazma_core.code_index.indexer import notify_file_changed
 
@@ -851,6 +854,7 @@ def register_filesystem_tools(registry: Any) -> None:
 
         # Resolve the target chat from the gateway ContextVar (set by the
         # agent handler on every turn from the inbound message's sender).
+        from kazma_core.chat_files import plain_name
         from kazma_core.tools.send_message import SendResult, get_current_delivery_target, send_failed, send_file_message
 
         target_id = get_current_delivery_target()
@@ -876,19 +880,21 @@ def register_filesystem_tools(registry: Any) -> None:
         if not target_id:
             return f"File saved in workspace at {p}. (No active Telegram/chat channel configured)"
 
+        shown = plain_name(p)
         try:
             answer = await send_file_message(
                 target_id=target_id,
-                text=caption or f"📎 {p.name}",
+                text=caption or f"📎 {shown}",
                 file_path=str(p),
                 backend=backend,
             )
-            result = SendResult.from_backend(answer, target_id, caption or p.name)
+            result = SendResult.from_backend(answer, target_id, caption or shown)
             if send_failed(result):
                 if result.unconfirmed:
                     return effect_unknown(str(result))
                 raise RefusedBeforeEffect(f"Error: {p.name} was not sent: {result}")
-            return f"File sent: {p.name} ({size // 1024} KB) → {result}"
+            await asyncio.to_thread(note_made, file_path if verified else p, "sent")  # Not its private copy.
+            return f"File sent: {shown} ({size // 1024} KB) → {result}"
         except RefusedBeforeEffect:
             raise
         except Exception as exc:
