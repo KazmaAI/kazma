@@ -71,7 +71,7 @@ def test_a_paid_run_needs_its_stop_and_never_shows_the_key(tmp_path: Path, monke
     given = ["--base-url", "https://provider.invalid/v1", "--key-env", "EVERYDAY_KEY", "--out", str(tmp_path), "--model", "gemini-2.5-flash-lite"]
     run: dict = {}
     monkeypatch.setattr(et, "private_kazma", lambda _, **how: run.update(how) or contextlib.nullcontext(SimpleNamespace(refused=dict)))
-    for wrong, key in (([], KEY), (["--prove"], KEY), (["--stop-usd", "1"], ""), (["--stop-usd", "1", "--model", "deepseek-flash"], KEY)):
+    for wrong, key in (([], KEY), (["--prove"], KEY), (["--stop-usd", "1"], ""), (["--stop-usd", "1", "--model", "nobody-measured-it"], KEY)):
         monkeypatch.setenv("EVERYDAY_KEY", key)
         with pytest.raises(SystemExit, match="2"):
             et.main([*given, *wrong])
