@@ -70,6 +70,7 @@ import yaml
 from kazma_core import mcp_servers_store as mcp
 from kazma_core.config_defaults import RETIRED_DEFAULTS, same_value
 from kazma_core.config_store import (
+    _MOVED_KEYS,
     ConfigRevisionConflict,
     _pointer_made_here,
     _said,
@@ -78,6 +79,7 @@ from kazma_core.config_store import (
     is_vault_ref,
 )
 from kazma_core.security.url_credentials import mask_url_credentials, same_address, url_has_credentials
+from kazma_core.settings_names import FREE, READ, WHOLE, takes_free_names
 from kazma_core.settings_validation import OFFSITE_NEW_SERVER, SettingRejected, base_key, check_offsite_server, validate_setting
 
 __all__ = [
@@ -116,8 +118,11 @@ MAX_BACKUP_BYTES = 10 * 1024 * 1024
 #: enormous walk.
 _MAX_NODES = 200_000
 _MASK = "****"
-#: Fields that name an entry of a list setting: providers and MCP servers by
-#: ``name``, mail accounts by ``alias``.
+#: The field that names an entry of each list that keeps keys.
+_NAME_FIELD = {"providers.list": "name", mcp.CONFIG_KEY: "name", "email.accounts": "alias"}
+#: The other settings that are a list of mappings, and the fields that can name an entry of theirs.
+_OTHER_LISTS = frozenset({"connectors.x.reply.subjects", "models.registry", "pipelines.quick", "pipelines.standard",
+                          "saas.tenants", "swarm.workers", "workspace.extra_roots"})
 _ENTRY_NAME_FIELDS = ("name", "alias", "id")
 _MISSING: Any = object()
 
@@ -358,21 +363,6 @@ def _rule_for(key: str) -> KeyRule | None:
         if _matches(rule.pattern, base) and (best is None or len(rule.pattern) > len(best.pattern)):
             best = rule
     return best
-
-
-def _known_to_this_build(key: str) -> bool:
-    """A rule names *key*, or ``kazma.yaml`` ships it (or a key under it, or
-    the block it is in)."""
-    if _rule_for(key) is not None:
-        return True
-    from kazma_core.settings_validation import shipped_values
-
-    base = base_key(key)
-    shipped = shipped_values()
-    if base in shipped or any(name.startswith(base + ".") for name in shipped):
-        return True
-    parts = base.split(".")
-    return any(".".join(parts[:i]) in shipped for i in range(1, len(parts)))
 
 
 def classify(key: str) -> str:
@@ -695,6 +685,9 @@ class RestorePlan:
 
 #: Fields that say where an entry's keys are sent (beside the command line, for a server started here).
 _PLACE_FIELD = re.compile(r"(^|_)(url|uri|dsn|host|port|endpoint)$|^(type|transport|cwd|env)$")
+_NOT_READ = "not a setting this build reads"
+#: A part of an entry's name that reads as the place of a key inside another entry.
+_KEY_PART = re.compile(r"\.(api_keys|secret_headers|env|auth|headers|command|args)\.")
 #: A key beside its address, outside a list: ``parent -> (the settings that stay together, the variables that
 #: can hold the key)``. Off-site backups (``check_offsite_server``) and speech (``voice.stt_keys``) bind theirs.
 _KEY_BESIDE: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -751,6 +744,38 @@ def _entry_name(item: Any, ident: str) -> str:
     return str(item.get(ident) or "").strip() if isinstance(item, dict) else ""
 
 
+def _list_refused(base: str, value: Any) -> str:
+    """Why the list *value* is not restored, or "": an entry has no name, or no reader here knows the list."""
+    inner, ident = _decode(value)[0], _NAME_FIELD.get(base)
+    if ident and not (isinstance(inner, list) and all(_entry_name(item, ident) for item in inner)):
+        return _said("settings.restore_list_damaged", "The list {list} in this backup is damaged: an entry has no "
+                     "{field}. The list here stays as it is.", list=base, field=ident)
+    known = ident or base in _OTHER_LISTS or not isinstance(inner, list) or not any(isinstance(i, dict) for i in inner)
+    return "" if known else _NOT_READ
+
+
+def _setting_names() -> frozenset[str]:
+    """Every setting this build reads (``settings_names``)."""
+    from kazma_core.settings_validation import _rules, shipped_values
+
+    return frozenset((*(rule.pattern for rule in KEY_RULES if not rule.pattern.endswith(".")), *_rules(),
+                      *shipped_values(), *READ, *FREE, *_MOVED_KEYS, *(one.key for one in RETIRED_DEFAULTS)))
+
+
+def _split(rows: dict[str, Any], names: frozenset[str]) -> Iterator[tuple[str, Any]]:
+    """*rows*, each one that holds a branch as that branch's settings: every mapping that is not one value."""
+    from kazma_core.settings_validation import _rules
+
+    for key, value in rows.items():
+        inner, base = _decode(value)[0], base_key(key)
+        whole = (base in _NAME_FIELD or base in _OTHER_LISTS or base in WHOLE or base in _rules()
+                 or _is_whole(key, set()) or takes_free_names(base))
+        if isinstance(inner, dict) and not whole and (inner is value or any(n.startswith(base + ".") for n in names)):
+            yield from _split({f"{key}.{name}": one for name, one in inner.items()}, names)
+        else:
+            yield key, value
+
+
 class _Planner:
     def __init__(
         self,
@@ -758,13 +783,17 @@ class _Planner:
         categories: dict[str, str],
         vault_has: Callable[[str], bool],
         sections: frozenset[str] | None,
+        names: frozenset[str] = frozenset(),
     ) -> None:
         self.effective = effective
         self.categories = categories
         self.vault_has = functools.cache(vault_has)
         self.sections = sections
         self.plan = RestorePlan()
+        self.names = names
         self.staying: set[str] = set()
+        #: Each entry's label and its path, part by part.
+        self.entries: dict[str, str] = {}
 
     def _opens(self, ref: str) -> bool:
         return self.vault_has(ref[len("vault://"):])
@@ -805,13 +834,18 @@ class _Planner:
             return current
         if not _present(backup):
             return current
-        # A reference reads the key of its own place only, never another entry's (a name can hold ":" too).
-        if is_masked_secret_placeholder(backup) or (is_vault_ref(backup) and not (self._opens(backup) and _pointer_made_here(
-                backup.partition("://")[2].replace(":", ".").replace(".", ":", 1), label.replace(":", ".")))):
+        # A reference reads the key of its own place only, never another entry's.
+        if is_masked_secret_placeholder(backup) or (is_vault_ref(backup) and not (
+                self._opens(backup) and _pointer_made_here(backup.partition("://")[2], self._reference(label)))):
             plan.keys_to_reenter.append(label)
             return current
         plan.keys_restored.append(label)
         return backup
+
+    def _reference(self, label: str) -> str:
+        """The name this install's vault gives the key at *label*, made of the path's parts."""
+        entry = max((one for one in self.entries if f"{label}.".startswith(f"{one}.")), key=len, default="")
+        return self.entries.get(entry, "") + label[len(entry):]
 
     def _signed_in(self, path: str, item: dict[str, Any]) -> bool:
         """An extra mail account comes back only while this vault still holds
@@ -882,7 +916,12 @@ class _Planner:
                 continue  # a name twice in the backup: the first one counts
             used.add(name)
             label = f"{path}:{name}"
+            self.entries[label] = f"{self._reference(path)}.{name}"
             now = held.get(name)
+            if _KEY_PART.search(f".{name}."):
+                self.plan.refused[label] = _NOT_READ
+                out.extend([now] if now is not None else [])
+                continue
             if now is None:
                 if not self._signed_in(path, item):
                     self.plan.keys_to_reenter.append(label)
@@ -908,6 +947,15 @@ class _Planner:
         """The value to store at *path*, or ``_MISSING``."""
         if self._secretish(path, backup) or self._secretish(path, current):
             return self._key_leaf(path, backup, current)
+        inner, as_text = _decode(backup)
+        base = base_key(path)
+        ident = _NAME_FIELD.get(base) or ("id" if base.startswith("providers.list:") and base.endswith(".api_keys") else "")
+        if ident and isinstance(inner, list):
+            if not all(_entry_name(item, ident) for item in inner):
+                return self._key_leaf(path, _MASK, current)
+            here = _decode(current)[0]
+            merged = self._merge_list(path, inner, here if isinstance(here, list) else [], ident)
+            return json.dumps(merged, ensure_ascii=False) if as_text else merged
         entries = _named_entries(backup)
         if entries is not None:
             items, ident, as_text = entries
@@ -920,7 +968,6 @@ class _Planner:
                 # the install holds something else here: the backup's replaces it
                 return self._key_leaf(path, _MASK, current) if _stands_for_a_key(items) else backup
             return json.dumps(merged, ensure_ascii=False) if as_text else merged
-        inner, as_text = _decode(backup)
         # An empty list has no item from which to infer the identity field.
         # All currently named entries were added after this backup.
         if inner == [] and _named_entries(current) is not None:
@@ -943,7 +990,9 @@ class _Planner:
                 if base_key(path).startswith("providers.list:"):
                     out["enabled"] = False if moved else now.get("enabled", False)
             return json.dumps(out, ensure_ascii=False) if as_text else out
-        if isinstance(inner, list) and (_hides_a_key(inner) or not path.endswith(".command") and _stands_for_a_key(inner)):
+        own = f"vault://cfg:{self._reference(path)}." if path.endswith((".command", ".args")) else "no list's"
+        if isinstance(inner, list) and (_hides_a_key(inner) or any(
+                one.count("vault://") != one.count(own) for one in map(str, inner))):
             return self._key_leaf(path, _MASK, current)  # a key in the middle of a command, or of entries with no name
         return backup
 
@@ -979,18 +1028,18 @@ class _Planner:
         if kind == CREDENTIAL:
             plan.kept_credentials.append(key)
             return
+        if base not in self.names and not takes_free_names(base):
+            plan.refused[key] = _NOT_READ
+            return
         current = self.effective.get(key, _MISSING)
         if base in mcp.LIST_KEYS and not mcp.restorable_list(base, value):
             plan.refused[key] = _said("settings.restore_mcp_damaged", "The MCP server list in this backup is damaged.")
             return
+        if damaged := _list_refused(base, value):
+            plan.refused[key] = damaged
+            return
         if base in mcp.LIST_KEYS and current == mcp.UNREADABLE:
             current = _MISSING
-        if current is _MISSING and not _known_to_this_build(key):
-            # A key no rule names, kazma.yaml does not ship and this install
-            # does not hold: no reader here knows it (2026-11, FA-251: a
-            # backup's "audit2611.key" was written).
-            plan.refused[key] = "not a setting this build reads"
-            return
         if kind == LEARNED and _present(current):
             plan.kept_learned.append(key)
             return
@@ -1004,9 +1053,12 @@ class _Planner:
         if _WHO_MAY.fullmatch(base):
             from kazma_core.spaces.chat_links import platform_user_id, split_ids
             app = base.split(".")[1]
+            if isinstance(names := _decode(value)[0], dict):
+                plan.refused[key] = _NOT_READ
+                return
             now = {platform_user_id(app, name) for name in split_ids(_decode(current)[0] if _present(current) else "")}
             if now:
-                others = [n for n in split_ids(_decode(value)[0]) if platform_user_id(app, n) not in now]
+                others = [n for n in split_ids(names) if platform_user_id(app, n) not in now]
                 if others:
                     plan.left_out[key] = list(dict.fromkeys(others))
                 plan.unchanged += not others
@@ -1072,10 +1124,12 @@ def _plan_restore(
     doc = _read(text)
     rows, effective, categories = _current(store)
     wanted = frozenset(s.strip() for s in sections if s and s.strip()) if sections else None
-    planner = _Planner(effective, categories, vault_has or _vault_has, wanted)
+    names = _setting_names()
+    planner = _Planner(effective, categories, vault_has or _vault_has, wanted, names)
     planner.plan.meta = dict(doc.meta)
     planner.plan.keyless = set((_undo_record(rows.get(UNDO_KEY)) or {}).get("keyless") or ())
-    source = dict(doc.rows if doc.rows is not None else _flatten(doc.nested or {}, set(rows)))
+    effective.update({k: v for k, v in _split(rows, names) if k not in effective})
+    source = dict(_split(dict(doc.rows if doc.rows is not None else _flatten(doc.nested or {}, set(rows))), names))
     planner.keep_addresses(source)
     for key, value in _fold_retired_prices(source, planner.plan):
         if isinstance(value, dict) and not value:

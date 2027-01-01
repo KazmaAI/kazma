@@ -120,9 +120,11 @@ def test_a_model_profile_has_its_address(store):
 
 def test_what_a_file_brings_is_not_written_down(store):
     _save(store, _provider())
-    with carrying_stored_pointers():
-        _save(store, {**store._stored_raw("providers.list")[0], "base_url": OTHER})
-    assert store.vault.place_of(PROVIDER) == _place()
+    moved = {**store._stored_raw("providers.list")[0], "base_url": OTHER}
+    for scope in (carrying_stored_pointers, key_places.from_a_file):
+        with scope():
+            _save(store, moved)
+        assert store.vault.place_of(PROVIDER) == _place()
 
 
 def test_once_at_a_start_for_what_was_there_before(store):

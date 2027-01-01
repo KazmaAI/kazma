@@ -34,7 +34,7 @@ from kazma_core.settings_manager import SettingsManager
 VAULT = {
     "cfg:providers.list.deepseek.api_key": "demo-deepseek-key",
     "cfg:providers.list.zai.api_key": "demo-zai-key",
-    "cfg:connectors.slack.bot_token": "demo-slack-token",
+    "cfg:connectors.slack.token": "demo-slack-token",
     "email.account.work.refresh_token": "demo-refresh",
 }
 
@@ -57,13 +57,13 @@ def store(tmp_path, monkeypatch):
 
 def _seed(cs: ConfigStore) -> None:
     cs.set("agent.language", "ar", category="agent")
-    cs.set("memory.v2.summaries_min_turns", 4, category="memory")
+    cs.set("memory.v2.working_ttl_hours", 4, category="memory")
     cs.set("connectors.slack.allowed_users", "U0BBRDBJ491", category="connectors")
     cs.set("providers.list", [
         {"name": "deepseek", "base_url": "https://api.deepseek.com",
          "api_key": "vault://cfg:providers.list.deepseek.api_key"},
     ], category="providers")
-    cs.set("connectors.slack.bot_token", "vault://cfg:connectors.slack.bot_token", category="connectors")
+    cs.set("connectors.slack.token", "vault://cfg:connectors.slack.token", category="connectors")
     # Kazma's own state and credentials, which a backup must not carry.
     cs.set("web_session.0f3a", {"username": "owner", "role": "admin"}, category="auth")
     cs.set("account.password_hash", "demo-hash", category="account")
@@ -90,7 +90,7 @@ def test_a_backup_holds_settings_and_no_credential_or_running_state(store) -> No
     held = doc["settings"]
     assert held["agent.language"] == "ar"
     assert held["providers.list"][0]["api_key"] == "vault://cfg:providers.list.deepseek.api_key"
-    assert held["connectors.slack.bot_token"] == "vault://cfg:connectors.slack.bot_token"
+    assert held["connectors.slack.token"] == "vault://cfg:connectors.slack.token"
     for key in ("web_session.0f3a", "account.password_hash", "long_task.t1",
                 "task_grant.t1", "system.lifecycle.last_boot_epoch"):
         assert key not in held, key
@@ -137,37 +137,37 @@ def test_a_restore_brings_the_settings_back(store) -> None:
     _seed(store)
     backup = sr.backup_text(store)
     store.set("agent.language", "fr", category="agent")
-    store.set("memory.v2.summaries_min_turns", 9, category="memory")
+    store.set("memory.v2.working_ttl_hours", 9, category="memory")
     out = _restore(store, backup)
     assert out["restored"] == 2
     assert store.get("agent.language") == "ar"
-    assert store.get("memory.v2.summaries_min_turns") == 4
+    assert store.get("memory.v2.working_ttl_hours") == 4
 
 
 def test_a_key_held_now_is_never_replaced(store) -> None:
     _seed(store)
     backup = sr.backup_text(store).replace(
-        "vault://cfg:connectors.slack.bot_token", "demo-older-plain-token"
+        "vault://cfg:connectors.slack.token", "demo-older-plain-token"
     )
     out = _restore(store, backup, dry_run=True)["plan"]
-    assert "connectors.slack.bot_token" in out["kept_keys"]
-    assert "connectors.slack.bot_token" not in out["changed"]
+    assert "connectors.slack.token" in out["kept_keys"]
+    assert "connectors.slack.token" not in out["changed"]
     _restore(store, backup)
-    assert store._stored_raw("connectors.slack.bot_token") == "vault://cfg:connectors.slack.bot_token"
+    assert store._stored_raw("connectors.slack.token") == "vault://cfg:connectors.slack.token"
 
 
 def test_a_missing_key_comes_back_only_when_its_reference_opens(store) -> None:
     _seed(store)
-    store._write_db_value("connectors.discord.bot_token", "vault://cfg:connectors.discord.bot_token", "connectors")
+    store._write_db_value("connectors.discord.token", "vault://cfg:connectors.discord.token", "connectors")
     backup = sr.backup_text(store)
-    store.delete("connectors.slack.bot_token")
-    store.delete("connectors.discord.bot_token")  # its vault entry is gone too
+    store.delete("connectors.slack.token")
+    store.delete("connectors.discord.token")  # its vault entry is gone too
     plan = _restore(store, backup, dry_run=True)["plan"]
-    assert plan["keys_restored"] == ["connectors.slack.bot_token"]
-    assert plan["keys_to_reenter"] == ["connectors.discord.bot_token"]
+    assert plan["keys_restored"] == ["connectors.slack.token"]
+    assert plan["keys_to_reenter"] == ["connectors.discord.token"]
     _restore(store, backup)
-    assert store._stored_raw("connectors.slack.bot_token") == "vault://cfg:connectors.slack.bot_token"
-    assert store._stored_raw("connectors.discord.bot_token") is None
+    assert store._stored_raw("connectors.slack.token") == "vault://cfg:connectors.slack.token"
+    assert store._stored_raw("connectors.discord.token") is None
 
 
 def test_named_lists_merge_by_name_and_keep_their_keys(store) -> None:
@@ -212,7 +212,7 @@ def test_the_old_grouped_export_restores_without_inventing_keys(store) -> None:
     """Import/Export's earlier export grouped stored keys by category; read
     as nesting, it wrote ``<category>.<key>`` rows."""
     _seed(store)
-    grouped = yaml.safe_dump({"agent": {"agent.language": "ar"}, "memory": {"memory.v2.summaries_min_turns": 4}})
+    grouped = yaml.safe_dump({"agent": {"agent.language": "ar"}, "memory": {"memory.v2.working_ttl_hours": 4}})
     store.set("agent.language", "fr", category="agent")
     _restore(store, grouped)
     rows = _rows(store)
@@ -267,9 +267,9 @@ def test_sections_restore_only_what_was_picked(store) -> None:
     _seed(store)
     backup = sr.backup_text(store)
     store.set("agent.language", "fr", category="agent")
-    store.set("memory.v2.summaries_min_turns", 9, category="memory")
+    store.set("memory.v2.working_ttl_hours", 9, category="memory")
     plan = _restore(store, backup, sections=["memory"])["plan"]
-    assert plan["changed"] == ["memory.v2.summaries_min_turns"]
+    assert plan["changed"] == ["memory.v2.working_ttl_hours"]
     assert store.get("agent.language") == "fr"
 
 
@@ -303,12 +303,12 @@ def test_a_plan_that_changed_since_the_preview_writes_nothing(store) -> None:
     backup = sr.backup_text(store)
     store.set("agent.language", "fr", category="agent")
     digest = _restore(store, backup, dry_run=True)["plan"]["digest"]
-    store.set("memory.v2.summaries_min_turns", 9, category="memory")  # changed after the preview
+    store.set("memory.v2.working_ttl_hours", 9, category="memory")  # changed after the preview
     before = _rows(store)
     with pytest.raises(sr.PlanChanged) as caught:
         _restore(store, backup, expect=digest)
     assert _rows(store) == before
-    assert set(caught.value.summary["changed"]) == {"agent.language", "memory.v2.summaries_min_turns"}
+    assert set(caught.value.summary["changed"]) == {"agent.language", "memory.v2.working_ttl_hours"}
 
 
 def test_a_restore_deletes_nothing(store) -> None:
@@ -343,19 +343,19 @@ def test_undo_puts_back_what_the_restore_changed_and_keeps_its_keys(store) -> No
     _seed(store)
     backup = sr.backup_text(store)
     store.set("agent.language", "fr", category="agent")
-    store.delete("connectors.slack.bot_token")
-    store.delete("memory.v2.summaries_min_turns")
+    store.delete("connectors.slack.token")
+    store.delete("memory.v2.working_ttl_hours")
     _restore(store, backup)
     assert store.get("agent.language") == "ar"
     store.set("connectors.slack.allowed_users", "changed-after-the-restore", category="connectors")
 
     plan = sr.undo(store, dry_run=True)["plan"]
-    assert plan["reverted"] == ["agent.language", "memory.v2.summaries_min_turns"]
-    assert plan["kept_keys"] == ["connectors.slack.bot_token"]
+    assert plan["reverted"] == ["agent.language", "memory.v2.working_ttl_hours"]
+    assert plan["kept_keys"] == ["connectors.slack.token"]
     sr.undo(store, expect=plan["digest"])
     assert store.get("agent.language") == "fr"
-    assert store._stored_raw("memory.v2.summaries_min_turns") is None  # it had no row before
-    assert store._stored_raw("connectors.slack.bot_token") == "vault://cfg:connectors.slack.bot_token"
+    assert store._stored_raw("memory.v2.working_ttl_hours") is None  # it had no row before
+    assert store._stored_raw("connectors.slack.token") == "vault://cfg:connectors.slack.token"
     assert sr.undo(store, dry_run=True) == {"dry_run": True, "available": False}
 
 
@@ -464,7 +464,7 @@ def test_the_manager_is_the_same_engine(store) -> None:
 def test_concurrent_edit_wins_over_restore_and_undo_delete(store, monkeypatch, undoing):
     _seed(store)
     backup = sr.backup_text(store)
-    key = "memory.v2.summaries_min_turns"
+    key = "memory.v2.working_ttl_hours"
     store.delete(key)
     store.set("agent.language", "fr", category="agent")
     if undoing:

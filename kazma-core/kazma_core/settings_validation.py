@@ -276,12 +276,12 @@ def model_details_entries(value: Any) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for name, entry in value.items():
         key = str(name or "").strip().lower()
-        given = {k for k, v in (entry or {}).items() if v not in (None, "")} if isinstance(entry, dict) else {None}
+        given = {k for k, v in entry.items() if v not in (None, "")} if isinstance(entry, dict) else {None}
         kept = set((parsed.get(key) or {}).keys())
         unknown = given - {"context_window", "max_output", "vision", "tools", *PRICE_FIELDS}
         too_small = any(
-            isinstance((entry or {}).get(f), (int, float)) and not isinstance((entry or {}).get(f), bool)
-            and 0 < float(entry[f]) < 1024 for f in ("context_window", "max_output"))
+            isinstance(entry.get(f), (int, float)) and not isinstance(entry.get(f), bool)
+            and 0 < float(entry[f]) < 1024 for f in ("context_window", "max_output")) if isinstance(entry, dict) else False
         if not key or len(key) > 200 or unknown or given != kept or too_small:
             raise SettingRejected(
                 "Each model needs a name and only these, each valid: a context window and an output limit "
@@ -1121,4 +1121,9 @@ def validate_setting(key: str, value: Any, *, _moving=None) -> tuple[Any, str | 
         typed = _shipped_type_rule(name)
         return (value if typed is None else typed(value)), None
     normalize, category = rule
-    return normalize(value), category
+    try:
+        return normalize(value), category
+    except SettingRejected:
+        raise
+    except ValueError as exc:
+        raise SettingRejected(str(exc)) from None

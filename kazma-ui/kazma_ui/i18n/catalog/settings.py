@@ -914,6 +914,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The off-site backup address in this bundle is another server than the one the password here belongs to. Nothing was imported. Save that address with its password here first, then import again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه الحزمة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. لم يُستورد شيء. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستيراد.",
     },
+    "settings.restore_list_damaged": {
+        "en": "The list {list} in this backup is damaged: an entry has no {field}. The list here stays as it is.",
+        "ar": "القائمة {list} في هذه النسخة الاحتياطية تالفة: فيها عنصر بلا {field}. تبقى القائمة هنا كما هي.",
+    },
     "settings.restore_mcp_damaged": {
         "en": "The MCP server list in this backup is damaged.",
         "ar": "قائمة خوادم MCP في هذه النسخة الاحتياطية تالفة.",

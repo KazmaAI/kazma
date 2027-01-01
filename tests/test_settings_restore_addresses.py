@@ -15,8 +15,10 @@ HERE, THERE = "https://api.here.example/v1", "https://api.there.example/v1"
 ZAI, DOCS = "vault://cfg:providers.list.zai.api_key", "vault://cfg:mcp.servers.docs."
 
 
-def _restore(cs, settings: dict, **kw) -> dict:
-    return sr.restore(yaml.safe_dump({sr.BACKUP_MARKER: 1, "settings": settings}), cs, vault_has=lambda _n: True, **kw)["plan"]
+def _restore(cs, settings: dict, opens: bool | None = True, **kw) -> dict:
+    """*opens*: whether the vault holds every key, or none; None asks the test's own vault."""
+    return sr.restore(yaml.safe_dump({sr.BACKUP_MARKER: 1, "settings": settings}), cs,
+                      vault_has=None if opens is None else lambda _n: opens, **kw)["plan"]
 
 
 def _put(cs, key: str, value) -> None:
@@ -134,3 +136,48 @@ def test_a_restore_lets_nobody_in(store, key, now, backup, left):  # noqa: F811
     _put(store, key, now)
     assert _restore(store, {key: backup})["left_out"] == ({key: left} if left else {})
     assert store._stored_raw(key) == (backup if left is None else now)
+
+
+@pytest.mark.parametrize("settings", [
+    {"connectors.telegram.allowed_users.x": "a,666,b"}, {"guard.telegram.chat_id.x": "666"}, {"connectors.discord.allowed_users.x": "666"},
+    {"connectors.telegram.allowed_users": {"x": "a,666,b"}}, {"connectors": {"slack": {"allowed_users": {"x": "U666"}}}},
+    {"connectors.telegram.allowed_users": '{"x": ",666,"}'}, {"connectors.telegram": "666"}, {"connectors.telegram.allowed_users.": "666"},
+    {"llm.base_url.x": THERE}, {"agent.turn_token_budget.x": "0"}, {"voice.stt_base_url.x": THERE}])
+@pytest.mark.parametrize("held", [False, True])
+def test_only_a_name_this_build_reads_is_restored(store, settings, held):  # noqa: F811
+    key, value = next(iter(settings.items()))
+    if held:
+        _put(store, key, now := "1" if isinstance(value, str) else {"x": "1"})
+    plan = _restore(store, settings, opens=False)
+    assert (plan["changed"], set(plan["refused"].values())) == ([], {sr._NOT_READ})
+    assert store._stored_raw(key) == (now if held else None)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("search.searxng_url", "http://search.example:8888"), ("retry.max_attempts", 2), ("cost.breaker_enabled", True), ("observability.daily_digest.time", "08:00"),
+    ("api.rate_limit.chat_per_minute", 30), ("tools.web.search.enabled", False), ("models.saved.team/a.b", {"model": "m1"}), ("gateway.voice.enabled", True)])
+def test_a_setting_this_build_reads_comes_back_where_nothing_is_held(store, key, value):  # noqa: F811
+    assert _restore(store, {key: value})["changed"] == [key] and sr._decode(store._stored_raw(key))[0] == value
+
+
+def test_a_damaged_value_is_one_refused_setting(store):  # noqa: F811
+    damaged = {"agent.task_runtime.approval_wait_hours": "soon", "runs.runbooks": {"x": "1"}, "models.details": {"m1": "1"}}
+    plan = _restore(store, {**damaged, "agent.language": "ar"})
+    assert (set(plan["refused"]), plan["changed"]) == (set(damaged), ["agent.language"])
+
+
+@pytest.mark.parametrize("name", ["zai.api_keys.k2", "zai.secret_headers", "docs.env"])
+def test_an_entry_is_not_taken_by_a_name_that_reads_as_a_key_of_another(store, name):  # noqa: F811
+    row, key = {"name": name, "base_url": HERE, "api_key": f"vault://cfg:providers.list.{name}.api_key"}, "providers.list"
+    for now in ([], [{"name": "zai", "base_url": HERE}], [{**row, "base_url": THERE}]):
+        _put(store, key, now)
+        for value in (row, {**row, "api_key": "demo-own-key"}):
+            assert list(_restore(store, {key: [value]}, opens=False)["refused"]) == [f"{key}:{name}"] and store._stored_raw(key) == now
+
+
+@pytest.mark.parametrize("fields,own", [
+    ({"command": ["npx", "docs", "--api-key", DOCS + "command.3"]}, True), ({"command": ["npx", "docs", "--api-key", "vault://cfg:mcp.servers.other.command.3"]}, False),
+    ({"env": {"A": "vault://cfg:llm.api_key"}}, False), ({"env": {"KEY": DOCS + "headers.KEY"}}, False)])
+def test_a_server_reads_only_its_own_keys(store, fields, own):  # noqa: F811
+    _restore(store, {"mcp.servers": [{"name": "docs", "url": HERE, **fields}]})
+    assert ("vault://" in json.dumps(_entry(store, "mcp.servers"))) is own

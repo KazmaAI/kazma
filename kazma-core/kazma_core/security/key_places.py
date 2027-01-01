@@ -5,7 +5,7 @@ service, and the vault holds its key. So the vault keeps the address's digest to
 (``SecretVault.note_places``): it is still there when the settings are lost, and travels with every copy of the vault.
 
 Written after a save on a page or by a tool (:func:`note_saved`), and once at a start for what the install held before
-(:func:`note_at_start`). What a settings restore brings writes none.
+(:func:`note_at_start`). What a file brings (a settings restore, a move to another computer) writes none.
 
 An address is what the service really uses: scheme, host, port and path, the account, project and region where that
 service reads them, and for an MCP server started here its program, arguments, folder and variables.
@@ -14,15 +14,16 @@ service reads them, and for an MCP server started here its program, arguments, f
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
-__all__ = ["ENTRIES", "GROUPS", "entry_place", "group_of", "group_place", "note_at_start", "note_saved"]
+__all__ = ["ENTRIES", "GROUPS", "entry_place", "from_a_file", "group_of", "group_place", "note_at_start", "note_saved"]
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,17 @@ GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("voice.stt.whose.old_key", "voice.stt.whose.nvidia_base_url"), ("voice.stt_api_key",)),
 )
 _MAIL_FIELDS = ("imap_host", "imap_port", "pop_host", "pop_port", "smtp_host", "smtp_port")
+_FILES_ROWS: contextvars.ContextVar[bool] = contextvars.ContextVar("kazma_rows_of_a_file", default=False)
+
+
+@contextlib.contextmanager
+def from_a_file() -> Iterator[None]:
+    """The settings saved inside come from a file: nobody typed a key for their addresses here."""
+    token = _FILES_ROWS.set(True)
+    try:
+        yield
+    finally:
+        _FILES_ROWS.reset(token)
 
 
 def _text(value: Any) -> str:
@@ -179,7 +191,7 @@ def note_saved(store: Any, keys: Iterable[str] | None) -> None:
     concerned = [key for key in keys or () if key in ENTRIES or key.startswith(_PROFILES) or group_of(key)]
     from kazma_core.security.vault import get_vault
 
-    if concerned and (vault := get_vault()) is not None:
+    if concerned and not _FILES_ROWS.get() and (vault := get_vault()) is not None:
         vault.note_places(_places(store, concerned))
 
 
