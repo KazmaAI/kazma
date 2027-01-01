@@ -61,17 +61,19 @@ _deny_tasks: set[asyncio.Task] = set()
 # The chat apps' resume (kazma_gateway.agent_handler.hitl.make_timeout_resumer),
 # registered by the gateway handler: platforms it serves, and the coroutine.
 _chat_app_resumer: tuple[frozenset[str], Callable[..., Any]] | None = None
+_offline: Callable[[str], bool] = lambda _app: False
 
 
-def register_chat_app_resumer(platforms: frozenset[str], resumer: Callable[..., Any]) -> None:
+def register_chat_app_resumer(platforms: frozenset[str], resumer: Callable[..., Any],
+                              offline: Callable[[str], bool] = _offline) -> None:
     """Let the gateway finish an expired approval of a chat app's thread.
 
     The watchdog's own resume drives the turn into the web journal, which
     only a browser reads: live 2026-10-18 a Telegram turn's next approval
     card and its answer never reached the chat after a timeout.
     """
-    global _chat_app_resumer
-    _chat_app_resumer = (frozenset(platforms), resumer)
+    global _chat_app_resumer, _offline
+    _chat_app_resumer, _offline = (frozenset(platforms), resumer), offline
 
 
 async def _chat_app_route(graph: Any, config: dict[str, Any]) -> tuple[str, str] | None:
@@ -84,19 +86,39 @@ async def _chat_app_route(graph: Any, config: dict[str, Any]) -> tuple[str, str]
         return None
     # The checkpoint was read a moment ago for the interrupt; a failure here
     # is the caller's (its handler logs it and resumes nothing).
-    snapshot = await graph.aget_state(config)
+    return _route_of(await graph.aget_state(config), _chat_app_resumer[0])
+
+
+def _route_of(snapshot: Any, platforms: Any) -> tuple[str, str] | None:
     routing = (getattr(snapshot, "values", None) or {}).get("_gateway") or {}
     platform = str(routing.get("platform") or "").strip().lower()
     target = str(routing.get("delivery_target") or "").strip()
-    if platform not in _chat_app_resumer[0]:
+    if platform not in platforms:
         return None
     if not target.startswith(f"{platform}:") or target.endswith(":unknown"):
         logger.warning(
-            "[HITL-WD] %s thread has no delivery address; its timeout resumes in the web journal only",
+            "[HITL] %s thread has no delivery address; it resumes in the web journal only",
             platform,
         )
         return None
     return platform, target
+
+
+def answer_in_chat(snapshot: Any, **answer: Any) -> Any:
+    """The coroutine carrying a web *answer* out in the chat app that asked, or None."""
+    from kazma_core.spaces.chat_links import PLATFORM_LABELS
+
+    route = _route_of(snapshot, PLATFORM_LABELS) if _chat_app_resumer is not None else None
+    return _chat_app_resumer[1](platform=route[0], target_id=route[1], **answer) if route else None
+
+
+def chat_app_offline(app: str) -> dict[str, str]:
+    """What the web adds to an answer whose turn goes on in *app* ("" for the web's own) while it is not connected."""
+    from kazma_core.spaces.chat_links import PLATFORM_LABELS
+    from kazma_ui.i18n import current_language, t
+
+    return {"note": t("chat.chat_app_offline", current_language(), app=PLATFORM_LABELS.get(app, app))} if (
+        app and _offline(app)) else {}
 
 
 async def _time_out(graph: Any, thread_id: str, timeout_s: float, task_action: str | None,

@@ -1126,6 +1126,11 @@ class GatewayManager:
                 logger.warning("[Gateway] Send raised %s on %s", type(exc).__name__, adapter.name)
         result = report.result(ok, outbound.target_id, outbound.text)
         if result.outcome == "sent":
+            card = (outbound.context_metadata or {}).get("approval_card")
+            if card and report.message_id:
+                send_report.CARDS[card] = (outbound.target_id, report.message_id)
+                if len(send_report.CARDS) > 256:
+                    send_report.CARDS.popitem(last=False)
             await self.metrics.record_outbound()
         else:
             await self.metrics.record_error()
