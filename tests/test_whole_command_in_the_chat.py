@@ -70,12 +70,12 @@ def test_every_call_the_card_cuts_arrives_whole_above_it(chat, app):  # noqa: F8
     assert _says(app, bodies, "whole_above") and "approve" in [b.split(":")[1] for b in pressed]
 
 
-def test_a_file_beside_a_cut_command_is_shown_to_its_end_too(chat, files):  # noqa: F811
+def test_a_file_beside_a_cut_command_is_shown_to_its_end_too(chat):  # noqa: F811
     """The card shows the first 15 lines of a file, and says that the whole text stands above."""
     script = {"path": "run.sh", "content": "ls\n" * 15 + "\n".join(ODD)}
     tools = [{"name": "file_write", "args": script}, {"name": "shell_exec", "args": {"command": _command(4000)}}]
     bodies, _ident, _pressed = chat.card("telegram", {**_card(""), "tools": tools})
-    assert [line for line in ODD_SHOWN if line not in files.sent[0].decode()] == []
+    assert [line for line in ODD_SHOWN if line not in whole("telegram", bodies)] == []
     assert _says("telegram", bodies, "whole_above")
 
 
@@ -85,6 +85,12 @@ def test_a_login_list_its_card_cuts_arrives_whole_above_it(chat, beside):  # noq
     tools = [{"name": "github_follow", **follow}, {"name": "shell_exec", "args": {"command": "ls"}}] if beside else []
     bodies, _ident, _pressed = chat.card("telegram", {**_card(""), "tool": "github_follow", **follow, "tools": tools})
     assert follow["login_lines"] in whole("telegram", bodies) and _says("telegram", bodies, "whole_above")
+
+
+def test_a_cut_call_that_is_approved_on_its_card_comes_without_its_text(chat):  # noqa: F811
+    mail = {"tool": "email_send", "args": {"body": _command(6000)}, "card_lang": "ar"}
+    bodies, _ident, pressed = chat.card("telegram", mail)
+    assert whole("telegram", bodies) == "" and "approve" in [b.split(":")[1] for b in pressed]
 
 
 def test_the_voice_reply_and_the_reaction_come_with_the_card_alone():
@@ -162,19 +168,12 @@ def test_a_command_too_long_for_four_messages_comes_as_one_file(chat, files, app
     bodies = _send(chat, app, _card(command), **({"thread_ts": "111.222"} if app == "slack" else {}))
     assert [command.encode() in file and b'filename="approval-te-1.txt"' in file for file in files.sent] == [True] * ("past" not in case)
     assert app != "slack" or case != "it arrives" or files.shared[0]["thread_ts"] == "111.222", "the file is not in the card's thread"
-    assert _says(app, bodies, "command_cut" if "past" in case else "whole_above" if "arrives" in case else "whole_file_refused")
+    assert _says(app, bodies, "command_cut" if "past" in case else "whole_above" if "arrives" in case else "whole_not_confirmed")
     sent = bodies[-1]["buttons"] if app == "whatsapp" else arrive.buttons(app, bodies[-1])
     pressed = [parse_callback_data(b).text for b in sent if ":approve:" in b] or [f"/hitl approve gw-{app}-7~gate-1"]
     assert ("approve" in _offers(app, bodies[-1])) is (case == "it arrives")
     asyncio.run(chat.say(app, pressed[0], _card(command)))
     assert (hitl_gates.gate_for("gate-1").state != "pending") is (case == "it arrives")
-
-
-@pytest.mark.parametrize("app", APPS)
-def test_a_page_whose_file_the_app_refuses_comes_in_messages(chat, files, app):  # noqa: F811
-    files.refused, line = True, "one line of the page\n"
-    bodies, _ident, pressed = chat.card(app, {"tool": "file_write", "args": {"path": "a.md", "content": line * 200}, "card_lang": "ar"})
-    assert whole(app, bodies).count(line.strip()) == 200 and "approve" in [b.split(":")[1] for b in pressed]
 
 
 @pytest.mark.parametrize("used, size, texts", [(0, 100_000, 3), (0, 150_000, 0), (3, 5_000, 1), (3, 60_000, 0), (4, 5_000, 0)])

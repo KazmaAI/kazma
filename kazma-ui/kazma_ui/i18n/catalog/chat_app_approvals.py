@@ -163,9 +163,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "gateway.hitl.whole_not_confirmed": {
         "en": "It is not certain that the whole text arrived here. Ask Kazma for smaller steps, or use the web UI.",
         "ar": "ليس مؤكدًا أن النص وصل كاملًا إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب."},
-    "gateway.hitl.whole_file_refused": {
-        "en": "The file with the whole text could not be sent here. Ask Kazma for smaller steps, or use the web UI.",
-        "ar": "تعذّر إرسال ملف النص الكامل إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب."},
     # ── The card ────────────────────────────────────────────────────────
     "gateway.hitl.approval_required": {"en": "⚠️ Approval required", "ar": "⚠️ مطلوب موافقة"},
     "gateway.hitl.card_tool": {"en": "Tool: {tool}", "ar": "الأداة: {tool}"},
@@ -314,18 +311,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Nothing was approved: the login list is cut. Ask Kazma for smaller steps. Open the web UI to approve it.",
         "ar": "لم تتم الموافقة على شيء: قائمة الحسابات مقطوعة. اطلب من كاظمه خطوات أصغر. افتح واجهة الويب للموافقة عليها.",
     },
-    # What a chat card cut is approved where it is read whole.
+    # A command, code or draft a chat card cut is approved where it is read whole.
     "gateway.hitl.whole_elsewhere": {
         "en": "Nothing was approved here. Approve it in the chat that showed the whole text, or in the web UI.",
         "ar": "لم تتم الموافقة على شيء هنا. وافق عليه في المحادثة التي عرضت النص كاملًا، أو في واجهة الويب."},
     "gateway.hitl.command_cut": {
-        "en": "The request is cut. Ask Kazma for smaller steps, or approve it in the web UI, which shows all.",
-        "ar": "الطلب مقطوع. اطلب من كاظمه خطوات أصغر، أو وافق عليه في واجهة الويب، فهي تعرضه كاملًا.",
+        "en": "The post or command is cut. Ask Kazma for smaller steps, or approve it in the web UI, which shows all.",
+        "ar": "المنشور أو الأمر مقطوع. اطلب من كاظمه خطوات أصغر، أو وافق عليه في واجهة الويب، فهي تعرضه كاملًا.",
     },
     "gateway.hitl.command_cut_refused": {
-        "en": "Nothing was approved: the request is cut on this card. "
+        "en": "Nothing was approved: the post or command is cut on this card. "
               "Ask Kazma for smaller steps. Open the web UI, which shows all of it, to approve it.",
-        "ar": "لم تتم الموافقة على شيء: الطلب مقطوع في هذه البطاقة. "
+        "ar": "لم تتم الموافقة على شيء: المنشور أو الأمر مقطوع في هذه البطاقة. "
               "اطلب من كاظمه خطوات أصغر. افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
     },
     "gateway.hitl.complete_decision": {

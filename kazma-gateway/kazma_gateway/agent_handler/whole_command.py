@@ -54,17 +54,24 @@ _PART_IDS: dict[str, list[str]] = {}
 
 
 def _cut_texts(payload: dict[str, Any], lang: str) -> list[tuple[str, str]]:
-    """``(what it is, its whole text)`` of everything the card cuts."""
-    calls, tools, found = hitl._card_calls(payload), payload.get("tools"), []
-    for number, (name, call, budget) in enumerate(calls, 1):
-        if hitl._CLIP_MARK in hitl._call_text(name, call, lang, budget=budget):
+    """``(what it is, its whole text)`` of everything the card cuts, when one of them may only be approved read whole."""
+    tools = payload.get("tools")
+    many = isinstance(tools, list) and len(tools) > 1
+    budget, found, needed = hitl._MULTI_BUDGET if many else hitl._ARGS_BUDGET, [], False
+    for number, call in enumerate(tools if many else [payload], 1):
+        call = call if isinstance(call, dict) else {}
+        name = str((call.get("name") if many else "") or call.get("tool") or "")
+        shown, full = (hitl._call_text(name, call, lang, budget=room) for room in (budget, hitl.WHOLE))
+        if shown != full:
+            needed = needed or hitl._command_card_cut(name, shown) or hitl._follow_card_clipped(name, shown)
             what = hitl.visible_marks(name)[0].replace("\r", "⟨U+000D⟩").replace("\n", "⟨U+000A⟩")  # one line
-            found.append((f"{number}. {what}" if len(calls) > 1 else what, hitl._call_text(name, call, lang, budget=hitl.WHOLE)))
+            found.append((f"{number}. {what}" if many else what, full))
     whole = hitl._proposal_lines(payload, tools, lang, budget=hitl.WHOLE)
     for i, shown in enumerate(hitl._proposal_lines(payload, tools, lang)):
         if hitl._CLIP_MARK in shown:  # the line before it names the drafts
+            needed = True
             found.append((whole[i - 1].rstrip(":"), plain_card(whole[i])))
-    return found
+    return found if needed else []
 
 
 def _cut_at(platform: str, text: str, room: int) -> int:
@@ -96,28 +103,21 @@ def _messages(platform: str, found: list[tuple[str, str]], lang: str, most: int,
     return [head(what, n, len(pieces), goes_on) + as_written(piece) for n, (what, piece, goes_on) in enumerate(pieces, 1)]
 
 
-def _parts(platform: str, target_id: str, payload: dict[str, Any], ctx: dict[str, Any], most: int, mark: str,
-           *, file: bool = True) -> list[OutboundMessage]:
+def _parts(platform: str, target_id: str, payload: dict[str, Any], ctx: dict[str, Any], most: int, mark: str) -> list[OutboundMessage]:
     """What to send above the card: nothing when it cuts nothing, or more than fits. Blocking."""
     lang = lang_of(payload)
     found = _cut_texts(payload, lang)
     # Neither the voice reply nor the reaction to the person's message is asked for once per part.
     ctx = {k: v for k, v in ctx.items() if k not in ("voice_transcribed", "message_id")}
-    file = file and most == _MAX_PARTS
-    is_file = any(what.split(" ")[-1] in hitl._CONTENT_TOOLS for what, _ in found)  # its text comes as one file
-    texts = _messages(platform, found, lang, 1 if is_file and file else most, mark)
-    if texts or not found or not file:
+    texts = _messages(platform, found, lang, most, mark)
+    if texts or not found:
         return [card_message(platform, target_id, {"card": text}, ctx) for text in texts]
     # Each line of a text is indented: a line at the edge is a heading of Kazma's.
     data = "\n\n".join(f"{what}\n\n{indent(text, '    ')}" for what, text in found).encode("utf-8", "backslashreplace")
-    if len(data) > _MAX_FILE_BYTES:
+    if most < _MAX_PARTS or len(data) > _MAX_FILE_BYTES:
         return []
     named = card_message(platform, target_id, {"card": say_key("gateway.hitl.whole_file", lang, mark=mark)}, ctx)
-    files = [Attachment("file", "text/plain", f"approval-{mark}.txt", data)]
-    if ctx.get("native_reply_id"):  # a private answer on Discord puts English words above a file that has none
-        return [replace(named, attachments=files)]
-    # The file is a message of its own: what the app says of it is not said of the words above it.
-    return [named, replace(named, text="", attachments=files)]
+    return [replace(named, attachments=[Attachment("file", "text/plain", f"approval-{mark}.txt", data)])]
 
 
 async def _arrived(manager: Any, part: OutboundMessage) -> str:
@@ -189,11 +189,6 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
             why = why if parts else ""
             async with asyncio.timeout(_PARTS_S):
                 outcome = await _all_arrived(manager, parts)
-                if outcome == "not_sent" and parts[-1].attachments:  # refused: as messages, when they are enough
-                    ids.clear()  # the file is no part of it any more
-                    parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, most, mark, file=False)
-                    why = why if parts else say_key("gateway.hitl.whole_file_refused", lang)
-                    outcome = await _all_arrived(manager, parts) if parts else outcome
             if parts and outcome == "sent":
                 _keep(_PART_IDS, gate, ids)  # with the note: of the last time the chat was shown all of it
                 if not part_was_lost(manager, payload) and await asyncio.to_thread(

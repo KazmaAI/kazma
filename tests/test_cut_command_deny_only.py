@@ -8,8 +8,8 @@ card offers Deny alone and says why (in the card's language), a press or a
 typed approve on it is refused on the live card, and the swarm bus never
 posts one. The class is every tool whose effect is EXEC
 (``approval_args.deny_only_when_cut``), read from the effect registry by
-the gate; the chat-app card of every other tool follows the same rule
-(``test_whole_command_is_approved_where_it_was_read.py``).
+the gate; a tool that only writes (an http body) is still advised, not
+refused.
 """
 
 from __future__ import annotations
@@ -64,9 +64,10 @@ def test_a_batch_card_with_a_cut_command_offers_deny_only(lang) -> None:
     assert t("gateway.hitl.command_cut", lang) in prompt["text"]
 
 
-def test_control_a_whole_command_keeps_its_approve_and_a_cut_http_body_does_not() -> None:
+def test_control_a_whole_command_and_a_cut_http_body_keep_their_approve() -> None:
     assert _offers_approve(_prompt(_card("shell_exec", {"command": "ls -la"}, "en")))
-    assert not _offers_approve(_prompt(_card("http_request", {"url": "https://example.test", "body": "y" * 9000}, "en")))
+    advised = _prompt(_card("http_request", {"url": "https://example.test", "body": "y" * 9000}, "en"))
+    assert _offers_approve(advised), "a tool that runs nothing is advised, not refused"
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
