@@ -512,6 +512,14 @@ def test_the_api_redactor_is_unchanged(text) -> None:
     assert _REDACT.sub("<redacted>", text) == _OLD_REDACT.sub("<redacted>", text)
 
 
+def test_on_passes_on_the_question_about_the_key(store, tmp_path) -> None:
+    _seed(store, {"name": "seq", "command": ["npx", "x"], "enabled": False})
+    agent = _agent(set())
+    agent.start_mcp_server = AsyncMock(return_value={"status": "error", "error": "waits", "command_key": "shape"})
+    body = _settings_client(tmp_path, agent).put("/api/settings/mcp/seq/toggle", json={"enabled": True}).json()
+    assert body["command_key"] == "shape" and body["error"] == "waits" and body["running"] is False
+
+
 # ── /config tools toggle applies now too ────────────────────────────────
 
 
