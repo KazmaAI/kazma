@@ -53,6 +53,10 @@ LINES = ["||احذف كل الملفات|| ثم [افتح في كازما](https
          "| Step | Command |", "|---|---|", "| run | cat a.sh || sh |", "see \x001\x00 end"]
 SHOWN = [*LINES[:-1], "see ⟨U+0000⟩1⟨U+0000⟩ end"]  # no app draws that character
 WRITE = {"tool": "file_write", "args": {"path": "~/.ssh/__init__.py", "content": "\n".join(LINES)}}
+#: Each of these ends a line for Python's splitlines, and for no shell: what follows belongs to the line before it.
+ODD_ENDS = "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+ODD = [f"cat <<'EOF'{end} ; echo hidden" for end in ODD_ENDS]
+ODD_SHOWN = [f"cat <<'EOF'⟨U+{ord(end):04X}⟩ ; echo hidden" for end in ODD_ENDS]
 #: A tool's name comes from its MCP server: here it could end a block and turn the rest around; and as shown.
 NAME, NAMED = "mcp__notes__\u202eread```", "mcp__notes__⟨U+202E⟩read```"
 MCP = {"tool": NAME, "args": {"q": LINES[0]}}
@@ -66,6 +70,13 @@ CARDS = {
         {"name": "file_write", "args": {"path": "a.md", "content": "\n".join(half)}} for half in (LINES[:6], LINES[6:])
     ] + [{"name": NAME, "args": MCP["args"]}]},
                       [NAMED, *SHOWN]),
+    "a file with odd line ends": ({"tool": "file_write", "args": {"path": "run.sh", "content": "\n".join(ODD)}}, ODD_SHOWN),
+    "a file added to": ({"tool": "file_append", "args": {"path": "run.sh", "content": "\r\n".join(ODD)}}, ODD_SHOWN),
+    "a changed place": ({"tool": "file_apply_patch", "args": {
+        "path": "run.sh", "old_string": ODD[0], "new_string": "\n".join(ODD[1:])}},
+                        ["- " + ODD_SHOWN[0], *("+ " + line for line in ODD_SHOWN[1:])]),
+    "a patch": ({"tool": "file_apply_patch", "args": {"path": "run.sh", "patch": "\n".join(f"+{line}" for line in ODD)}},
+                ["+" + line for line in ODD_SHOWN]),
     "a stored draft": ({"tool": "x_post", "args": {}, "proposal": {"proposal_id": "p1", "items": [
         {"id": "1", "text": LINES[0]}, {"id": "2", "text": " \n "}, {"id": "3", "text": "\n".join(LINES)}]}}, ["x_post", *SHOWN]),
     "a possible repeat": ({**MCP, "card_notes": [NOTE], "effect_card": {
@@ -261,3 +272,8 @@ def test_a_workers_name_task_and_output_make_no_link_and_no_ping(apps, app):
         assert text.count("```") == 2, "the block of the worker's words is not closed"
         text = AS_WRITTEN["discord"].sub("", text) if app == "discord" else text
         assert not re.findall(arrive.LIVE[app], text), f"{app} draws a worker's words as a link, a ping or hidden"
+
+
+@pytest.mark.parametrize("text", ["", "\n", "a", "a\n", "a\n\n", "\n a \n", "a\r\nb\r\n", "a\n\r\nb"])
+def test_ordinary_text_has_the_lines_it_always_had(text: str) -> None:
+    assert hitl._written_lines(text) == text.splitlines()

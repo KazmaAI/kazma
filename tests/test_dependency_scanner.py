@@ -262,8 +262,12 @@ def test_installed_skill_folders_are_checked(tmp_path: Path, monkeypatch: pytest
     ("true", "True"), ('"issue #12"', "issue #12"), (">\n  folded", "folded"), ("a: b", "a: b"), ("unfinished", None),
 ])
 def test_scan_uses_discovery_names(tmp_path, monkeypatch, value, name):
+    from kazma_core.config_store import _InMemoryStore
+
     monkeypatch.setattr(discovery, "skill_base_dirs", lambda **kw: [("project", tmp_path)])
-    monkeypatch.setattr("kazma_core.config_store.get_config_store", lambda: {f"agent_skills.enabled.{name}": False})
+    store = _InMemoryStore(writable=True)
+    store.set(f"agent_skills.enabled.{name}", False, category="skills")
+    monkeypatch.setattr("kazma_core.config_store.get_config_store", lambda: store)
     text = f"---\nname: {value}\ndescription: Guide\n"
     (tmp_path / "SKILL.md").write_text(text + ("---" if name else ""), encoding="utf-8")
     skills = discovery.discover_skills(include_disabled=True)
@@ -277,7 +281,8 @@ def test_scan_uses_discovery_names(tmp_path, monkeypatch, value, name):
 def test_unavailable_agent_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("kazma_core.config_store.get_config_store", Mock(side_effect=ConfigStoreUnavailableError))
     (tmp_path / "SKILL.md").write_text("---\nname: demo\ndescription: Demo\n---", encoding="utf-8")
-    assert discovery._is_enabled("demo") is True
+    monkeypatch.setattr(discovery, "skill_base_dirs", lambda **kw: [("project", tmp_path)])
+    assert discovery.discover_skills()["demo"].enabled is None
     row, = asyncio.run(ds.scan_skill_manifests(tmp_path))
     assert row.enabled is None and row.not_checked == ["cannot read skill switch"]
 

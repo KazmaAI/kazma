@@ -287,10 +287,14 @@ def channel_slugs(names: list[str]) -> dict[str, str]:
 
 
 def _ordered(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Timestamp order when every message is dated; otherwise the file's order."""
-    if messages and all(parse_when(m.get("timestamp")) is not None for m in messages):
-        return sorted(messages, key=lambda m: (str(m.get("timestamp") or ""), str(m.get("msg_node") or "")))
-    return list(messages)
+    """Order dated messages by instant and node, keeping file order for ties."""
+    dated = []
+    for message in messages:
+        when = parse_when(message.get("timestamp"))
+        if when is None:
+            return list(messages)
+        dated.append((when, str(message.get("msg_node") or ""), message))
+    return [message for _, _, message in sorted(dated, key=lambda item: item[:2])]
 
 
 def _times(messages: list[dict[str, Any]]) -> list[float]:
@@ -775,12 +779,18 @@ def judge_answer(entry: dict[str, Any], q: dict[str, Any], system: str, *, judge
         return
     held = entry.setdefault("judged", {})
     for chat in judges:
-        if chat is None or chat.model in held:
+        if chat is None or "verdict" in (bench.judged_by(held, chat.model) or {}):
             continue
         verdict, usage = chat.ask(judge_prompt(system, q, entry["hypothesis"]),
                                   max_tokens=JUDGE_TOKENS + bench.THINKING_ROOM)
+        result = held.setdefault(chat.model, {})
         if bench.usable_verdict(verdict, usage):
-            held[chat.model] = {"verdict": verdict, "usage": usage}
+            result.update(verdict=verdict, usage=usage)
+        else:
+            failed = result.setdefault("failed_usage", {"calls": 0, "prompt": 0, "completion": 0})
+            failed["calls"] += 1
+            failed["prompt"] += int(usage.get("prompt_tokens") or 0)
+            failed["completion"] += bench.billed_output(usage)
 
 
 def verdict(entry: dict[str, Any], model: str | None) -> bool | None:
@@ -802,6 +812,11 @@ def summarise(results: list[dict[str, Any]], conditions: tuple[str, ...], judge2
             # answered is counted apart, never dropped unsaid.
             out[f"{condition}_n"] = sum(1 for row in rows if row.get(condition) is not None)
             out[condition] = rate(rows, condition)
+            # Keep the official substring score even for "not entirely correct".
+            for key in (condition, f"{condition}_judge2") if judge2 else (condition,):
+                out[f"{key}_odd_verdicts"] = sum(
+                    1 for row in rows if row.get(key) is not None and f"{key}_final" in row
+                    and row[f"{key}_final"].lower().strip(" .,:!*_`\"'()[]") not in ("correct", "incorrect"))
             if judge2:
                 out[f"{condition}_judge2"] = rate(rows, f"{condition}_judge2")
                 # The second judge's rate is out of its own verdicts.
@@ -834,9 +849,13 @@ def usage_of(cache: dict[str, Any], ids: list[str], conditions: tuple[str, ...])
                 out["reader_completion"] += bench.billed_output(used)
                 out["reader_cached"] += int(used.get("prompt_cache_hit_tokens", 0))
             for verdict_row in (entry.get("judged") or {}).values():
-                out["judge_calls"] += 1
-                out["judge_prompt"] += int((verdict_row.get("usage") or {}).get("prompt_tokens", 0))
-                out["judge_completion"] += bench.billed_output(verdict_row.get("usage") or {})
+                for key, count in verdict_row.get("failed_usage", {}).items():
+                    out[f"judge_{key}"] += count
+                if "verdict" in verdict_row:
+                    attempt = verdict_row.get("usage") or {}
+                    out["judge_calls"] += 1
+                    out["judge_prompt"] += int(attempt.get("prompt_tokens") or 0)
+                    out["judge_completion"] += bench.billed_output(attempt)
     return out
 
 
@@ -1039,9 +1058,10 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             row[f"{condition}_prompt_tokens"] = int((entry.get("reader_usage") or {}).get("prompt_tokens", 0))
             if (entry.get("reader_usage") or {}).get("cut_at_limit"):
                 row[f"{condition}_cut"] = True
-            row[condition] = verdict(entry, args.judge)
-            if args.judge2:
-                row[f"{condition}_judge2"] = verdict(entry, args.judge2)
+            for key, model in ((condition, args.judge), (f"{condition}_judge2", args.judge2)):
+                if model:
+                    row[key] = verdict(entry, model)
+                    row[f"{key}_final"] = extract_final(bench.verdict_of(entry, model) or "")
         results.append(row)
     writes = [json.loads((folder / "done" / f"{slugs[name]}.json").read_text(encoding="utf-8")) for name in names]
     out = Path(args.out)

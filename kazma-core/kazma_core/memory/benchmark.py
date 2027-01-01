@@ -52,6 +52,7 @@ import sqlite3
 import statistics
 import tempfile
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 from pathlib import Path
@@ -80,6 +81,7 @@ __all__ = [
     "extraction_scores",
     "gated_scores",
     "current_dataset",
+    "has_arabic_letter",
     "load_dataset",
     "record_llm_extraction",
     "WRITES_PATH",
@@ -104,6 +106,11 @@ _ASKED_ON_DAY = 116
 
 #: The parts of the dataset that hold memories and questions.
 _DATASET_PARTS = ("sessions", "facts", "summaries", "rollups", "questions", "second")
+
+
+def has_arabic_letter(text: str) -> bool:
+    """Group mixed questions with Arabic only when they contain a letter."""
+    return any(c.isalpha() and c != "ـ" and unicodedata.name(c, "").startswith("ARABIC ") for c in text)
 
 
 def load_dataset(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
@@ -435,7 +442,7 @@ def _score(
         if below:
             out["order_shown"] = _order_shown(question, body)
         out.update(answer_shown=not missing, missing=missing,
-                   language="ar" if any("\u0600" <= c <= "\u06ff" for c in question["text"]) else "en")
+                   language="ar" if has_arabic_letter(question["text"]) else "en")
     answers = {a for piece in pieces for a in piece}
     ranks = [shown[a] for a in answers if a in shown]
     out["hit"] = all(any(a in shown for a in piece) for piece in pieces)

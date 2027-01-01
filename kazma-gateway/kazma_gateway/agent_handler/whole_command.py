@@ -18,7 +18,6 @@ from bisect import bisect_right
 from dataclasses import replace
 from typing import Any
 
-import httpx
 from kazma_core.tools.send_message import SendResult
 
 from kazma_gateway.adapters import discord_send, slack_send, telegram_send
@@ -47,7 +46,7 @@ _CALL_KEYS = ("tool", "args", "arguments", "tools", "proposal", "login_lines")
 #: The chat each app's own sender puts a message in.
 _CHAT = {"telegram": telegram_send.resolve_chat_id, "discord": discord_send.resolve_channel_id,
          "slack": slack_send.resolve_channel_id}
-_TROUBLE = (httpx.HTTPError, sqlite3.Error, OSError, ValueError, LookupError, TypeError, AttributeError, RuntimeError)
+_TROUBLE = (sqlite3.Error, OSError, ValueError, LookupError, TypeError, AttributeError, RuntimeError)
 
 
 def _cut_texts(payload: dict[str, Any], lang: str) -> list[tuple[str, str]]:
@@ -156,11 +155,12 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
         parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, _room(manager, platform, ctx), mark)
         why = why if parts else ""
         async with asyncio.timeout(_PARTS_S):
-            while parts and await _arrived(manager, parts[0]):
+            # Another message may take one of Slack's private answers meanwhile: asked again before each part.
+            while parts and _room(manager, platform, ctx) and await _arrived(manager, parts[0]):
                 parts.pop(0)
         if why and not parts and await asyncio.to_thread(was_shown, payload, target_id, ctx, keep=True):
             above = say_key("gateway.hitl.whole_above", lang, mark=mark)
-    except _TROUBLE as exc:
+    except Exception as exc:  # noqa: BLE001 -- a card that does not come cannot be answered
         logger.warning("[HITL] the whole text of a long command was not sent: %s", type(exc).__name__)
     # The card reads the HITL settings and the gate registry (AUD-111): off the loop.
     prompt = await asyncio.to_thread(

@@ -463,8 +463,15 @@ _INVISIBLE: dict[int, str | None] = {
 }
 
 
+def _written_lines(text: str) -> list[str]:
+    """The lines of *text* as a program that runs the file counts them: only ``\\n`` and ``\\r\\n`` end one.
+    ``splitlines`` also ends one at U+0085, U+2028, a form feed and five more, and takes them out: they stay, as marks."""
+    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    return lines if lines[-1] else lines[:-1]
+
+
 def _hunk_lines(old: str, new: str) -> list[str]:
-    return [f"- {ln}" for ln in str(old or "").splitlines()] + [f"+ {ln}" for ln in str(new or "").splitlines()]
+    return [f"- {ln}" for ln in _written_lines(old)] + [f"+ {ln}" for ln in _written_lines(new)]
 
 
 def _describe_noop(old: str, new: str, lang: str = "en") -> str | None:
@@ -520,7 +527,7 @@ def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
         out += [f"\n{i}. {path}", *rest(item)]
         patch = str(item.get("patch") or "").strip()
         if patch:
-            out.extend(patch.splitlines())
+            out.extend(_written_lines(patch))
         else:
             old = str(item.get("old_string") or "")
             new = str(item.get("new_string") or "")
@@ -553,7 +560,7 @@ def _format_content_preview(tool: str, args: Any, lang: str = "en", whole: bool 
     path = args.get("path")
     if path:
         lines.append(f"path: {path}")
-    all_lines = body.splitlines()
+    all_lines = _written_lines(body)
     lines.append(say_key("gateway.hitl.content_size", lang, field=field,
                          chars=count("gateway.hitl.characters", len(body)),
                          lines=count("gateway.hitl.lines", len(all_lines))))
@@ -760,7 +767,7 @@ def _format_args_for_approval(
         else:
             try:
                 text = json.dumps(args, ensure_ascii=False, indent=2, default=str)
-            except Exception:  # noqa: BLE001
+            except (TypeError, ValueError, RecursionError):
                 text = str(args)
     # A character the chat app would not draw, or would draw in another
     # order (a right-to-left override), is shown as a mark, and the card
@@ -1039,7 +1046,7 @@ def _approval_prompt(
     _command_cut = _command_card_cut(args_str) or _draft_cut(proposal_lines)
     chat_approve = (not _follow_card_clipped(str(tool or ""), args_str) and not _forget_refused
                     and not _command_cut)
-    _why = _forget_refused or (why_cut if _command_cut else "")
+    _why = _forget_refused or (why_cut if _command_cut else cut_why)
     text = _single_tool_card_text(
         tool, args_str, proposal_lines, request_id, _public, always=_always_tool and not _always_said,
         notes=_note_lines, approve=chat_approve, why=_why, lang=lang,

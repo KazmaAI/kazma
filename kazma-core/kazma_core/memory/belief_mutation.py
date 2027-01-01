@@ -48,6 +48,7 @@ from typing import Any
 
 # The one id rule (Memory audit M02): a copy here kept a-z0-9 only.
 from kazma_core.memory.entity_resolution import slug as _slug
+from kazma_core.memory.local_model import _FACT_MODEL, fact_model
 from kazma_core.observability.log_words import words_for_log
 from kazma_core.spaces.scope import space_named_or_bound
 
@@ -743,6 +744,7 @@ def mutate_belief(
     turn_sha, turn_uid, own = _own_source(primary_conn, tenant_id, source_session, source_turn, source_question,
                                           extraction_method, recorded, source_turn_uid)
     turn_refused = _turn_refusal_check(primary_conn, tenant_id, source_session, source_turn, turn_uid, source_question)
+    model_token = _FACT_MODEL.set(fact_model(primary_conn, tenant_id, source_session, source_turn, turn_uid))
     tokens = _bind_write_context(said_by, started, happened, planned, own, day_source, day_sure)
     sha_token = _TURN_SHA.set(turn_sha)
     uid_token = _TURN_UID.set(turn_uid)
@@ -914,6 +916,7 @@ def mutate_belief(
     except Exception as exc:
         return _after_failure(exc, result)
     finally:
+        _FACT_MODEL.reset(model_token)
         _TURN_UID.reset(uid_token)
         _TURN_SHA.reset(sha_token)
         _unbind_write_context(tokens)
@@ -1184,7 +1187,7 @@ def _store_belief_vector(
 
     from kazma_core.memory.speakers import fact_vector_text
 
-    vec = encode_vector(fact_vector_text(sub, pred, obj))
+    vec = encode_vector(fact_vector_text(sub, pred, obj), local_model=_FACT_MODEL.get())
     if not vec:
         return
     try:
@@ -1237,10 +1240,8 @@ def _insert_belief(
         from kazma_core.memory.forget import TURN_UID
 
         meta[TURN_UID] = turn_uid
-        from kazma_core.memory.local_model import running_local_model
-
-        if local := running_local_model(turn_uid):
-            meta["local_model"] = local
+    if local := _FACT_MODEL.get():
+        meta["local_model"] = local
     meta.update(_written_day(gained=False))
     try:
         from kazma_core.memory.embedder import get_embedding_model_name
