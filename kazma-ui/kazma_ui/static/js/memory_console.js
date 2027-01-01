@@ -468,28 +468,12 @@
 
   async function pollMemoryStatus() {
     try {
-      // null while the server restarts (a proxy's HTML error page): keep what
-      // is shown and let the next tick try again -- but never leave the first
-      // "Checking..." standing as if all were well.
       if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
       const data = await window.kazmaGetJson('/api/system/status');
-      if (!data) {
-        if (!_memStatusRead) {
-          memoryBadge.textContent = _mt('memory.page.status_unknown', 'Unknown');
-          _memSetBadge(memoryBadge, 'warning');
-          memoryDesc.removeAttribute('translate');
-          memoryDesc.textContent = _mt('memory.page.status_unknown_desc', 'Kazma could not read memory\'s status. It tries again in a few seconds.');
-        }
-        return;
-      }
-      _memStatusRead = true;
+      if (!data) return;
       const status = data.status || 'ACTIVE';
 
       if (status === 'ACTIVE') {
-        memoryBadge.textContent = I18N.memoryActive;
-        _memSetBadge(memoryBadge, 'success');
-        memoryDesc.removeAttribute('translate');
-        memoryDesc.textContent = I18N.memoryDescActive;
         if (memoryDetail) {
           const comps = Array.isArray(data.components) ? data.components : [];
           const backend = data.backend || {};
@@ -510,24 +494,12 @@
         installBtn.disabled = false;
         installBtn.textContent = I18N.installMl;
       } else if (status === 'DEMO') {
-        memoryBadge.textContent = _mt('memory.console.demo_badge', 'DEMO');
-        _memSetBadge(memoryBadge, 'accent');
-        memoryDesc.removeAttribute('translate');
-        memoryDesc.textContent = _mt('memory.console.demo_desc', 'Demo mode — RAG memory is disabled. The full version includes ChromaDB vector search and sentence-transformers.');
         installBtn.style.display = 'none';
       } else if (status === 'INSTALLING') {
-        memoryBadge.textContent = I18N.memoryInstalling;
-        _memSetBadge(memoryBadge, 'warning');
-        memoryDesc.removeAttribute('translate');
-        memoryDesc.textContent = I18N.memoryDescInstalling;
         installBtn.style.display = 'inline-block';
         installBtn.disabled = true;
         installBtn.textContent = I18N.installing;
       } else {
-        memoryBadge.textContent = I18N.memoryDegraded;
-        _memSetBadge(memoryBadge, 'danger');
-        memoryDesc.removeAttribute('translate');
-        memoryDesc.textContent = I18N.memoryDescDegraded;
         // The first live issue is the server's diagnostic, shown as written
         // in Health and maintenance.
         const firstIssue = data.issues && data.issues[0];
@@ -547,6 +519,7 @@
   if (memoryRefreshBtn) {
     memoryRefreshBtn.addEventListener('click', function() {
       pollMemoryStatus();
+      pollV2Health();
     });
   }
 
@@ -808,14 +781,36 @@
   _memEvery(5000, function() { if (!document.hidden) pollMemoryStatus(); });
 
   // ── V2 Cognitive Engine panel ─────────────────────────────────
-  function _v2ChipStyle(status) {
-    const map = {
-      ACTIVE:      { tone: 'success', label:_mt('memory.console.chip_active', 'Active') },
-      DUAL_WRITE:  { tone: 'info', label:_mt('memory.console.chip_dual_write', 'Dual-write') },
-      DEGRADED:    { tone: 'warning', label:_mt('memory.console.chip_degraded', 'Degraded') },
-      OFF:         { tone: 'neutral', label:_mt('memory.console.chip_off', 'Off') },
-    };
-    return map[status] || map.OFF;
+  function renderMemoryState(h) {
+    const state = h.page_state;
+    const tone = {working: 'success', attention: 'warning', limited: 'danger'}[state];
+    if (!tone) return;
+    const reason = h.page_reason;
+    const job = reason === 'dead_letters' && h.queue && h.queue.failed_job;
+    let line = reason === 'paused'
+      ? _mt('memory.console.v2_off_desc', 'Memory is off. There is no legacy reader to fall back to.')
+      : _mt('memory.page.' + (reason || 'status_on_desc'), '');
+    if (job) line = _mt('memory.page.job.' + job, line);
+    for (const id of ['memory-status-badge', 'v2-status-badge']) {
+      const badge = document.getElementById(id);
+      if (badge) {
+        badge.textContent = _mt('memory.page.' + state, '');
+        _memSetBadge(badge, tone);
+      }
+    }
+    const top = document.getElementById('memory-status-desc');
+    if (top) top.textContent = reason ? '' : line;
+    const desc = document.getElementById('v2-status-desc');
+    if (desc) desc.textContent = line;
+    const banner = document.getElementById('v2-alert-banner');
+    if (banner) {
+      _memSetTone(banner, tone);
+      banner.style.display = reason ? 'block' : 'none';
+      document.getElementById('v2-alert-banner-text').textContent = line;
+      document.getElementById('memory-issue-link').href = job && h.queue.failed_id
+        ? '#queue-' + encodeURIComponent(h.queue.failed_id)
+        : reason === 'post_turn_errors' ? '#v2-queue-table' : '#memory-health';
+    }
   }
 
   function fmtNum(n) { return (n === null || n === undefined) ? '–' : String(n); }
@@ -824,23 +819,9 @@
     try {
       const resp = await fetch('/api/memory/v2/health');
       const h = await resp.json();
-      // Status badge
-      const chip = _v2ChipStyle(h.status);
-      const badge = document.getElementById('v2-status-badge');
-      if (badge) {
-        badge.textContent = chip.label + (h.use_new_stack ? ' · ' + _mt('memory.console.chip_live', 'LIVE') : '');
-        _memSetBadge(badge, chip.tone);
-      }
-      const desc = document.getElementById('v2-status-desc');
-      if (desc) {
-        if (!h.db_available) {
-          desc.textContent = _mt('memory.console.v2_no_db', 'V2 database not initialized yet. Beliefs will populate after the first turn.');
-        } else if (h.use_new_stack) {
-          desc.textContent = _mt('memory.console.v2_live_desc', 'V2 is the active read path (use_new_stack=true). Recall serves bi-temporal beliefs + tiered episodes.');
-        } else {
-          desc.textContent = _mt('memory.console.v2_off_desc', 'V2 is off (use_new_stack=false). Recall injection and post-turn consolidation are paused. There is no legacy reader to fall back to.');
-        }
-      }
+      if (!resp.ok || !h.page_state) throw new Error('HTTP ' + resp.status);
+      renderMemoryState(h);
+      _memStatusRead = true;
       // KPIs
       const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
       setEl('v2-kpi-beliefs-active', fmtNum(h.beliefs.active));
@@ -862,7 +843,7 @@
       // Dead letters are a failure (the banner below says so too); work
       // waiting is information.
       _memSetTone(document.getElementById('v2-kpi-queue-tile'),
-        q && q.failed ? 'danger' : (q && ((q.pending || 0) + (q.processing || 0)) ? 'info' : 'neutral'));
+        q && q.failed ? 'warning' : (q && ((q.pending || 0) + (q.processing || 0)) ? 'info' : 'neutral'));
       // Post-turn / embedder strip
       const pt = h.post_turn || {};
       const okEl = document.getElementById('v2-post-turn-ok');
@@ -882,7 +863,7 @@
         errEl.textContent = !installView ? '' : (le
           ? _mt('memory.console.last_error', 'last error: {error}', { error: String(le).slice(0, 80) })
           : _mt('memory.console.last_error_none', 'last error: none'));
-        errEl.style.color = le ? 'var(--danger)' : 'var(--text-muted)';
+        errEl.style.color = h.page_reason === 'post_turn_errors' ? 'var(--warning)' : 'var(--text-muted)';
       }
       const embEl = document.getElementById('v2-embedder-ready');
       if (embEl) {
@@ -906,48 +887,12 @@
           rc.textContent = _mt('memory.console.reconsol_never', 'reconsol: never');
         }
       }
-      const gEl = document.getElementById('v2-graph-backend');
-      if (gEl) {
-        const g = h.graph || {};
-        const prov = g.provider || 'sqlite';
-        if (prov === 'neo4j') {
-          const on = g.online
-            ? _mt('memory.console.graph_online', 'online')
-            : _mt('memory.console.graph_offline', 'offline→sqlite fallback');
-          gEl.textContent = _mt('memory.console.graph_neo4j', 'graph: neo4j dual-write · {state} · paint sqlite', { state: on });
-          gEl.style.color = g.online ? 'var(--success)' : 'var(--warning)';
-        } else {
-          gEl.textContent = _mt('memory.console.graph_sqlite', 'graph: sqlite');
-          gEl.style.color = 'var(--text-muted)';
-        }
-      }
       const bmEl = document.getElementById('v2-backends-mode');
       if (bmEl) {
         bmEl.textContent = _mt('memory.console.backends', 'backends: {mode}', { mode: h.backends_mode || 'local' });
         const vc = h.vector_capability || {};
         if (vc.provider || vc.status) {
           bmEl.textContent += _mt('memory.console.backends_vector', ' · vector {provider}', { provider: vc.provider || vc.status || '' });
-        }
-      }
-      const strip = document.getElementById('v2-post-turn-strip');
-      const failedQ = (h.queue && h.queue.failed) || 0;
-      const hasErr = !!(pt.last_error || h.last_error || h.status_detail);
-      if (strip && (failedQ > 0 || hasErr)) {
-        strip.classList.add('is-alert');
-      }
-      // Sticky alert banner (P0-2)
-      const banner = document.getElementById('v2-alert-banner');
-      const bannerText = document.getElementById('v2-alert-banner-text');
-      if (banner) {
-        if (failedQ > 0 || hasErr || h.status === 'DEGRADED') {
-          banner.style.display = 'block';
-          const parts = [];
-          if (failedQ > 0) parts.push(window.kazmaCount('memory.console.banner_failed', failedQ));
-          if (pt.last_error || h.last_error) parts.push(_mt('memory.console.banner_last_error', 'last post-turn error recorded'));
-          if (h.status === 'DEGRADED') parts.push(_mt('memory.console.banner_degraded', 'status DEGRADED'));
-          if (bannerText) bannerText.textContent = ' ' + (parts.join(' · ') || _mt('memory.console.banner_check', 'Check queue and post-turn strip.'));
-        } else {
-          banner.style.display = 'none';
         }
       }
       // Tier breakdown bars
@@ -977,7 +922,11 @@
         pb.textContent = _mt('memory.console.procedural_breakdown', '{active} active skills · {quarantined} quarantined', { active: h.procedural_dags.active || 0, quarantined: h.procedural_dags.quarantine || 0 });
       }
     } catch (e) {
-      // silent — panel just stays stale
+      if (!_memStatusRead && memoryBadge && memoryDesc) {
+        memoryBadge.textContent = _mt('memory.page.status_unknown', 'Unknown');
+        _memSetBadge(memoryBadge, 'warning');
+        memoryDesc.textContent = _mt('memory.page.status_unknown_desc', '');
+      }
     }
   }
 
@@ -1255,16 +1204,17 @@
         skipped: ['memory.page.backup_skipped', 'Backup skipped'],
         memory_empty: ['memory.page.backup_empty', 'No memory to back up yet.'],
         incomplete: ['memory.page.backup_partial', 'Partial backup'],
+        done_since: ['memory.page.done_since', 'done since by a later run'],
         failed: ['memory.console.queue_failed', 'failed'],
       };
       el.innerHTML = tasks.map(function(t) {
-        const st = t.status || '';
+        const st = t.done_since ? 'done_since' : t.status || '';
         const label = QUEUE_STATUS[st === 'skipped' && t.task_type === 'native_backup' ? 'memory_empty' : st];
         const stHtml = label ? _esc(_mt(label[0], label[1])) : '<span translate="no">' + _esc(st) + '</span>';
         const retry = st === 'failed'
           ? ' <button type="button" data-retry="' + _attr(t.id) + '" class="btn btn-xs btn-outline v2-queue-retry">' + _esc(_mt('memory.console.retry', 'retry')) + '</button>'
           : '';
-        return '<div class="mem-row" style="padding:3px 0;">' +
+        return '<div class="mem-row" id="queue-' + _attr(encodeURIComponent(t.id)) + '" style="padding:3px 0;">' +
           '<span translate="no">' + _esc(t.task_type) + '</span> · ' + stHtml + ' · ' +
           _esc(window.kazmaCount('memory.console.attempts', t.attempts || 0)) + retry +
           (t.task_type === 'native_backup' && (st === 'pending' || st === 'failed') && t.error_log
@@ -4941,7 +4891,13 @@
         if (!health) return;
         ev.preventDefault();
         health.open = true;
-        health.scrollIntoView({ behavior: _v2gPreferReducedMotion ? 'auto' : 'smooth', block: 'start' });
+        const queue = a.hash !== '#memory-health' && document.getElementById('v2-queue-table');
+        if (queue) {
+          queue.scrollTop = 0;
+          loadV2Queue();
+        }
+        const target = document.getElementById(a.hash.slice(1)) || queue || health;
+        target.scrollIntoView({ behavior: _v2gPreferReducedMotion ? 'auto' : 'smooth', block: 'start' });
       });
     });
     // Keyboard a11y: pan / zoom / reset

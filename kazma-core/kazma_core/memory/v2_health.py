@@ -70,9 +70,7 @@ def _safe_count(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
 def _lifecycle_signals(out: dict[str, Any], *, install_details: bool) -> None:
     """Mark *out* degraded for what memory gave up on or cannot do:
 
-    * a dead letter -- kept until the operator retries or clears it, so one is
-      enough (Memory audit M12: the threshold was five, and purging them after
-      a week cleared it);
+    * an unresolved failed job or repeated errors saving a turn;
     * a maintenance sweep failing three passes in a row (M20, ``sweeps``);
     * the embedder's breaker open: meaning search is off and recall answers
       from keywords, marked degraded (M16, ``embedder``).
@@ -82,14 +80,33 @@ def _lifecycle_signals(out: dict[str, Any], *, install_details: bool) -> None:
 
     out["sweeps"] = sweep_health() if install_details else {}
     out["embedder"] = embedder_health()
+    pt = out.get("post_turn") or {}
+    recovered = (pt.get("last_ok_at") or 0) > (pt.get("last_error_at") or 0)
+    write_errors = int(pt.get("mirror_fail") or 0) + int(pt.get("extract_fail") or 0)
+    if pt.get("last_error") and not recovered and out["status"] == "ACTIVE":
+        out["status_detail"] = "post_turn_errors"
     for failing, detail in (
         (out["queue"]["failed"] >= 1, "dead_letters"),
-        (any(int(s.get("consecutive_failures") or 0) >= 3 for s in out["sweeps"].values()), "sweep_failing"),
+        (write_errors >= 3 and not recovered, "writes_failing"),
+        (any(int(s.get("consecutive_failures") or 0) >= 3 for name, s in out["sweeps"].items()
+             if name != "memory graph sync"), "sweep_failing"),
         (out["embedder"].get("state") == "open", "embedder_unavailable"),
     ):
         if failing:
             out["status"] = "DEGRADED"
             out["status_detail"] = detail
+
+
+def _page_state(out: dict[str, Any]) -> None:
+    """Separate a task needing review from a limit on saving or finding memories."""
+    reason = out.get("status_detail", "")
+    if not out["db_available"]:
+        reason = "database_unavailable"
+    elif not out["use_new_stack"]:
+        reason = "paused"
+    out["page_reason"] = reason
+    out["page_state"] = ("attention" if reason in ("dead_letters", "post_turn_errors")
+                         else "limited" if reason else "working")
 
 
 def _queue_ages(ops_conn: Any) -> dict[str, Any]:
@@ -292,7 +309,7 @@ def build_v2_health(
         from kazma_core.paths import memory_ops_db, primary_memory_db
 
         if not os.path.exists(primary_memory_db()):
-            return out
+            return _finish_health(out, install_details)
         primary_conn = sqlite3.connect(primary_memory_db(), check_same_thread=False)
         primary_conn.row_factory = sqlite3.Row
         ensure_primary_schema(primary_conn)
@@ -397,7 +414,13 @@ def build_v2_health(
         if install_details and os.path.exists(memory_ops_db()):
             ops_conn = sqlite3.connect(memory_ops_db(), check_same_thread=False)
             ensure_ops_schema(ops_conn)
-            for st in ("pending", "processing", "failed"):
+            from kazma_core.memory.task_queue import queue_failures
+
+            failed = [(tid, job) for tid, (job, done) in queue_failures(ops_conn).items() if not done]
+            out["queue"]["failed"] = len(failed)
+            if failed:
+                out["queue"]["failed_id"], out["queue"]["failed_job"] = failed[0]
+            for st in ("pending", "processing"):
                 out["queue"][st] = _safe_count(
                     ops_conn, "SELECT COUNT(*) FROM memory_task_queue WHERE status=?", (st,)
                 )
@@ -413,14 +436,7 @@ def build_v2_health(
             # V1 dual-stack is gone — OFF when use_new_stack false means
             # injection/post-turn disabled, not "legacy RRF active".
             out["status"] = "ACTIVE" if use_new_stack else "OFF"
-        # Degraded if queue has many failed tasks or recent post-turn errors
         _lifecycle_signals(out, install_details=install_details)
-        pt = out.get("post_turn") or {}
-        if int(pt.get("mirror_fail") or 0) + int(pt.get("extract_fail") or 0) >= 3:
-            out["status"] = "DEGRADED"
-        if pt.get("last_error") and out["status"] == "ACTIVE":
-            # Soft signal: still ACTIVE but surface error for UI banner
-            out["status_detail"] = "post_turn_errors"
     except Exception:
         logger.debug("[v2_health] build failed", exc_info=True)
         out["status"] = "DEGRADED"
@@ -432,6 +448,11 @@ def build_v2_health(
                 except Exception:
                     pass
     _quality(out, tenant_id, scoped=scoped)
+    return _finish_health(out, install_details)
+
+
+def _finish_health(out: dict[str, Any], install_details: bool) -> dict[str, Any]:
+    _page_state(out)
     if not install_details:
         for key in _INSTALL_ONLY:
             out.pop(key, None)

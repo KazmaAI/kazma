@@ -8,6 +8,32 @@ English and Arabic: the page was the engine's words ("V2 Cognitive Engine",
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "memory.page.working": {"en": "Working", "ar": "تعمل"},
+    "memory.page.attention": {"en": "Working, something needs a look", "ar": "تعمل، لكن هناك ما يستحق المراجعة"},
+    "memory.page.limited": {"en": "Not fully working", "ar": "لا تعمل بكامل قدرتها"},
+    "memory.page.database_unavailable": {"en": "Kazma can’t open the memory database.", "ar": "تعذّر على كاظمه فتح قاعدة بيانات الذاكرة."},
+    "memory.page.writes_failing": {"en": "Kazma is having trouble saving new memories.", "ar": "تواجه كاظمه صعوبة في حفظ ذكريات جديدة."},
+    "memory.page.embedder_unavailable": {"en": "Search by meaning is off. You can still search by keyword.", "ar": "البحث بالمعنى متوقف. لا يزال بإمكانك البحث بالكلمات."},
+    "memory.page.sweep_failing": {"en": "Memory maintenance failed at least three times in a row.", "ar": "فشلت صيانة الذاكرة ثلاث مرات متتالية على الأقل."},
+    "memory.page.memory_incident": {"en": "Kazma is still tracking a problem with memory quality.", "ar": "ما زالت كاظمه تتابع مشكلة في جودة الذاكرة."},
+    "memory.page.post_turn_errors": {"en": "A memory step failed after the last reply.", "ar": "تعذّر إتمام خطوة في الذاكرة بعد آخر رد."},
+    "memory.page.dead_letters": {"en": "A memory task failed. Check the queue.", "ar": "فشلت مهمة للذاكرة. راجع قائمة المهام."},
+    "memory.page.done_since": {"en": "done since by a later run", "ar": "أُنجزت في تشغيل لاحق"},
+    "memory.page.job.native_pg_offsite": {"en": "The database backup couldn’t be copied offsite.", "ar": "تعذّر إرسال النسخة الاحتياطية لقاعدة البيانات إلى الموقع الخارجي."},
+    "memory.page.job.native_pg_backup": {"en": "The database backup failed.", "ar": "فشل النسخ الاحتياطي لقاعدة البيانات."},
+    "memory.page.job.native_backup": {"en": "The memory backup failed.", "ar": "فشل النسخ الاحتياطي للذاكرة."},
+    "memory.page.job.universal_backup": {"en": "The full backup failed.", "ar": "فشل النسخ الاحتياطي الشامل."},
+    "memory.page.job.restic_maintenance": {"en": "Backup maintenance failed.", "ar": "فشلت صيانة النسخ الاحتياطية."},
+    "memory.page.job.connector_health": {"en": "Kazma couldn’t check the connected services.", "ar": "تعذّر على كاظمه فحص الخدمات المتصلة."},
+    "memory.page.job.nightly_export": {"en": "The nightly memory export failed.", "ar": "فشل تصدير الذاكرة الليلي."},
+    "memory.page.job.macro_sleep": {"en": "Kazma couldn’t finish organizing memories.", "ar": "تعذّر على كاظمه إكمال تنظيم الذكريات."},
+    "memory.page.job.global_reconsolidation": {"en": "Kazma couldn’t finish reviewing stored facts.", "ar": "تعذّر على كاظمه إكمال مراجعة الحقائق المحفوظة."},
+    "memory.page.job.post_turn_memory": {"en": "Kazma couldn’t save a conversation turn.", "ar": "تعذّر على كاظمه حفظ جزء من محادثة."},
+    "memory.page.job.micro_consolidation": {"en": "Kazma couldn’t extract facts from a message.", "ar": "تعذّر على كاظمه استخلاص الحقائق من رسالة."},
+    "memory.page.job.entity_merge": {"en": "Kazma couldn’t merge two entries on the map.", "ar": "تعذّر على كاظمه دمج عنصرين على الخريطة."},
+    "memory.page.job.turn_lesson": {"en": "Kazma couldn’t save a lesson from a conversation.", "ar": "تعذّر على كاظمه حفظ درس من محادثة."},
+    "memory.page.job.topic_summaries": {"en": "Kazma couldn’t summarize a topic.", "ar": "تعذّر على كاظمه تلخيص موضوع."},
+    "memory.page.job.topic_summary_rebuild": {"en": "Kazma couldn’t update a topic summary.", "ar": "تعذّر على كاظمه تحديث ملخّص موضوع."},
     # ── The page and its status line ──
     "memory.page.intro": {
         "en": "What Kazma remembers from your conversations and what it has learned about you. Look through it, "
