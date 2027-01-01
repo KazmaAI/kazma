@@ -195,7 +195,7 @@ def _typed(monkeypatch: pytest.MonkeyPatch, text: str, card: dict[str, Any]) -> 
         ainvoke=AsyncMock(),
     )
     store = SimpleNamespace(get=AsyncMock(return_value={"sender_id": "user"}))
-    manager = SimpleNamespace(send=AsyncMock(return_value=True))
+    manager = SimpleNamespace(send=AsyncMock(return_value=True), adapter_named=lambda _app: None)
     monkeypatch.setenv("KAZMA_GATEWAY_ADMINS", "telegram:user")
     record_thread_owner("thread", "telegram:user")
     message = IncomingMessage("telegram", "user", text, context_metadata={"chat_id": 123})
