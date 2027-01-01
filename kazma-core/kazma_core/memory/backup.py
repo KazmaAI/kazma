@@ -135,7 +135,7 @@ def _keepers(copies: list[Path]) -> tuple[Path | None, Path | None, list[Path]]:
     """Of *copies*, the newest first: the newest that restores, the newest WHOLE one (a memory with a damaged index may
     take nothing new) and, before that one, what can't be read now: it may be it. A known INDEX isn't read again."""
     first, unread = None, []
-    for path in copies:
+    for path in [copy for copy in copies if not known_damaged(copy.name)]:
         if _found.get(path.name) == INDEX or _restorable(path):
             first = first or path
             if _found.get(path.name) != INDEX:
@@ -164,7 +164,7 @@ def _after_a_bad_copy(dest: Path, written: _BackupResult) -> None:
     if known_damaged(live.name):
         written.found = DAMAGED
         copies = _copies()
-        good = _keepers([copy for copy in copies if not known_damaged(copy.name)])[1]
+        good = _keepers(copies)[1]
         written.last_whole = _made(good)
         if good:
             gone = copies[:copies.index(good)]
