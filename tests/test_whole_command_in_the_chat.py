@@ -1,137 +1,147 @@
-"""A command too long for its approval card is read whole in the chat that asked, and approved there.
+"""What an approval card cuts arrives whole above it, or the card says that it may not have arrived.
 
-What can go wrong for the owner: an Approve beside a command whose end never arrived, or for other words than the chat
-showed. The real graph, tool step, handler, approval record and senders run."""
+What can go wrong for the owner: the end of a command is missing and nothing says so, the text of one card is read as
+another's, or no card comes at all. The real card and senders run; only the chat apps are stand-ins."""
 
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
+import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from langgraph.checkpoint.memory import InMemorySaver
 
-from kazma_core.safety import hitl_gates
-from kazma_gateway.adapters.platform_callbacks import parse_callback_data
 from kazma_gateway.adapters.whatsapp_api import WhatsAppError
-from kazma_gateway.agent_handler.graph import create_graph_handler
-from kazma_gateway.agent_handler.store import _InMemoryStore
+from kazma_gateway.agent_handler import whole_command
+from kazma_gateway.agent_handler.store import _build_target_id
 from kazma_gateway.approval_words import say_key
-from kazma_gateway.gateway import IncomingMessage
+from kazma_gateway.chat_outbox import ChatOutbox
 from tests import test_chat_app_cards_arrive as arrive
-from tests.test_answered_card_decides_its_calls import _graph, _Script, world  # noqa: F401 -- the fixtures
-from tests.test_chat_approval_card_shows_the_call import APPS, HEAD, apps, chat, read  # noqa: F401 -- the fixtures
+from tests.test_chat_approval_card_shows_the_call import APPS, HEAD, apps, chat, read, whole  # noqa: F401 -- the fixtures
 
 
 def _command(length: int, name: str = "خطوة") -> str:
     return ("echo" + "".join(f" {name}-{i}" for i in range(length)))[:length - 8] + " النهاية"
 
 
-def _said(app: str, bodies: list[dict]) -> str:
-    return "".join(HEAD.sub("", read(app, bodies)[0]).split())
+def _card(command: str, gate: str = "gate-1") -> dict:
+    return {"tool": "shell_exec", "args": {"command": command}, "card_lang": "ar", "interrupt_id": gate}
 
 
-def _words(key: str) -> str:
-    return "".join(say_key(f"gateway.hitl.{key}", "ar").split())
+def _says(app: str, bodies: list[dict], key: str, mark: str = "te-1") -> bool:
+    return "".join(say_key(f"gateway.hitl.{key}", "ar", mark=mark).split()) in "".join(read(app, bodies)[0].split())
 
 
-@pytest.fixture
-def kazma(chat, world, monkeypatch, tmp_path):  # noqa: F811 -- the imported fixtures
-    """``start(*commands)``: Kazma (re)started, its model about to ask for them. ``say(app, text)``: what the app got.
-    ``asks(app)``: what is read there of the command and its card, and what its buttons send."""
-    monkeypatch.setattr(hitl_gates, "_db_path_override", str(tmp_path / "gates.db"))
-    ran, steps, handler = [], InMemorySaver(), {}
-
-    async def shell_exec(command: str = "") -> str:
-        ran.append(command)
-        return "done"
-
-    def start(*commands: str) -> None:
-        plan = [[("shell_exec", {"command": command}) for command in commands]] if commands else []
-        graph = _graph(_Script(plan), [], shell_exec=shell_exec)
-        graph.checkpointer = steps
-        monkeypatch.setattr(hitl_gates, "_schema_ready", False)
-        handler["now"] = create_graph_handler(graph=graph, manager=chat.manager, store=_InMemoryStore())
-
-    def say(app: str, text: str, **place: str) -> list[dict]:
-        asyncio.run(handler["now"](IncomingMessage(app, f"{app}:7", text, context_metadata={**chat.place(app), **place})))
-        return chat.got(app)
-
-    def asks(app: str) -> tuple[str, dict[str, str]]:
-        bodies = say(app, "شغّل الأمر")
-        sent = bodies[-1].get("buttons", []) if app == "whatsapp" else arrive.buttons(app, bodies[-1])
-        return _said(app, bodies), {(text := parse_callback_data(b).text).split()[1]: text for b in sent}
-
-    return SimpleNamespace(start=start, say=say, asks=asks, ran=ran)
+def _offers(app: str, body: dict) -> list[str]:
+    return [b.split(":")[1] for b in (body.get("buttons", []) if app == "whatsapp" else arrive.buttons(app, body))]
 
 
-@pytest.mark.parametrize("typed, commands", [
-    (False, [_command(6000)]), (True, [_command(6000)]), (False, [_command(2000, "a"), _command(2000, "ب")])])
+def _send(chat, app: str, payload: dict, **place: str) -> list[dict]:  # noqa: F811
+    place = {**chat.place(app), **place}
+    assert asyncio.run(whole_command.send_card(chat.manager, app, _build_target_id(app, place), payload, "t", place))
+    return chat.got(app)
+
+
 @pytest.mark.parametrize("app", APPS)
-def test_a_long_command_is_read_whole_and_approved_where_it_was_asked(kazma, app, typed, commands):
-    kazma.start(*commands)
-    seen, answers = kazma.asks(app)
-    assert all("".join(command.split()) in seen for command in commands) and _words("whole_above") in seen
-    approve = answers["approve"].lstrip("/" if typed else "")
-    kazma.start()  # started again while the card waited
-    elsewhere = kazma.say(app, approve, chat_id="99", channel_id="99")
-    assert _words("command_cut_refused") in _said(app, elsewhere) and kazma.ran == [], "approved where nobody read it"
-    kazma.say(app, approve)
-    kazma.say(app, approve)
-    assert kazma.ran == commands
+def test_every_call_the_card_cuts_arrives_whole_above_it(chat, app):  # noqa: F811
+    calls = [("shell_exec", {"command": _command(4400)}), ("file_write", {"path": "a.md", "content": "x"}),
+             ("http_request", {"url": "https://example.test/", "body": _command(1100, "b")})]
+    bodies, _ident, pressed = chat.card(app, {**_card(""), "tools": [{"name": name, "args": args} for name, args in calls]})
+    texts, before = {}, {}
+    for head, text in [(HEAD.search(seen)[0], whole(app, [b])) for b in bodies if HEAD.search(seen := read(app, [b])[0])]:
+        call = head.split(" · ")[0]
+        assert call.endswith("(te-1)") and ("تتمة" in head) == (not before.get(call, "\n").endswith("\n")), head
+        texts[call], before[call] = texts.get(call, "") + text, text
+    assert {call.split()[1]: json.JSONDecoder().raw_decode(text)[0] for call, text in texts.items()} == dict(calls[::2])
+    assert _says(app, bodies, "whole_above") and [b.split(":")[1] for b in pressed] == ["deny"]
 
 
-@pytest.mark.parametrize("outcome", ["refused", "unknown"])
-@pytest.mark.parametrize("app", APPS)
-def test_a_part_that_may_not_have_arrived_leaves_deny_alone(kazma, chat, apps, monkeypatch, app, outcome):  # noqa: F811
+@pytest.mark.parametrize("app, how", [*((a, h) for a in APPS for h in ("refused", "unknown")), ("whatsapp", "failed a moment later")])
+def test_a_part_that_may_not_have_arrived_is_said_and_not_sent_again(chat, apps, monkeypatch, tmp_path, app, how):  # noqa: F811
     tried, shown, taken = [], apps._cannot_show, chat.client.send_text
+    chat.manager.set_outbox(box := ChatOutbox(tmp_path / "outbox.db"))
 
     def lost(message: object) -> str:
         if "النهاية" not in str(message):
             return ""
         tried.append(message)
-        if outcome == "unknown" or app == "whatsapp":
-            raise httpx.ReadError("") if outcome == "unknown" else WhatsAppError(400, None, "forbidden")
+        if how == "unknown" or app == "whatsapp" and how == "refused":
+            raise httpx.ReadError("") if how == "unknown" else WhatsAppError(400, None, "forbidden")
         return "forbidden"
 
     async def send_text(to: str, text: str) -> str:
-        return lost(text) or await taken(to, text)
+        return chat.client.taken("failed") if lost(text) else await taken(to, text)
 
     monkeypatch.setattr(apps, "_cannot_show", lambda name, body: lost(body) or shown(name, body))
     chat.client.send_text = send_text
-    kazma.start(_command(6000))
-    seen, answers = kazma.asks(app)
-    assert list(answers) == ["deny"] and _words("whole_not_confirmed") in seen
-    assert len(tried) == 1 or outcome == "refused", "sent twice, and nobody knows whether the first arrived"
-    kazma.say(app, answers["deny"].replace("deny", "approve"))
-    kazma.say(app, answers["deny"])
-    assert kazma.ran == []
+    bodies = _send(chat, app, _card(_command(6000)))
+    assert _says(app, bodies, "whole_not_confirmed") and _offers(app, bodies[-1]) == ["deny"]
+    assert len(tried) == 1 or how == "refused", "sent twice, and nobody knows if the first arrived"
+    assert set(box.counts()) <= {"sent"}, "a part comes again after its card"
 
 
 @pytest.mark.parametrize("app", APPS)
-def test_an_approve_takes_only_the_words_the_chat_showed(chat, app):  # noqa: F811
-    asked = {"tool": "shell_exec", "args": {"command": "\u202e" + _command(5000), "password": "demo-secret"}, "card_lang": "ar"}
-    bodies, ident, _pressed = chat.card(app, {**asked, "interrupt_id": "gate-1"})
-    assert "⟨U+202E⟩" in _said(app, bodies) and "demo-secret" not in str(bodies)
-    for changed in ({"command": _command(5001)}, {**asked["args"], "password": "demo-other"}, asked["args"]):
-        assert hitl_gates.gate_for("gate-1").state == "pending"
-        said = _said(app, asyncio.run(chat.say(app, f"/hitl approve {ident}", {**asked, "args": changed})))
-        assert (_words("command_cut_refused") in said) is (changed != asked["args"])
-    assert hitl_gates.gate_for("gate-1").state != "pending"
+def test_the_texts_of_two_cards_sent_at_once_are_told_apart(chat, app):  # noqa: F811
+    place, cards = chat.place(app), [_card(_command(6000, "a"), "0f3-a1b2"), _card(_command(6000, "b"), "0f3-c3d4")]
+
+    async def both() -> None:
+        await asyncio.gather(*(whole_command.send_card(
+            chat.manager, app, _build_target_id(app, place), card, "t", place) for card in cards))
+
+    asyncio.run(both())
+    seen = [text for body in chat.got(app) if HEAD.search(text := read(app, [body])[0]) or "hitl deny" in text]
+    assert len(seen) >= 4 and all(("(a1b2)" in text, "(c3d4)" in text) == (" a-" in text, " b-" in text) for text in seen), "whose text is it?"
 
 
 @pytest.mark.parametrize("case", ["it arrives", "it is refused", "past 200 KB"])
 @pytest.mark.parametrize("app", APPS)
-def test_a_command_too_long_for_four_messages_comes_as_one_file(chat, monkeypatch, app, case):  # noqa: F811
-    files, command = [], _command(210_000 if "past" in case else 170_000 if app == "slack" else 30_000, "s")
+def test_a_command_too_long_for_four_messages_comes_as_one_file(chat, apps, monkeypatch, app, case):  # noqa: F811
+    files, shared, usual = [], [], apps.answer
+    command = _command(210_000 if "past" in case else 170_000 if app == "slack" else 30_000, "s")
 
-    async def upload(_self: object, _to: object, file: object, *_a: object, **_kw: object) -> str:
-        files.append(file.data.decode("utf-8"))
-        return "" if case == "it is refused" else "wamid.2"
+    async def answer(request: httpx.Request) -> httpx.Response:
+        raw, path = await request.aread(), request.url.path
+        if "getUploadURL" in path:
+            return httpx.Response(200, json={"ok": True, "upload_url": "https://files.slack.com/upload/x", "file_id": "F1"})
+        if "completeUpload" in path:
+            shared.append(json.loads(raw))
+        elif b"filename=" in raw:
+            files.append(raw)
+        else:
+            return await usual(request)
+        return httpx.Response(403 if "refused" in case else 200, json={"ok": True, "result": {"message_id": 1}, "id": "1"})
 
-    for adapter in chat.manager.adapters:
-        monkeypatch.setattr(type(adapter), "_upload_and_send" if app == "whatsapp" else "_send_attachment", upload, raising=False)
-    _bodies, _ident, pressed = chat.card(app, {"tool": "shell_exec", "args": {"command": command}, "interrupt_id": "gate-1"})
-    assert len(files) == (0 if "past" in case else 2) and all(command in file for file in files)  # one for each turn
-    assert any("approve" in button for button in pressed) is (case == "it arrives")
+    monkeypatch.setattr(apps, "answer", answer)
+    chat.client.upload_media = AsyncMock(side_effect=lambda data, _mime, name: files.append(f'filename="{name}"'.encode() + data))
+    chat.client.send_media = AsyncMock(side_effect=lambda *_a, **_k: chat.client.taken("failed" if "refused" in case else "sent"))
+    bodies = _send(chat, app, _card(command), **({"thread_ts": "111.222"} if app == "slack" else {}))
+    assert [command.encode() in file and b'filename="approval-te-1.txt"' in file for file in files] == [True] * ("past" not in case)
+    assert app != "slack" or case != "it arrives" or shared[0]["thread_ts"] == "111.222", "the file is not in the card's thread"
+    assert _says(app, bodies, "command_cut" if "past" in case else "whole_above" if "arrives" in case else "whole_not_confirmed")
+
+
+@pytest.mark.parametrize("used, size, texts", [(0, 100_000, 3), (0, 150_000, 0), (3, 5_000, 1), (3, 60_000, 0), (4, 5_000, 0)])
+def test_a_private_slack_answer_keeps_room_for_its_card(chat, used, size, texts):  # noqa: F811
+    slack, place = chat.manager.adapter_named("slack"), chat.place("slack")  # it takes five to a command, and no file
+    slack._http = httpx.AsyncClient()
+    slack._native_replies.put("k", "https://hooks.slack.com/x", "", place["user_id"], place["channel_id"]).sent = used
+    bodies = _send(chat, "slack", _card(_command(size, "s")), native_reply_id="k")
+    assert [_offers("slack", body) for body in bodies] == [[]] * texts + [["deny"]]
+
+
+@pytest.mark.parametrize("app", APPS)
+def test_an_app_that_says_wait_or_says_nothing_does_not_hold_the_card_back(chat, apps, monkeypatch, app):  # noqa: F811
+    usual, apps.answers[app] = asyncio.sleep, ["limited for long"]
+    monkeypatch.setattr(asyncio, "sleep", lambda seconds, *more: usual(min(seconds, 2), *more))
+    monkeypatch.setattr(whole_command, "_PARTS_S", 0.3)
+    monkeypatch.setattr(chat.manager.adapter_named("whatsapp"), "_note_status", lambda _status: None)
+    bodies = _send(chat, app, _card(_command(6000)))
+    assert _says(app, bodies, "whole_not_confirmed") and _offers(app, bodies[-1]) == ["deny"]
+
+
+@pytest.mark.parametrize("app", APPS)
+def test_the_card_comes_when_its_text_could_not_be_prepared(chat, monkeypatch, app):  # noqa: F811
+    monkeypatch.setattr(whole_command, "_cut_texts", lambda *_a: {}["x"])
+    bodies, _ident, pressed = chat.card(app, _card(_command(6000)))
+    assert _says(app, bodies, "whole_not_confirmed") and [b.split(":")[1] for b in pressed] == ["deny"]

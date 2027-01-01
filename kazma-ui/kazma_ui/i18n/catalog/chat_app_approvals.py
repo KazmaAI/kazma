@@ -154,13 +154,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "افتح واجهة الويب لترى الباقي قبل الموافقة.",
     },
     # What the card has no room for, sent whole above it (agent_handler/whole_command.py).
-    "gateway.hitl.whole_part": {"en": "{what} · {n} of {total}", "ar": "{what} · {n} من {total}"},
-    "gateway.hitl.whole_file": {"en": "The whole text of the request below:", "ar": "النص الكامل للطلب أدناه:"},
-    "gateway.hitl.whole_above": {"en": "⬆️ Cut here. The whole text stands above: read it first.", "ar": "⬆️ مقطوع هنا. النص الكامل في الأعلى: اقرأه أولًا."},
+    "gateway.hitl.whole_part": {"en": "{what} · {n} of {total}{on}", "ar": "{what} · {n} من {total}{on}"},
+    "gateway.hitl.whole_goes_on": {"en": "the same line goes on", "ar": "تتمة السطر نفسه"},
+    "gateway.hitl.whole_file": {"en": "The whole text of the request below ({mark}):", "ar": "النص الكامل للطلب أدناه ({mark}):"},
+    "gateway.hitl.whole_above": {
+        "en": "⬆️ The whole text ({mark}) stands above. Approve it in the web UI, or ask Kazma for smaller steps.",
+        "ar": "⬆️ النص الكامل ({mark}) في الأعلى. وافق عليه في واجهة الويب، أو اطلب من كاظمه خطوات أصغر."},
     "gateway.hitl.whole_not_confirmed": {
         "en": "It is not certain that the whole text arrived here. Ask Kazma for smaller steps, or use the web UI.",
-        "ar": "ليس مؤكدًا أن النص وصل كاملًا إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب.",
-    },
+        "ar": "ليس مؤكدًا أن النص وصل كاملًا إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب."},
     # ── The card ────────────────────────────────────────────────────────
     "gateway.hitl.approval_required": {"en": "⚠️ Approval required", "ar": "⚠️ مطلوب موافقة"},
     "gateway.hitl.card_tool": {"en": "Tool: {tool}", "ar": "الأداة: {tool}"},

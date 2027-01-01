@@ -185,6 +185,12 @@ async def settle_callback(adapter: Any, payload: dict[str, Any], reply_id: str |
     return True
 
 
+def answers_left(adapter: Any, ctx: dict[str, Any]) -> int:
+    """How many of the five answers :func:`send` may give this command are left."""
+    entry = adapter._native_replies.get(str(ctx.get("native_reply_id") or ""))
+    return 5 - entry.sent if entry else 0
+
+
 async def send(adapter: Any, outbound: OutboundMessage) -> bool:
     """Slack permits five response-url messages for thirty minutes."""
     entry = adapter._native_replies.get(str(outbound.context_metadata.get("native_reply_id") or ""))

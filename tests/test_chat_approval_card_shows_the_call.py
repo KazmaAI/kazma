@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -19,6 +20,7 @@ from kazma_core.safety import hitl_gates
 from kazma_core.swarm.bus import ApprovalRequest, SwarmReport
 from kazma_gateway.adapters.message_parts import markdown_parts
 from kazma_gateway.adapters.whatsapp import WhatsAppAdapter
+from kazma_gateway.adapters.whatsapp_parse import WaStatus
 from kazma_gateway.agent_handler import hitl
 from kazma_gateway.agent_handler.graph import create_graph_handler
 from kazma_gateway.agent_handler.store import _build_target_id, _InMemoryStore
@@ -36,7 +38,7 @@ AS_WRITTEN = {
     "whatsapp": re.compile(r"```\n?(.+?)\n?```|`([^`\n]+)`", re.S),
 }
 #: The line above each message of a call the card has no room for.
-HEAD = re.compile(r"(?m)^.* · \d (?:of|من) \d.*$")
+HEAD = re.compile(r"(?m)^.* · \d (?:of|من) \d.*\n")
 _MARKS = r"\*[^*\n]+\*|\b_[^_\n]+_\b|`[^`\n]+`|https?://\S+"
 #: What it draws in the rest as something else: hidden, a link, a ping, a mark that disappears.
 DRAWN = {
@@ -96,6 +98,11 @@ def read(app: str, bodies: list[dict]) -> tuple[str, list[str]]:
     return (html.unescape(seen) if app == "telegram" else seen), drawn
 
 
+def whole(app: str, bodies: list[dict]) -> str:
+    """The text that stands in the numbered messages among *bodies*, as the app draws it."""
+    return "".join(HEAD.sub("", seen)[:-1] for b in bodies if HEAD.search(seen := read(app, [b])[0]))
+
+
 @pytest.fixture
 def chat(apps, monkeypatch) -> SimpleNamespace:
     """One chat in every app, over the real senders. ``card(app, payload)``: the card's messages, its
@@ -103,12 +110,19 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
     ``say(app, text, card)``: the answer to a message through the real handler, its turn pausing on *card*."""
     monkeypatch.setenv("KAZMA_GATEWAY_ADMINS", ",".join(f"{app}:7" for app in APPS))
     manager, discord, whatsapp = GatewayManager(), arrive.DiscordAdapter(token=arrive.TOKENS["discord"], allow_all=True), []
+    sent: list[str] = []
 
     async def said(_to: str, text: str, *rest: list) -> str:
         whatsapp.append({"text": text, **({"buttons": [b[0] for b in rest[-1]]} if rest else {})})
-        return "wamid.1"
+        return taken()
 
-    client = SimpleNamespace(send_text=said, send_buttons=said, send_list=said)
+    def taken(status: str = "sent") -> str:
+        """The id of a message WhatsApp took, whose delivery status comes a moment later."""
+        sent.append(f"wamid.{len(sent)}")
+        asyncio.get_running_loop().call_soon(manager.adapter_named("whatsapp")._note_status, WaStatus(sent[-1], "96555", status))
+        return sent[-1]
+
+    client = SimpleNamespace(send_text=said, send_buttons=said, send_list=said, taken=taken)
     manager.add_adapter(discord)
     manager.add_adapter(arrive.TelegramAdapter(token=arrive.TOKENS["telegram"], allow_all=True))
     manager.add_adapter(arrive.SlackAdapter(bot_token=arrive.TOKENS["slack"], app_token="demo-app", allow_all=True))
@@ -168,16 +182,16 @@ def test_a_person_reads_what_they_approve_and_nothing_of_it_is_live(chat, app, k
         assert drawn == [], f"{app} hides, links or changes a part of the card ({lang})"
         assert app != "telegram" or bodies[0]["parse_mode"] == "HTML", "the card's marks are sent as its words"
         assert [w for w in words if w not in seen] == [], f"{app} does not show a part of the call ({lang})"
-        parts = [b for b in bodies if re.search(" · [1-4] (?:of|من) [1-4]", str(b))]  # what the card cuts, above it
-        assert bool(parts) == ("command" in kind) and bodies[:len(parts)] == parts
-        assert not parts or "".join(payload["args"]["command"].split()) in "".join(HEAD.sub("", read(app, parts)[0]).split())
-        seen = read(app, bodies[len(parts):])[0]
+        above = [b for b in bodies if HEAD.search(read(app, [b])[0])]  # what the card cuts, whole
+        assert bool(above) == ("command" in kind) and bodies[:len(above)] == above
+        assert not above or json.JSONDecoder().raw_decode(whole(app, above))[0] == payload["args"], "not the command, blank for blank"
+        seen = read(app, bodies[len(above):])[0]
         card = hitl._build_approval_prompt(payload, ident.partition("~")[0], platform=app,
-                                           above=say_key("gateway.hitl.whole_above", lang))["text"]
+                                           cut_why=say_key("gateway.hitl.whole_above", lang, mark="te-1"))["text"]
         assert "".join(seen.split()).lstrip("❓") in "".join(card.split()), "words the card does not say"
         assert app == "slack" or "".join(seen.split()) == "".join(card.split()), "a part of the card is lost"
         assert pressed and all(b.endswith(ident) for b in pressed), "its buttons answer another card"
-        assert not parts or "approve" in [b.split(":")[1] for b in pressed], "read here, approved nowhere"
+        assert kind != "a cut command" or [b.split(":")[1] for b in pressed] == ["deny"], "approved here, read nowhere"
 
 
 @pytest.mark.parametrize("app", arrive.PLATFORMS)
