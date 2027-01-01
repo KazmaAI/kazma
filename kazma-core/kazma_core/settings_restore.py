@@ -804,7 +804,7 @@ class _Planner:
             return current
         # A reference reads the key of its own place only, never another entry's (a name can hold ":" too).
         if is_masked_secret_placeholder(backup) or (is_vault_ref(backup) and not (self._opens(backup) and _pointer_made_here(
-                backup[len("vault://"):].replace(":", ".").replace(".", ":", 1), label.replace(":", ".")))):
+                backup.partition("://")[2].replace(":", ".").replace(".", ":", 1), label.replace(":", ".")))):
             plan.keys_to_reenter.append(label)
             return current
         plan.keys_restored.append(label)
