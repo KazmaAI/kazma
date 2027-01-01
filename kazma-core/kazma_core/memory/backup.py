@@ -24,12 +24,16 @@ from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
+from kazma_core.memory.fts_health import INDEX, WHOLE, condition, rebuild_damaged
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["perform_native_backups", "prune_old_backups", "backup_one", "restore_memory_backup"]
 
 # Default retention: keep the most recent N backups per database.
 _DEFAULT_RETENTION = 10
+
+_found: dict[str, str] = {}  # the last look's answer by file name (fts_health.condition): a look reads the whole file
 
 
 def backup_one(src_path: Path, dest_path: Path) -> bool:
@@ -153,6 +157,8 @@ def perform_native_backups(*, retention: int = _DEFAULT_RETENTION, pending: list
             written.append(dest)
             written.copied[name] = dest.name
             logger.info("[backup] %s → %s", db_path.name, dest.name)
+        if name == "memory_state":
+            rebuild_damaged(_found.get(dest.name))  # an index that was: the job's next try makes a whole copy
 
     if written:
         prune_old_backups(retention=retention)
@@ -193,12 +199,13 @@ def prune_old_backups(*, retention: int = _DEFAULT_RETENTION) -> int:
             continue
         # Sort by mtime descending; keep newest `retention`, delete the rest
         files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        protected = next((p for p in files if _restorable(p)), None) if prefix == state else None
+        protected = next((p for p in files if _found.get(p.name) != INDEX and _restorable(p)), None) if prefix == state else None
         for stale in files[retention:]:
             if stale == protected:
                 continue
             try:
                 stale.unlink()
+                _found.pop(stale.name, None)
                 deleted += 1
                 logger.debug("[backup] pruned old backup %s", stale.name)
             except Exception:
@@ -287,10 +294,14 @@ def _memory_backup_bytes(path: Path, *, whole: bool = False) -> int:
     from contextlib import closing
     from kazma_core.db.sqlite_session import connect_read_only
 
+    if whole:
+        _found.pop(path.name, None)
     try:
         with closing(connect_read_only(path, snapshot=True)) as conn:
             names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            if _MEMORY_TABLES <= names and (not whole or conn.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"):
+            if _MEMORY_TABLES <= names and whole:
+                _found[path.name] = found = condition(conn)
+            if _MEMORY_TABLES <= names and (not whole or found == WHOLE):
                 return conn.execute("PRAGMA page_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
     except (OSError, ValueError, sqlite3.Error):
         return 0
