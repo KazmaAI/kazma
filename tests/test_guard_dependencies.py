@@ -883,6 +883,58 @@ def test_publish_writes_only_a_change_and_never_on_a_silent_docker(monkeypatch, 
     assert json.loads(path.read_text(encoding="utf-8"))["containers"] == data["containers"]
 
 
+@pytest.mark.parametrize("writer", ["sweep", "move"])
+def test_unreadable_record_survives(monkeypatch, tmp_path, caplog, writer):
+    path = tmp_path / "guard_dependencies.json"
+    containers = [{"name": "db", "ports": [5432], "for": ["database"]},
+                  {"name": "graph", "ports": [7687], "for": ["graph"]}]
+    before = json.dumps({"version": 1, "engine": "desktop", "containers": containers}).encode()
+    path.write_bytes(before)
+    monkeypatch.setenv(gd.RECORD_FILE_ENV, str(path))
+    monkeypatch.setattr("kazma_core.container_engine.engine_setting", lambda: "kazma")
+    monkeypatch.setattr(gd, "_containers", lambda: None)
+    monkeypatch.setattr("kazma_core.atomic_files._SHARED_READ_WAIT_S", 0)
+    original = Path.open
+
+    def locked(self, mode="r", *args, **kwargs):
+        if self == path and mode == "r":
+            raise PermissionError("record busy")
+        return original(self, mode, *args, **kwargs)
+
+    def update():
+        if writer == "move":
+            try:
+                return gd.set_record_engine(path, "kazma")
+            except OSError as exc:  # the move says it to the person
+                assert path.name in str(exc)
+                return False
+        return gd._publish_dependencies()
+
+    for outage in (1, 2):
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", locked)
+            results = [update(), update()]
+        assert path.read_bytes() == before, "unreadable container record was replaced"
+        assert results == [False, False]
+        warnings = [r for r in caplog.records if r.name == gd.__name__ and r.levelname == "WARNING"]
+        assert len(warnings) == outage
+        update()
+        assert json.loads(path.read_bytes())["containers"] == containers
+        assert json.loads(path.read_bytes())["engine"] == "kazma"
+        path.write_bytes(before)
+
+
+def test_guard_rebuilds_a_damaged_record(monkeypatch, tmp_path):
+    path = tmp_path / "guard_dependencies.json"
+    path.write_bytes(b"{broken")
+    monkeypatch.setenv(gd.RECORD_FILE_ENV, str(path))
+    monkeypatch.setattr("kazma_core.container_engine.engine_setting", lambda: "")
+    monkeypatch.setattr(gd, "_containers", lambda: [_row("db", 5433)])
+    monkeypatch.setattr(gd, "_endpoints", lambda: ([gd.Endpoint("database", 5433)], set()))
+    assert gd._publish_dependencies()
+    assert gd._read_record(path)[0]["name"] == "db"
+
+
 def test_the_guard_reads_what_the_server_writes(monkeypatch, tmp_path):
     h = _Harness(monkeypatch, containers=None)
     monkeypatch.setenv(gd.RECORD_FILE_ENV, h.deps.server_env()["KAZMA_GUARD_DEPENDENCIES_FILE"])

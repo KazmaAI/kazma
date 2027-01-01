@@ -99,6 +99,43 @@ def _migrate(tmp_path: Path, *, old: bool = False) -> dict:
                                sid=source["sid"], old_step="", old_import=old_import), dst, tmp_path)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_public_url_stays_on_its_machine(tmp_path, legacy):
+    src, dst = tmp_path / "src" / "kazma-data", tmp_path / "dst" / "kazma-data"
+    src.mkdir(parents=True)
+    dst.mkdir(parents=True)
+    bundle = tmp_path / "move.zip"
+    metadata = _run(f"""
+        import json, os, zipfile
+        from kazma_core.config_store import get_config_store
+        from kazma_core.migration import exporter
+        from kazma_core.migration.bundle import parse_meta_env, render_meta_env
+        os.environ["KAZMA_PUBLIC_URL"] = "https://source.example"
+        get_config_store().set("agent.language", "ar", category="agent")
+        if {legacy}:
+            exporter.render_meta_env = lambda meta: render_meta_env(dict(meta, KAZMA_PUBLIC_URL="https://source.example"))
+        progress = []
+        out = exporter.export_bundle({str(bundle)!r}, include_assets=False, progress=progress.append)
+        assert all("source.example" not in line for line in progress), "source address in export progress"
+        with zipfile.ZipFile(out) as archive:
+            keys = sorted(parse_meta_env(archive.read("meta.env").decode()))
+        reminder = any("KAZMA_PUBLIC_URL" in line and "target" in line for line in progress)
+        print(json.dumps(dict(keys=keys, reminder=reminder)))
+    """, src, tmp_path)
+    assert ("KAZMA_PUBLIC_URL" in metadata["keys"]) is legacy
+    assert "KAZMA_VAULT_KEY" in metadata["keys"] and "KAZMA_DB_BACKEND_SOURCE" in metadata["keys"]
+    assert metadata["reminder"]
+    result = _run(f"""
+        import json, os
+        from kazma_core.migration.importer import import_bundle
+        os.environ["KAZMA_PUBLIC_URL"] = "https://target.example"
+        report = import_bundle({str(bundle)!r}, target_workspace_root={str(tmp_path / "ws")!r})
+        print(json.dumps(dict(ok=report.ok, errors=report.errors, url=os.environ["KAZMA_PUBLIC_URL"])))
+    """, dst, tmp_path)
+    assert result["ok"], result["errors"]
+    assert result["url"] == "https://target.example"
+
+
 def test_a_migration_carries_the_settings_and_no_grant_or_session(tmp_path):
     out = _migrate(tmp_path)
     assert out["ok"], out["errors"]
