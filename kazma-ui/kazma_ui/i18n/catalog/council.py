@@ -218,8 +218,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "council.bring_back": {"en": "Bring it back", "ar": "أعِده"},
     "council.need_two": {"en": "A council needs two models at least.", "ar": "يحتاج المجلس إلى نموذجين على الأقل."},
     "council.rest_note": {
-        "en": "{name} rests: it speaks no more and costs no more, and its positions no longer count.",
-        "ar": "{name} يستريح الآن: لا يتحدث ولا يكلّف شيئًا، ولا تُحسب مواقفه.",
+        "en": "{name} skips rounds and final views. Its positions no longer count. Calls in progress and direct answers can still cost money.",
+        "ar": "يستريح {name} من الجولات والآراء الأخيرة ولا تُحسب مواقفه. قد تظلّ الطلبات الجارية والإجابات عن الأسئلة المباشرة مدفوعة.",
     },
     "council.back_note": {"en": "{name} is back from the next turn.", "ar": "{name} يعود من الدور التالي."},
     "council.opening_alone": {"en": "each written alone", "ar": "كتب كل نموذج وحده"},

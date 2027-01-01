@@ -19,7 +19,7 @@ A price is now one of, in order:
    details showed none. Boot and a restore fold that old setting in
    (:func:`kazma_core.model_details.fold_retired_prices`);
 2. free, for a server on this computer or its network
-   (:func:`kazma_core.runtime.live_llm.url_is_local`);
+   (:func:`kazma_core.runtime.live_llm.url_needs_no_key`);
 3. the provider's own model list, when it states prices (OpenRouter);
 4. Kazma's own price list, :data:`PRICE_FILE` (``model_prices.json``, beside
    this module), for models on the API it was read for: one model per line
@@ -347,9 +347,9 @@ def price_for(
         cached = own.get("cached_input_per_1m")
         return Price(float(own["input_per_1m"]), float(own["output_per_1m"]), "owner",
                      None if cached is None else float(cached))
-    from kazma_core.runtime.live_llm import url_is_local
+    from kazma_core.runtime.live_llm import url_needs_no_key
 
-    if url_is_local(base_url):
+    if url_needs_no_key(base_url):
         return Price(0.0, 0.0, "local")
     source = str((getattr(details, "sources", {}) or {}).get("input_per_1m") or "catalog")
     stated = getattr(details, "price", None) or {}

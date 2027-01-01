@@ -93,6 +93,27 @@ def _refusal(exc: Exception, path: Path, section: str) -> PermissionFileError:
     return PermissionFileError(message)
 
 
+#: The top-level keys Kazma applies.
+_APPLIED = ("users", "divisions")
+
+
+def _say_ignored(data: dict, path: Path) -> None:
+    """Log once what in the file Kazma doesn't apply, so nobody relies on it.
+    Named only when Kazma's own example held the key: the rest is counted."""
+    ignored = [key for key in data if key not in _APPLIED]
+    said = ["`cross_division_rules`"] if "cross_division_rules" in ignored else []
+    if len(ignored) > len(said):
+        said.append(f"{len(ignored) - len(said)} other top-level key(s)")
+    message = (f"kazma-permissions.yaml: Kazma applies only `users` and `divisions`. It ignores {' and '.join(said)}: "
+               "nothing there allows or refuses anything. Remove it, or check its spelling." if said else "")
+    with _error_lock:
+        if _reported.get(("ignored", path), "") == message:
+            return
+        _reported["ignored", path] = message
+    if message:
+        logger.warning("%s", message)
+
+
 def read_permission_file(
     path: Path | None = None, *, division: str | None = None
 ) -> dict[str, Any] | None:
@@ -106,6 +127,7 @@ def read_permission_file(
             data = {}
         if not isinstance(data, dict):
             raise _WrongShape("the file must be a map")
+        _say_ignored(data, path)
         if division is None:
             section = "users"
             users = _mapping(data, section, "`users`")

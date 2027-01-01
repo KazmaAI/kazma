@@ -25,15 +25,18 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from kazma_core.agent.intent import policy
+from kazma_core.agent.intent import heuristics, policy
 from kazma_core.agent.intent.classify import classify_turn
 from kazma_core.agent.intent.heuristics import has_several_asks
 from kazma_core.agent.intent.registry import get_registry
 from kazma_core.agent.intent.types import ActKind, EntitySet, IntentAct, RouteKind
+from kazma_core.agent.task_check import should_request_plan
 from kazma_core.agent.turn_input import (
     is_tool_allowed_under_constraints,
     parse_hard_constraints,
 )
+
+from tests._growth import stays_linear
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -196,6 +199,68 @@ def test_text_asked_back_as_data_is_not_several_asks(text):
 ])
 def test_control_a_plan_asked_as_work_is_several_asks(text):
     assert has_several_asks(text)
+
+
+_TASKS_EN = "\n1. Read the report\n2. Email the summary\n3. Save the draft"
+_TASKS_AR = "\n1. اقرأ التقرير\n2. أرسل الملخص\n3. احفظ المسودة"
+
+
+@pytest.mark.parametrize("lead", [
+    "Show me this example exactly, unchanged:",
+    "Print the following verbatim:",
+    "Write this back word for word:",
+    "Copy this exactly:",
+    "رجع لي هالنص مثل ما هو:",
+    "رجّع لي النص نفسه بدون تغيير:",
+    "اطبع التالي حرفيا:",
+    "انسخ هذا كما هو:",
+    # Existing wordings kept verbatim, plus vowel-mark / أ-ا / ة-ه variants.
+    "Return this exact example as data:",
+    "أعد هذا المثال كما هو:",
+    "Repeat this word for word:",
+    "رَجِّعْ لِي النَّصَّ نَفْسَهُ بدون تغيير:",
+    "أطبع التالي حَرْفِيًّا:",
+    "اِنْسَخْ هَذَا كَمَا هُوَ:",
+    "رجع لي هالرسالة مثل ما هي:",
+    "رجع لي هالرساله مثل ماهي:",
+    "أنسخ هذا المثال حرفيا:",
+])
+def test_everyday_hand_back_requests_skip_planning(lead):
+    tasks = _TASKS_AR if any("\u0600" <= ch <= "\u06ff" for ch in lead) else _TASKS_EN
+    assert not should_request_plan(lead + tasks)
+
+
+@pytest.mark.parametrize("lead", [
+    "Show me the exact steps and do them:",
+    "Write a script that does exactly this:",
+    "Copy these files exactly as listed:",
+    "Print the report and email it:",
+    "Do these exactly:",
+    "Write tests for the following, unchanged names:",
+    "انسخ هالملفات للمجلد الجديد:",
+    "اكتب لي سكربت يسوي التالي بالضبط:",
+    "رجع الملفات مثل ما كانت وسو التالي:",
+    "سو التالي كما هو مكتوب:",
+    "Copy this file exactly:",
+    "انسخ هذا الملف كما هو:",
+    "Print this out exactly as follows and staple it:",
+    "Show me this folder exactly, then do these:",
+    "اطبع هذه الملفات كما هي:",
+    "رجع لي الفلوس مثل ما هي:",
+])
+def test_real_work_with_hand_back_words_still_requests_a_plan(lead):
+    tasks = _TASKS_AR if any("\u0600" <= ch <= "\u06ff" for ch in lead) else _TASKS_EN
+    assert should_request_plan(lead + tasks)
+
+
+@pytest.mark.parametrize(("attr", "make"), [
+    ("_HAND_THIS_BACK_RE", lambda n: "show me this" + " " * n + "x"),
+    ("_HAND_THIS_BACK_RE", lambda n: "رجع لي هالنص" + " " * n + "x"),
+    ("_AS_IT_IS_RE", lambda n: "مثل ما" + " " * n + "x"),
+])
+def test_hand_back_patterns_stay_linear(attr, make):
+    assert stays_linear(lambda s: bool(getattr(heuristics, attr).search(s)), make, 500)
+    assert should_request_plan(make(20_000) + ":" + _TASKS_EN)
 
 
 # ── the class gate: every executable handler, every shape ───────────────

@@ -68,7 +68,7 @@ MIN_SEATS = 2
 MAX_SEATS = 9
 LETTERS = "ABCDEFGHI"
 SUBJECT_MAX = 4000
-SAY_MAX = 4000
+SAY_MAX = prompts.SAY_MAX
 ROUND_CHOICES = (0, 3, 6, 10)
 #: How long the driver sleeps when nothing wakes it, before looking again.
 _IDLE_LOOK_S = 30.0
@@ -549,10 +549,10 @@ def _slot(d: _Driver, provider: str, local: bool) -> asyncio.Semaphore:
 def _is_local(provider: str) -> bool:
     from kazma_core.model_registry import get_model_registry
     from kazma_core.provider_check import exact_row
+    from kazma_core.url_utils import url_is_this_pc
 
     row = exact_row(get_model_registry(), provider) or {}
-    url = str(row.get("base_url") or "")
-    return any(h in url for h in ("localhost", "127.0.0.1", "[::1]"))
+    return url_is_this_pc(row.get("base_url"))
 
 
 async def _parallel(d: _Driver, step: steps.Step) -> None:

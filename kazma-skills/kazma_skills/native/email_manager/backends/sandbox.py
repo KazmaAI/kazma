@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_skills.native.email_manager.models import (
+    ProviderRefused,
     CategorizeRequest,
     EmailMessage,
     ListQuery,
@@ -285,6 +286,8 @@ class SandboxBackend:
             conn.commit()
 
     async def categorize(self, req: CategorizeRequest) -> None:
+        if req.move_to_folder in (req.remove_labels or []):  # a folder is a label here, as in Gmail
+            raise ProviderRefused("the same label is in both lists")
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM messages WHERE tenant_id = ? AND id = ?", (self.space, req.message_id)

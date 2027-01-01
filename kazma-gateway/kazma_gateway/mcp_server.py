@@ -10,12 +10,9 @@ Usage:
     server = MCPServer(root="/path/to/project")
     await server.run(reader, writer)
 
-Config in kazma.yaml:
-    mcp:
-      ide_server:
-        enabled: true
-        root: .               # project root (defaults to cwd)
-        max_file_size: 1048576 # 1 MB read limit
+Options (``kazma.yaml`` holds no setting of this server):
+    --root .                  # project root (defaults to cwd)
+    --max-file-size 1048576   # 1 MB read limit
 
 Security (post-audit / S0):
   - Danger tools (write_file, run_tests) ALWAYS require KAZMA_SECRET in env and
@@ -536,7 +533,7 @@ class MCPServer:
 
         # PHASE 1: Strict KAZMA_SECRET enforcement, compared in constant time.
         # Route danger tools (write_file, run_tests) through SafetyMiddleware.check_sync().
-        # Activation controlled by env KAZMA_MCP_IDE_ENABLED (maps to mcp.ide_server.enabled).
+        # Activation controlled by env KAZMA_MCP_IDE_ENABLED (no setting).
         mcp_enabled = os.environ.get("KAZMA_MCP_IDE_ENABLED", "true").lower() in ("1", "true", "yes")
         if not mcp_enabled:
             return make_error(req_id, -32603, "MCP IDE server is disabled via configuration")

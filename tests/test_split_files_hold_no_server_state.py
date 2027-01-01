@@ -1,6 +1,6 @@
 """A file shared by several processes changes nothing of the server they share.
 
-``scripts/postgres_suite.py`` runs a :data:`SPLIT` file as three processes
+``scripts/postgres_suite.py`` runs a :data:`SPLIT` file as several processes
 on one Postgres, each with a database of its own. A database keeps their
 tables, functions and advisory locks apart. Roles, settings of the server,
 the names of databases and other sessions are the whole server's: a test

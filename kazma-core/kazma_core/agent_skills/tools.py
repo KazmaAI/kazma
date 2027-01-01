@@ -54,6 +54,10 @@ async def list_agent_skills() -> str:
         auth = f" by {s['author']}" if s.get("author") else ""
         state = s.get("integrity", "unsigned")
         lines.append(f"- **{s['name']}**{ver}{auth} [{s['scope']}, {state}]")
+        if s["enabled"] is None:
+            from kazma_ui.i18n import current_language, t
+
+            lines.append("  " + t("skills.switch_unread", current_language()))
         lines.append(f"  {s['description'][:200]}")
         lines.append(f"  `{s['location']}`")
         if state in NOT_LOADED:
@@ -87,12 +91,16 @@ def _activate_skill_sync(name: str) -> str:
 
         available = sorted(discover_skills(workspace_root=_workspace_root()).keys())
         hint = (
-            f" Available: {', '.join(available)}"
+            f" Installed: {', '.join(available)}"
             if available
             else " None installed — use install_agent_skill first."
         )
         return f"Error: skill {skill_name!r} not found.{hint}"
 
+    if skill.enabled is None:
+        from kazma_ui.i18n import current_language, t
+
+        return "Error: " + t("skills.activation_unread", current_language(), name=skill_name)
     if not skill.enabled:
         return (
             f"Error: skill {skill_name!r} is disabled. "
