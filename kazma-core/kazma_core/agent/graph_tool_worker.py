@@ -1646,6 +1646,9 @@ async def tool_worker_node(
                 )
             except Exception:
                 _activity = None
+            from kazma_core.agent import made_files
+
+            _made = made_files.start_notes()
             try:
                 from kazma_core.agent.supervisor_watchdog import heartbeat_ticker
                 from kazma_core.agent.tool_registry import _graph_hitl_gate_ctx, call_authority
@@ -1820,6 +1823,9 @@ async def tool_worker_node(
                 is_error=result.get("is_error", False),
                 duration_ms=duration_ms,
             )
+            if _made:
+                final["made_files"] = [{**note, "turn": str(state.get("turn_uid") or "")} for note in _made]
+                final["content"] += await asyncio.to_thread(made_files.result_line, state, _made, content)
             for flag in ("refused", "known_effect_error", "effect_uncertain", "not_run"):
                 if result.get(flag):
                     final[flag] = True

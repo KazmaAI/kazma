@@ -32,7 +32,7 @@ WRITERS = frozenset({
     "file_write", "file_append", "file_apply_patch", "file_apply_patch_set",
     "generate_pdf", "generate_docx", "generate_xlsx", "generate_markdown_doc",
     "document_convert", "document_redact", "convert_document", "send_file",
-    "x_download_media", "download_image", "generate_pptx",
+    "x_download_media", "download_image", "generate_pptx", "generate_image",
 })
 _EXT = r"(?:md|markdown|pdf|docx?|xlsx?|csv|tsv|txt|json|html?|py|js|ts|tsx|css|ya?ml|png|jpe?g|gif|webp|svg|zip|pptx|mp4|xml)"
 #: A file or path is read from the start of its run of name characters only.
