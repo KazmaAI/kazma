@@ -232,7 +232,7 @@ CRASH_LOOP_COUNT = 5
 CRASH_LOOP_WINDOW_S = 600
 CRASH_LOOP_COOLDOWN_S = 1800
 
-# Same-detail restart pages collapse inside this window. Every attempt
+# Pages with the same fingerprint collapse inside this window. Every attempt
 # still lands in guard.log. Crash-loop is a different condition and
 # always pages. Override: KAZMA_GUARD_PAGE_COOLDOWN_S.
 PAGE_COOLDOWN_S = float(os.environ.get("KAZMA_GUARD_PAGE_COOLDOWN_S", "900"))
@@ -3856,7 +3856,7 @@ class Dependencies:
         self.cli: str | None = None
         self._cli_said = False
         self._next_check = 0.0
-        self.engine_up: bool | None = None
+        self._engine_up: bool | None = None
         self._down_since: float | None = None
         self._up_since: float | None = None
         self._seen_down = False      # an outage since the guard started
@@ -3884,24 +3884,40 @@ class Dependencies:
 
     # -- which engine ----------------------------------------------------
 
-    def recorded_engine(self) -> str:
-        """The choice the server records: ``kazma``, ``desktop``, or ``""``
-        (no choice: the docker CLI's current context, as before -- an
-        install is never switched to an engine it has not moved to)."""
-        try:
-            data = json.loads(_read_shared_text(_deps_record_path()) or "{}")
-        except (OSError, ValueError):
-            data = {}
-        value = str((data.get("engine") if isinstance(data, dict) else "") or "").strip().lower()
-        return value if value in {"kazma", "desktop"} else ""
+    @property
+    def engine_up(self) -> bool | None:
+        # Keep the last observation for outage and deliberate-stop tracking.
+        return None if self.state == "record_unreadable" else self._engine_up
 
-    def apply_engine(self) -> None:
+    def _read_record(self) -> dict | None:
+        """Read the engine and its containers together. A first boot may have no file yet."""
+        try:
+            data = json.loads(_read_shared_text(_deps_record_path()))
+            if not isinstance(data, dict):
+                raise ValueError("expected a dependency record")
+            return data
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, RecursionError) as exc:
+            self._down_since = None  # nobody looks meanwhile: an outage counts from the next look
+            if self.state != "record_unreadable":
+                detail = "Cannot read the dependency record. Docker checks wait for the next read."
+                self.log("warn", "deps.record_unreadable", detail=detail, error=type(exc).__name__)
+                self._set("record_unreadable", detail)
+            return None
+
+    def apply_engine(self, record: dict | None = None) -> None:
         """Pin the chosen engine's Docker context for every docker call the
         guard starts, the document broker's included. Nothing when off (the
         docker CLI's current context then serves, as before)."""
         if self.mode == "off":
             return
-        engine = self.recorded_engine()
+        if record is None:
+            record = self._read_record()
+            if record is None:
+                return
+        value = str(record.get("engine") or "").strip().lower()
+        engine = value if value in {"kazma", "desktop"} else ""
         try:
             context = _apply_docker_engine(engine)
         except (OSError, ImportError, SyntaxError, AttributeError) as exc:
@@ -3923,7 +3939,7 @@ class Dependencies:
         # "No choice" is a choice too: a guard that started before the server
         # wrote its record and then reads "kazma" must restart the broker
         # (2026-11-12: it compared the empty choice as "not applied yet").
-        changed = applied_before
+        changed = applied_before or self.state == "record_unreadable"
         self.engine, self.context, self._engine_said = engine, context, "applied"
         self.log("info", "deps.engine_choice", engine=engine, context=context or "current")
         if changed and broker is not None:
@@ -3941,13 +3957,10 @@ class Dependencies:
             return {}
         return {"KAZMA_GUARD_DEPENDENCIES_FILE": str(_deps_record_path())}
 
-    def recorded_containers(self) -> list[str]:
+    @staticmethod
+    def _container_names(record: dict) -> list[str]:
         """The containers Kazma's record names, valid names only."""
-        try:
-            data = json.loads(_read_shared_text(_deps_record_path()) or "{}")
-        except (OSError, ValueError):
-            return []
-        rows = data.get("containers") if isinstance(data, dict) else None
+        rows = record.get("containers")
         names: list[str] = []
         for row in rows if isinstance(rows, list) else []:
             name = row.get("name") if isinstance(row, dict) else None
@@ -3982,8 +3995,9 @@ class Dependencies:
     def owns_engine_alerts(self) -> bool:
         """Whether this class pages about Docker (the broker then does not):
         only while it watches the engine (not off, not idle -- nothing wanted,
-        or not checked yet -- and not without a docker CLI)."""
-        return self.mode != "off" and self.state not in {"off", "idle", "no_docker_cli"}
+        or not checked yet -- and not without a docker CLI or a readable
+        record)."""
+        return self.mode != "off" and self.state not in {"off", "idle", "no_docker_cli", "record_unreadable"}
 
     def restart_note(self) -> str:
         """A line for the restart page while Docker is the problem."""
@@ -4038,8 +4052,11 @@ class Dependencies:
             self._down_since = None
             self._set("engine_moving", "kazma setup data-folder is moving the engine's disk")
             return
-        self.apply_engine()
-        self.containers = self.recorded_containers()
+        record = self._read_record()
+        if record is None:
+            return
+        self.apply_engine(record)
+        self.containers = self._container_names(record)
         broker = getattr(self.guard, "broker", None)
         if not self.containers and not (broker is not None and broker.wanted):
             self._set("idle", "Kazma uses no container and no document broker")
@@ -4119,7 +4136,7 @@ class Dependencies:
         update, or Docker Desktop's). Never "the engine is down": nothing is
         started or restarted for it, and one calm card names the feature."""
         self._down_since = None
-        self.engine_up = None
+        self._engine_up = None
         state_changed = self.state != "cli_refused"
         self._set("cli_refused", "Windows' file check did not allow the docker command-line tool on "
                                  "this PC, and no other one is installed; running code and containers "
@@ -4150,10 +4167,10 @@ class Dependencies:
             self.log("warn", f"deps.{state}", detail=detail[:300], **fields)
 
     def _engine_is_up(self, now: float) -> None:
-        if self.engine_up is not True:
-            was_down = self.engine_up is False
+        if self._engine_up is not True:
+            was_down = self._engine_up is False
             down_s = int(now - self._down_since) if self._down_since is not None else 0
-            self.engine_up, self._up_since = True, now
+            self._engine_up, self._up_since = True, now
             self._down_since = None
             self._ran_since_up = set()
             self._exited_seen = {}
@@ -4174,8 +4191,8 @@ class Dependencies:
 
     def _engine_is_down(self, now: float) -> None:
         # No start time: its disk was being moved (_tick), and the outage counts from here.
-        if self.engine_up is not False or self._down_since is None:
-            self.engine_up, self._up_since = False, None
+        if self._engine_up is not False or self._down_since is None:
+            self._engine_up, self._up_since = False, None
             self._down_since, self._seen_down = now, True
             self.log("warn", "deps.engine_down", wanted=self.containers,
                      grace_s=int(DEPS_ENGINE_GRACE_S))
@@ -5668,6 +5685,7 @@ class Guard:
     _started_mono = 0.0
     _lock: BinaryIO | None = None  # held open while this guard lives
     _page_lost = False
+    page_cooldown_s = PAGE_COOLDOWN_S
     # The last readiness answer (state, check names, database), for the
     # outside watch: see _note_probe.
     _probe_note: dict | None = None
@@ -5707,8 +5725,7 @@ class Guard:
         # paging on each one trains the operator to ignore the channel.
         self._last_stale_holder_notified: int | None = None
         self._said_windows_shutting_down = False
-        self._last_page_fp = ""
-        self._last_page_at = 0.0
+        self._page_times: dict[str, float] = {}
         self._awaiting_recovery = ""
         # A restart reason's last page and the restarts since (notify_restart:
         # one page an hour per reason while it repeats).
@@ -5719,7 +5736,6 @@ class Guard:
         # Kazma is up and waits for a dependency outside it (``waits_for``):
         # since when, for what, and who paged it (_note_waiting).
         self._waiting: dict | None = None
-        self.page_cooldown_s = PAGE_COOLDOWN_S
         # Wall-clock time the current child was spawned: a reload request
         # made before it is already satisfied by it.
         self.spawned_at = 0.0
@@ -5762,19 +5778,6 @@ class Guard:
     def _note_page_outcome(self, outcome: dict) -> None:
         """The last page's outcome, for Settings -> Alerts (state ``pager``)."""
         _update_state(pager=outcome)
-
-    def _should_page(self, fingerprint: str) -> bool:
-        """True if this fingerprint is new or the cooldown has elapsed."""
-        now = time.monotonic()
-        if (
-            fingerprint
-            and fingerprint == self._last_page_fp
-            and (now - self._last_page_at) < self.page_cooldown_s
-        ):
-            return False
-        self._last_page_fp = fingerprint
-        self._last_page_at = now
-        return True
 
     def _say_needs_setup(self, needs: tuple[str, ...], detail: str) -> None:
         """Kazma is up and waits for its owner (``needs_setup``: a provider
@@ -5881,20 +5884,22 @@ class Guard:
             return False
         held_kinds.discard(kind)
         fp = fingerprint or f"{title}\n{detail}"
-        if not force and not self._should_page(fp):
+        now = time.monotonic()
+        self._page_times = {
+            key: at for key, at in getattr(self, "_page_times", {}).items()
+            if now - at < self.page_cooldown_s
+        }
+        if not force and fp in self._page_times:
             self.log("info", "guard.page_suppressed", title=title[:120], kind=kind)
             return False
-        if force:
-            self._last_page_fp = fp
-            self._last_page_at = time.monotonic()
         text = format_operator_card("Guard", severity, title, detail)
         delivered = self.notify.send(text) is True
         receipts = getattr(self, "receipts", None)
         if receipts is not None:
             receipts.paged(kind, delivered, text)
         self._page_lost = getattr(self.notify, "lost", False)
-        if self._page_lost:
-            self._last_page_fp = ""  # the cooldown is for a page somebody got
+        if not self._page_lost:
+            self._page_times[fp] = now
         return not self._page_lost
 
     def _page_held_by(self, kind: str) -> str:
@@ -5961,7 +5966,9 @@ class Guard:
         if tail:
             last = "\n".join(tail.splitlines()[-8:])[-600:]
             detail += f"\nIts last words (server.stderr.log):\n{last}"
-        sent = self._page("warn", title, detail, kind="guard.restarting", fingerprint=reason)
+        # Restarts have their own hourly clock. A healthy start ends that
+        # series even when another failure follows within fifteen minutes.
+        sent = self._page("warn", title, detail, kind="guard.restarting", fingerprint=reason, force=True)
         if not self._page_lost:
             paged[reason] = (now, 0)
         elif last_page is not None:
@@ -5988,7 +5995,7 @@ class Guard:
         self._awaiting_recovery = ""
         title = "Kazma is healthy again"
         detail = f"It answers again after: {reason}."
-        return self._page("success", title, detail, kind="guard.recovered", fingerprint=f"recovered:{reason}")
+        return self._page("success", title, detail, kind="guard.recovered", fingerprint=f"recovered:{reason}", force=True)
 
     def _raise_own_priority(self) -> None:
         """Run at the priority of an interactive program (2026-09-30).

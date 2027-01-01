@@ -55,7 +55,8 @@ flowchart LR
 | What the backup holds | What a restore does |
 |---|---|
 | A setting | Writes the backup's value, through the same checks as a Settings save. A value Settings would refuse is listed and left as it is. |
-| A key you have now | Keeps yours. It is never replaced. |
+| A key you have now | Keeps yours, for the address it was saved with: where the backup names another address, the entry comes back without its key, or the address you have now stays. |
+| Who may use Kazma from a chat app | A list with somebody in it stays as it is now, and the backup's other names are shown to you. |
 | A key you no longer have | Brings it back from this install's vault when the backup's reference still opens, so you enter nothing. Otherwise it is listed for you to enter again in Settings. |
 | Providers, MCP servers, mail accounts | Merges by name. Entries and fields added since the backup stay, and each keeps its keys. A mail account comes back only while the vault still holds its sign-in. |
 | Kazma's own state, credentials | Never written. |
@@ -111,7 +112,7 @@ The settings of the default file (`kazma.yaml`), and more that only the settings
 | `agent.name` | string | `kazma` | Bot display name. |
 | `agent.version` | string | `0.23.0` | The release, the same as in `pyproject.toml`. Kazma shows the version it reads from `pyproject.toml`, not this one. |
 | `agent.language` | string | `en` | The install's language, `en` or `ar`, read at start. The web app uses it until a person picks a language there. |
-| `agent.rtl` | bool | `false` | Nothing uses it: the page's direction follows the language. |
+| `agent.rtl` | bool | `false` | It changes no page: a page's direction follows the language. `GET /api/agents` repeats the value. |
 
 #### `agent.topic_drift` — embedding topic-shift detection
 
@@ -177,7 +178,6 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | `mcp.servers[].transport` | string | `stdio` | `stdio`, `sse`, or `streamable_http` (alias `http`). SSE and streamable_http support an `auth` field (bearer/custom header); streamable_http also tracks `Mcp-Session-Id` for resumable sessions (MCP 2025-03-26 spec). |
 | `mcp.servers[].trust` | string | `approval_required` | `trusted` or `approval_required`. While approvals are on, the chat asks before every MCP tool either way, except the ones named in `KAZMA_MCP_SAFE_ALLOWLIST`. With `KAZMA_PRODUCTION=1`, `trusted` counts as `approval_required` unless `KAZMA_MCP_TRUSTED_IN_PROD=1`. |
 | `mcp.servers[].command` | list | — | argv for stdio spawn. |
-| `mcp.ide_server.*` | — | — | Nothing reads these keys. The separate file server for an IDE is started by hand, `python -m kazma_gateway.mcp_server --root <project folder>`; `KAZMA_MCP_IDE_ENABLED=false` turns its tools off. |
 
 Shipped default server:
 
@@ -197,11 +197,11 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 
 ### `storage`
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `storage.engine` | string | `sqlite` | Nothing reads it. Saved chat steps go to PostgreSQL when `KAZMA_DB_BACKEND=postgres`, or when `KAZMA_DATABASE_URL` (or `DATABASE_URL`) holds a Postgres address; otherwise to SQLite. |
-| `storage.path` | string | `kazma-data/checkpoints.db` | Nothing uses it. The SQLite file is `checkpoints.db` in the data folder. |
-| `storage.vector_dim` | int | `384` | Nothing uses it. The size that counts is `memory.embedding.dim` (**1024** for BGE-M3). |
+Saved chat steps go to PostgreSQL when `KAZMA_DB_BACKEND=postgres`, or when
+`KAZMA_DATABASE_URL` (or `DATABASE_URL`) holds a Postgres address. Otherwise
+they go to SQLite, in `checkpoints.db` in the data folder. To give the agent a
+different SQLite file, set `storage.checkpoint_path` in your local YAML file.
+The size of the memory vectors is `memory.embedding.dim`.
 
 ### `memory`
 

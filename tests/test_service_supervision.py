@@ -899,8 +899,7 @@ def _guard_for_pages(tmp_path, cooldown_s: float = 900.0):
     g.notify = _CapNotify()
     g.restarts = 1
     g.page_cooldown_s = cooldown_s
-    g._last_page_fp = ""
-    g._last_page_at = 0.0
+    g._page_times = {}
     g._awaiting_recovery = ""
     return g
 

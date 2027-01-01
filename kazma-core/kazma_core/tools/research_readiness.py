@@ -16,10 +16,25 @@ logger = logging.getLogger(__name__)
 
 
 def _worker_checks(capacity):
+    from kazma_core.web_acquire import dns_worker, parser, search_http
+
+    def admission(pool):
+        limits = capacity[pool]
+        return (f"{limits['capacity']} owned workers / {limits['queue_limit']} queued / "
+                f"{limits['wait_seconds']:g}s admission")
+
     definitions = (
-        ('dns', 'acquisition_dns', 'DNS validation: 4 owned workers / 16 queued / 10s admission; 5s deadline / 256MiB memory / 16KiB output.'),
-        ('parsers', 'acquisition_parsers', 'HTML parsing: 2 owned workers / 8 queued / 10s admission; 15s deadline / 768MiB memory / 24MiB input / 4MiB output.'),
-        ('acquisitions', 'acquisition_search', 'Owned search: 90s backend chain / at most 30s per child; HTTP workers 512MiB memory / 1MiB response / 512KiB receipt; no ambient proxy.'),
+        ('dns', 'acquisition_dns',
+         f"DNS validation: {admission('dns')}; {dns_worker._TIMEOUT:g}s deadline / "
+         f"{dns_worker._MEMORY / 1024**2:g}MiB memory / {dns_worker._OUTPUT / 1024:g}KiB output."),
+        ('parsers', 'acquisition_parsers',
+         f"HTML parsing: {admission('parsers')}; {parser._TIMEOUT:g}s deadline / "
+         f"{parser._MEMORY / 1024**2:g}MiB memory / {parser._INPUT / 1024**2:g}MiB input / "
+         f"{parser._OUTPUT / 1024**2:g}MiB output."),
+        ('acquisitions', 'acquisition_search',
+         f"Owned search: 90s backend chain / at most {search_http._TIMEOUT:g}s per child; "
+         f"HTTP workers {search_http._MEMORY / 1024**2:g}MiB memory / {search_http._BODY / 1024**2:g}MiB response / "
+         f"{search_http._OUTPUT / 1024:g}KiB receipt; no ambient proxy."),
     )
     return [{'id': ident, 'ok': not capacity[pool]['quarantined'],
         'level': 'error' if capacity[pool]['quarantined'] else 'info',
@@ -106,9 +121,9 @@ def _research_readiness(*, probe_search, job_id, within):
                 "hints": [str(exc)]}
     checks.append({"id": "acquisition_policy", "ok": True, "level": "info",
                    "message": f"Page acquisition: {policy.mode}; allowed remote providers: {', '.join(sorted(policy.providers)) if policy.mode != 'local_only' else 'none'}"})
-    from kazma_core.web_acquire.resources import resource_snapshot
-
     from kazma_core.web_acquire.origins import origin_scheduler
+    from kazma_core.web_acquire.research_runtime import _DEADLINE_SECONDS
+    from kazma_core.web_acquire.resources import resource_snapshot
 
     origins = origin_scheduler().snapshot()
     from kazma_core.web_acquire.browser_isolation import capability
@@ -119,13 +134,14 @@ def _research_readiness(*, probe_search, job_id, within):
                     if isolation['mode'] == 'required' else isolation['compatibility_warning'])})
     checks.append({'id': 'origin_scheduler', 'ok': True, 'level': 'info',
                    'message': f"HTTP origins: {origins['active']} active origin reservations, {origins['waiting']} waiting, "
-                              f"{origins['cooling']} cooling; at most 2 requests and 32 waiters per origin. "
-                              "Cooldowns are shared in this process; durable scheduling is not yet available."})
+                              f"{origins['cooling']} cooling; at most {origins['per_origin_active_limit']} requests "
+                              f"and {origins['per_origin_queue_limit']} waiters per origin ({origins['scope']})."})
     capacity = resource_snapshot()
     checks.append({'id': 'research_capacity', 'ok': True, 'level': 'info',
-        'message': f"Research admission in this process: {capacity['research']['active']}/4 active pipelines, "
-                   f"{capacity['research_sessions']['active']}/4 background sessions; no waiting queue. "
-                   "Pipeline scope is frozen; the cooperative execution deadline is 30 minutes. "
+        'message': f"Research admission in this process: {capacity['research']['active']}/"
+                   f"{capacity['research']['capacity']} active pipelines, {capacity['research_sessions']['active']}/"
+                   f"{capacity['research_sessions']['capacity']} background sessions; no waiting queue. "
+                   f"Pipeline scope is frozen; the cooperative execution deadline is {_DEADLINE_SECONDS / 60:g} minutes. "
                    "This does not establish durable pipeline recovery or native filesystem deadlines."})
     quarantined = capacity["browsers"]["quarantined"]
     checks.append({"id": "acquisition_capacity", "ok": not quarantined,
