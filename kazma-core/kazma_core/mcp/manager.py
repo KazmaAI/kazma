@@ -53,6 +53,8 @@ from typing import Any
 import httpx
 
 from kazma_core import shutdown
+from kazma_core.background import spawn_background
+from kazma_core.bounded_cancel import wait_then_cancel
 from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import redact_secrets
 from kazma_core.http_tls import shared_ssl_context
@@ -632,9 +634,28 @@ class MCPBridgeError(Exception):
     """Raised when an MCP server returns a JSON-RPC error or transport fails."""
 
 
+class _NotSent(MCPBridgeError):
+    """The server was saved anew while this request waited for its turn: none of it left Kazma."""
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # Server descriptor
 # ══════════════════════════════════════════════════════════════════════════
+
+
+class _ReadLock(asyncio.Lock):
+    """A queued request must check again when it gets its turn on the pipe."""
+
+    retired = False
+    started = 0.0
+
+    async def acquire(self) -> bool:
+        await super().acquire()
+        if self.retired:
+            self.release()
+            raise _NotSent("MCP server settings changed before dispatch")
+        self.started = time.monotonic()
+        return True
 
 
 @dataclass
@@ -657,7 +678,7 @@ class MCPServerHandle:
     resources: list[dict[str, Any]] = field(default_factory=list)
     prompts: list[dict[str, Any]] = field(default_factory=list)
     connected: bool = False
-    read_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    read_lock: _ReadLock = field(default_factory=_ReadLock)
     timeout: float = 60.0
     # trust level: "trusted" (its ordinary reads pass this gate), "approval_required"
     trust: str = "approval_required"
@@ -666,6 +687,9 @@ class MCPServerHandle:
     in_flight: int = 0
     called_at: float = 0.0
     mask: ReplyMask = field(default_factory=ReplyMask, repr=False)
+    # in_flight also includes path checks that have yet to send anything.
+    sending: int = 0
+    drained: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -784,6 +808,7 @@ class _StartLock(asyncio.Lock):
     """Stop replaces this lock, so even a queued start knows to give up."""
     pending: MCPServerHandle | None = None
     retired = False
+    folder = False  # Held by a start in a task's own folder.
 
 
 class AsyncMCPManager:
@@ -821,6 +846,7 @@ class AsyncMCPManager:
         # list_servers(); execute_mcp_tool routes to them internally.
         self._scoped: OrderedDict[tuple[str, str], MCPServerHandle] = OrderedDict()
         self._locks: defaultdict[str, _StartLock] = defaultdict(_StartLock)
+        self._retiring: dict[asyncio.Task[None], tuple[str, MCPServerHandle]] = {}
         self._spawning = 0
         self.stopped: set[str] = set()
         self.closed = False
@@ -849,6 +875,7 @@ class AsyncMCPManager:
         raise_on_error: bool = False,
         quiet: bool = False,
         root: Path | None = None,
+        restart_stopped: bool = False,
     ) -> int:
         """Connect to all servers from a config list.
 
@@ -860,6 +887,7 @@ class AsyncMCPManager:
 
         Args:
             servers: List of dicts, each with at least ``name`` and ``transport``.
+            restart_stopped: An intentional Start may undo a previous Stop.
             quiet: a probe (Settings' and the MCP page's Test): a failure is
                 the tester's answer -- no ops alert, no recorded connection
                 failure, no workspace binding record (FA-256: a Test of an
@@ -887,7 +915,10 @@ class AsyncMCPManager:
             try:
                 if self.closed or shutdown.is_shutting_down() or lock.retired or revisions.get(name) != self.revisions.get(name):
                     continue
-                self.stopped.discard(name)
+                if restart_stopped:
+                    self.stopped.discard(name)
+                elif name in self.stopped:
+                    continue
                 self._oauth_challenges.pop(name, None)
                 template = dict(cfg)
                 self.command_key_requests.pop(name, None)
@@ -1000,6 +1031,7 @@ class AsyncMCPManager:
         """
         self.closed = True
         names = set(self._servers) | self._locks.keys() | {key[0] for key in self._scoped}
+        names.update(name for name, _ in self._retiring.values())
         if names:
             await asyncio.gather(
                 *(self.disconnect_server(n) for n in names),
@@ -1029,11 +1061,30 @@ class AsyncMCPManager:
             self.stopped.add(name)
             self._connection_errors.pop(name, None)
             self.command_key_requests.pop(name, None)
+        if (held := self._locks.get(name)) is not None and held.folder and not clones:
+            revision = self.revisions[name]
+            async with held:
+                if self._locks.get(name) is not held or self.revisions[name] != revision:
+                    return False
+            return await self._disconnect_locked(name, clones=False)
         lock = self._locks.pop(name, _StartLock())
         lock.retired = True
-        return await self._disconnect_locked(name, lock.pending, clones)
+        return await self._disconnect_locked(name, lock.pending, clones, save=edited and clones)
 
-    async def _disconnect_locked(self, name: str, pending: MCPServerHandle | None = None, clones: bool = True) -> bool:
+    async def _finish_call(self, handle: MCPServerHandle) -> None:
+        # A queued caller can change called_at, but cannot extend the current turn.
+        started = handle.read_lock.started if handle.read_lock.locked() else handle.called_at
+        try:
+            async with asyncio.timeout(started + handle.timeout - time.monotonic()):
+                await handle.drained.wait()
+        except TimeoutError:
+            logger.debug("[MCP] Retired server reached its call limit")
+        finally:
+            await self._close_handle(handle)
+
+    async def _disconnect_locked(
+        self, name: str, pending: MCPServerHandle | None = None, clones: bool = True, *, save: bool = False,
+    ) -> bool:
         """Without *clones*, its processes in other folders and their calls go on."""
         self._server_templates.pop(name, None)
         self._oauth_challenges.pop(name, None)
@@ -1043,8 +1094,22 @@ class AsyncMCPManager:
         record_verified_mcp_binding(self)
         handles = [self._scoped.pop(k) for k in list(self._scoped) if clones and k[0] == name]
         handles.extend(h for h in (handle, pending) if h is not None)
-        await asyncio.shield(asyncio.gather(*(self._close_handle(h) for h in handles)))  # a cancelled Stop ends them too
-        return bool(handles)
+        cleanup = []
+        if clones and not save:  # Stop, removal or shutdown also ends earlier generations.
+            for task, (server, old) in self._retiring.items():
+                if server == name:
+                    old.drained.set()
+                    cleanup.append(wait_then_cancel(task, what="MCP server cleanup", wait=5))
+        for h in handles:
+            h.read_lock.retired = True
+            if save and h is not pending and h.sending:
+                task = spawn_background(self._finish_call(h), name="mcp-finish-call")
+                self._retiring[task] = (name, h)
+                task.add_done_callback(self._retiring.pop)
+            else:
+                cleanup.append(self._close_handle(h))
+        await asyncio.shield(asyncio.gather(*cleanup))  # a cancelled Stop ends them too
+        return bool(handles or cleanup)
 
     async def _close_handle(self, handle: MCPServerHandle) -> None:
         """Release a subprocess/HTTP client exactly once, without masking cleanup."""
@@ -1438,14 +1503,18 @@ class AsyncMCPManager:
         """Serialize clone creation and eviction; concurrent callers share it."""
         lock = self._locks[server_name]
         async with lock:
-            return await self._spawn_scoped_locked(server_name, scoped_root, lock)
+            lock.folder = True
+            try:
+                return await self._spawn_scoped_locked(server_name, scoped_root, lock)
+            finally:
+                lock.folder = False
 
     async def _spawn_scoped_locked(self, server_name: str, scoped_root: Path, lock: _StartLock) -> MCPServerHandle | None:
         try:
             root_key = str(await asyncio.to_thread(Path(scoped_root).resolve))
         except Exception:
             root_key = str(scoped_root)
-        if lock.retired or self.closed or shutdown.is_shutting_down() or server_name in self.stopped:
+        if lock.retired or self.closed or server_name in self.stopped:
             return None
         cache_key = (server_name, root_key)
         existing = self._scoped.get(cache_key)
@@ -1642,6 +1711,10 @@ class AsyncMCPManager:
                 outcome = "hard" if is_error else "ok"
             return {"content": content, "is_error": is_error, "outcome": outcome}
 
+        except _NotSent:
+            return {"content": f"Nothing was sent: the settings of MCP server '{server_name}' changed while this call "
+                               "waited for its turn. Call the tool again if it is still needed.",
+                    "is_error": True, "refused": True, "not_run": True}
         except MCPBridgeError as exc:
             duration_ms = (time.monotonic() - start) * 1000
             said = await self._failure(handle, exc)
@@ -2062,9 +2135,12 @@ class AsyncMCPManager:
                 starts enough time to fetch the package before the default
                 read timeout fires.
         """
+        if handle.read_lock.retired:
+            raise _NotSent("MCP server settings changed before dispatch")
         request = _jsonrpc_request(method, params)
         raw = json.dumps(request) + "\n"
         handle.in_flight += 1
+        handle.sending += 1
         handle.called_at = time.monotonic()
         try:
             if handle.transport == "stdio":
@@ -2076,6 +2152,9 @@ class AsyncMCPManager:
             return handle.mask.tools(result) if method == "tools/list" else handle.mask(result)
         finally:
             handle.in_flight -= 1
+            handle.sending -= 1
+            if handle.read_lock.retired and not handle.sending:
+                handle.drained.set()
 
     @staticmethod
     def _resolve_timeout(
@@ -2554,7 +2633,9 @@ class UnifiedToolExecutor:
 
     # ── MCP server lifecycle (delegates to AsyncMCPManager) ─────────
 
-    async def connect_server(self, server_config: dict[str, Any], *, root: Path | None = None) -> int:
+    async def connect_server(
+        self, server_config: dict[str, Any], *, root: Path | None = None, automatic: bool = False,
+    ) -> int:
         """Connect a single MCP server and register its tools.
 
         The manager starts a workspace-bound server (filesystem MCP) on the
@@ -2576,10 +2657,13 @@ class UnifiedToolExecutor:
         except Exception as exc:  # noqa: BLE001 -- the server still connects
             logger.debug("[Unified] workspace MCP rebind not installed: %s", exc)
 
-        pinned = {"root": root} if root is not None else {}
+        options: dict[str, Any] = {"root": root} if root is not None else {}
         if revision != revisions.get(name):
             return 0
-        return await self._mcp.connect_from_config([dict(server_config)], **pinned)
+        # Boot and rebind skip stopped servers. A direct Start lets retries resume.
+        if not automatic and name in getattr(self._mcp, "stopped", ()):
+            options["restart_stopped"] = True
+        return await self._mcp.connect_from_config([dict(server_config)], **options)
 
     def list_servers(self) -> list[dict[str, Any]]:
         """Return status info for all managed MCP servers."""
