@@ -199,7 +199,9 @@ def universal_backup(mem, monkeypatch):
     monkeypatch.setattr(universal, "_alert_on_backup_gaps", lambda *a, **k: None)
     universal.perform_universal_backup(trigger="test")
     generation = next(p for p in base.iterdir() if (p / "manifest.json").is_file())
-    return ids, generation
+    yield ids, generation
+    for name in (".env", "kazma.yaml"):  # beside the folders of every other test
+        (mem.dir.parent / name).unlink()
 
 
 def _restore(tmp_path, monkeypatch, generation: Path):

@@ -64,7 +64,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import statistics
 import subprocess
 import sys
@@ -83,6 +82,8 @@ FIXTURES = ROOT / "tests" / "fixtures" / "memory_bench"
 for _pkg in ("kazma-core", "kazma-gateway", "kazma-ui", "kazma-cli", "kazma-tui", "kazma-skills"):
     if str(ROOT / _pkg) not in sys.path:
         sys.path.insert(0, str(ROOT / _pkg))
+
+from kazma_core.memory.benchmark import has_arabic_letter as _arabic  # noqa: E402
 
 #: The query instruction Qwen3-Embedding, Harrier and e5-instruct document
 #: for retrieval (their cards' web-search task; Qwen3's ST prompt has no
@@ -187,9 +188,6 @@ _SIDE_FILES = ("*.json", "*.txt", "*.model", "*.jinja", "tokenizer*", "1_Pooling
 #: The short texts timed one at a time (recall embeds one question a turn).
 _SHORT = ("What is my cat called?", "شنو اسم قطوتي؟", "ما اسم قطتي؟", "Which doctor do I see?",
           "منو الدكتور اللي أراجعه؟", "من الطبيب الذي أراجعه؟")
-
-_ARABIC = re.compile("[\u0600-\u06ff]")
-
 
 def slug(model: str) -> str:
     """A folder name for *model*."""
@@ -406,7 +404,7 @@ def _main_set(embedder: Any = None) -> dict[str, Any]:
         report = benchmark.run_benchmark(data, keep_results=True)
     meaning = {}
     for script in ("en", "ar"):
-        got = [r for qid, r in ranks.items() if bool(_ARABIC.search(texts.get(qid, ""))) == (script == "ar")]
+        got = [r for qid, r in ranks.items() if _arabic(texts.get(qid, "")) == (script == "ar")]
         meaning[script] = {"questions": len(got), "top1": _rate(sum(1 for r in got if r == 1), len(got)),
                            "top5": _rate(sum(1 for r in got if r <= 5), len(got)),
                            "mrr": round(statistics.fmean(1 / r for r in got), 4) if got else 0.0}
@@ -414,7 +412,7 @@ def _main_set(embedder: Any = None) -> dict[str, Any]:
     by_script: dict[str, Any] = {}
     for script in ("en", "ar"):
         rows = [r for r in benchmark._all_results(report)
-                if bool(_ARABIC.search(texts.get(r["id"], ""))) == (script == "ar")]
+                if _arabic(texts.get(r["id"], "")) == (script == "ar")]
         answerable = [r for r in rows if "rr" in r]
         abstain = [r for r in rows if r["category"] == "abstain"]
         by_script[script] = {
@@ -480,14 +478,14 @@ def _asked_calls(calls: list[dict[str, Any]], embedder: Any) -> Iterator[None]:
         result = original(conn, question, **kw)
         q = np.asarray(embedder.vector("query", question), dtype=np.float32)
         ranked = []
-        for row in conn.execute(f"SELECT subject, predicate, object, embedding FROM beliefs "  # noqa: S608  # nosec B608 - a fixed predicate
+        for row in conn.execute(f"SELECT subject, object, embedding FROM beliefs "  # noqa: S608  # nosec B608 - a fixed predicate
                                 f"WHERE tenant_id = ? AND {BELIEF_ACTIVE_SQL}", (BENCH_TENANT,)):
             blob = row["embedding"]
             if not blob or len(blob) != q.size * 4:
                 continue
             v = np.frombuffer(bytes(blob), dtype="<f4")
             cos = float(v @ q / ((np.linalg.norm(v) * np.linalg.norm(q)) or 1.0))
-            ranked.append((cos, f"{row['subject']} {row['predicate']} {row['object']}"))
+            ranked.append((cos, (row["subject"], row["object"])))
         ranked.sort(key=lambda x: -x[0])
         calls.append({"question": question, "shown": len(result.beliefs), "ranked": ranked})
         return result
@@ -561,7 +559,8 @@ def _told_summary(rows: list[dict[str, Any]], calls: list[dict[str, Any]]) -> di
             if r["size"] not in ranks:
                 continue
             value = values.get((r["told"], r["question"]))
-            place = next((i + 1 for i, (_cos, text) in enumerate(c["ranked"]) if value and value in text), None)
+            place = next((i for i, (_, (subject, obj)) in enumerate(c["ranked"], 1)
+                          if subject == "user" and value and value in obj), None)
             ranks[r["size"]].append(place or 999)
         by_way[way] = {
             "asked": len(pairs), "found": len(found),
@@ -1115,7 +1114,7 @@ def _drift(st: Any, scale: float, match_rate: float | None = None) -> dict[str, 
     for label, pairs in (("same_session", same), ("other_session", other)):
         for way in ("en", "ar"):
             sets[f"{label}/{way}"] = [1.0 - float(np.dot(vecs[a], vecs[b])) for a, b in pairs
-                                      if bool(_ARABIC.search(a + b)) == (way == "ar")]
+                                      if _arabic(a + b) == (way == "ar")]
     pooled = [d for dists in sets.values() for d in dists]
     fitted = None
     if match_rate is not None and pooled:

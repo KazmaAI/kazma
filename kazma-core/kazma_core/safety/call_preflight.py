@@ -32,6 +32,7 @@ from typing import Any
 
 from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS, GIT_CHANGES
 from kazma_core.safety.install_edits import INSTALL_DOORS
+from kazma_core.safety.outside_text_fetch import FETCH_URL_FIELDS
 from kazma_core.spaces.install_paid import INSTALL_PAID_TOOLS
 
 #: The tools that start the native browser on their first call
@@ -64,12 +65,37 @@ async def browser_refusal() -> str | None:
     return await asyncio.to_thread(launch_refusal)
 
 
+def address_refusal(name: str, args: dict[str, Any]) -> str | None:
+    """Why the address this call names is never opened, or None: the tools' own check,
+    on the text alone (a name only a lookup can judge is left to the tool)."""
+    from kazma_core.security import ssrf
+    for field in FETCH_URL_FIELDS.get(name, ()):
+        raw = str(args.get(field) or "").strip()
+        a_file = name == "analyze_image" and not raw.lower().startswith(("http://", "https://"))
+        if not raw or a_file or (name in BROWSER_TOOLS and raw.lower() == "about:blank"):
+            continue
+        try:
+            ssrf.validate_url(ssrf.web_address(raw), look_up=False)
+        except ValueError as exc:  # SSRFError is one
+            from kazma_core.agent.tool_registry import get_tool_registry
+
+            made = ("design_to_image makes a picture of a page you wrote"
+                    if get_tool_registry().get_tool("design_to_image") else
+                    "send_file gives the user a file you made")
+            return f"{name} refused: {str(exc).rstrip('.')}. It opens public web pages only; {made}."
+    return None
+
+
 #: ``user_text`` left out: the tool registry is asking (for the swarm bus,
 #: the IDE and ``kazma mcp``), not the chat graph, which always passes the
 #: person's latest message (``graph_tool_worker._refuse_unrunnable_calls``;
 #: ``tests/test_install_edits_refused.py`` holds that it does). A change to
 #: Kazma's own install is approved only on a chat's card (``safety/install_edits``).
 _ASKED_BY_THE_REGISTRY: Any = object()
+
+
+class ArgumentRefusal(str):
+    """A refusal over what the call asks for: the model, or a pre-tool hook, can still put it right."""
 
 
 async def call_refusal(name: str, arguments: Any, *, user_text: Any = _ASKED_BY_THE_REGISTRY) -> str | None:
@@ -81,6 +107,25 @@ async def call_refusal(name: str, arguments: Any, *, user_text: Any = _ASKED_BY_
     chat = user_text is not _ASKED_BY_THE_REGISTRY
     said = user_text if chat else None
     args = arguments if isinstance(arguments, dict) else {}
+    return await _policy_refusal(name, args, said, chat=chat) or await _argument_refusal(name, args, chat=chat)
+
+
+async def _argument_refusal(name: str, args: dict[str, Any], *, chat: bool) -> ArgumentRefusal | None:
+    why = address_refusal(name, args)
+    if name in FILE_PATHS:
+        from kazma_core.safety.file_preflight import path_refusal
+        why = await asyncio.to_thread(path_refusal, str(args.get("path") or ""))
+    elif name == "computer_use":
+        from kazma_core.tools.computer_use import computer_use_enabled
+        why = why if computer_use_enabled() else "computer_use is disabled (KAZMA_COMPUTER_USE=0)."
+    elif chat:  # the graph's worker asks this one, the registry does not
+        from kazma_core.agent.raw_document_guard import raw_document_refusal
+        why = why or raw_document_refusal(name, args)
+    return ArgumentRefusal(why) if why else None
+
+
+async def _policy_refusal(name: str, args: dict[str, Any], said: Any, *, chat: bool) -> str | None:
+    """What the policy or this host refuses, whatever a hook would change: asked first."""
     if name in INSTALL_PREFLIGHT_TOOLS:
         from kazma_core.safety.install_edits import preflight_install_refusal
 
@@ -215,6 +260,8 @@ OWN_MEMORY_ASKS = frozenset({"memory_forget_mentions"})
 ALWAYS_ASK_TOOLS = frozenset({*ALWAYS_HITL_TOOLS, "request_path_access"}) - OWN_MEMORY_ASKS - GIT_CHANGES
 
 FILE_CHECKS = frozenset({"file_write", "python_exec", "code_exec", "document_import", "convert_document"})
+#: The tools whose ``path`` is asked of the path policy before a card.
+FILE_PATHS = frozenset({"file_write", "file_append", "file_apply_patch"})
 
 
 def needs_preflight(name: str) -> bool:
@@ -225,5 +272,5 @@ def needs_preflight(name: str) -> bool:
 PREFLIGHT_TOOLS = frozenset({
     "shell_exec", *BROWSER_TOOLS, *INSTALL_PAID_TOOLS, *OUTBOUND_CHECKED, *X_PUBLISH_TOOLS,
     "github_follow", "github_unfollow", *INSTALL_PREFLIGHT_TOOLS, "request_path_access",
-    "file_restore", *FILE_CHECKS,
+    "file_restore", *FILE_CHECKS, *FILE_PATHS, *FETCH_URL_FIELDS,
 })

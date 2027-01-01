@@ -218,7 +218,7 @@ def swarm_world(monkeypatch, tmp_path):
     import kazma_core.swarm.bus as bus_mod
     import kazma_core.swarm.engine as engine_mod
     import kazma_core.swarm.worker_dispatch as wd
-    from kazma_core.agent.tool_builtins.system import register_system_tools
+    from kazma_core.agent.tool_builtins.system import _pending_dispatch_tasks, register_system_tools
     from kazma_core.swarm import SwarmConfig, SwarmEngine, TaskStore
 
     keep_models_out(monkeypatch)
@@ -243,6 +243,10 @@ def swarm_world(monkeypatch, tmp_path):
     monkeypatch.setattr(engine_mod, "_swarm_engine", engine)
 
     async def settle() -> None:
+        # dispatch_swarm answers before its run counts as an active task.
+        here = asyncio.get_running_loop()
+        runs = [run for run in _pending_dispatch_tasks if run.get_loop() is here]
+        await asyncio.wait_for(asyncio.gather(*runs, return_exceptions=True), 30)
         for _ in range(250):
             if not engine.list_active_tasks():
                 break

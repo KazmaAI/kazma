@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 __all__ = ["encode_vector", "index_remotely", "write_local_vector"]
 
 
-def encode_vector(text: str, *, embedder: Any = None) -> list[float] | None:
+def encode_vector(text: str, *, embedder: Any = None, local_model: str | None = None) -> list[float] | None:
     """The shared embedder's vector for *text*, or None (no embedder, an
     empty text, a failed call). Call it with no transaction open. *embedder*
     is one already loaded (the rebuild and repair passes hold theirs)."""
@@ -43,7 +43,8 @@ def encode_vector(text: str, *, embedder: Any = None) -> list[float] | None:
         from kazma_core.memory.embedder import get_embedder
 
         emb = get_embedder()
-    if emb is None:
+    from kazma_core.memory.local_model import may_embed
+    if emb is None or not may_embed(local_model, emb):
         return None
     try:
         vec = emb.encode(body)

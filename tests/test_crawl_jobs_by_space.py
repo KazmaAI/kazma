@@ -494,7 +494,8 @@ def test_space_request_history(world, monkeypatch):
     w = world
     monkeypatch.setenv("KAZMA_ACQUISITION_MODE", "local_first_with_remote_fallback")
     monkeypatch.setenv("KAZMA_ACQUISITION_REMOTE_PROVIDERS", "jina")
-    monkeypatch.setattr(origins.origin_scheduler(), "snapshot", lambda: dict(active=8756021, waiting=0, cooling=0))
+    busy = dict(origins.origin_scheduler().snapshot(), active=8756021, waiting=0, cooling=0)
+    monkeypatch.setattr(origins.origin_scheduler(), "snapshot", lambda: busy)
     with monkeypatch.context() as before, accounting.remote_scope(w["member_job"]):
         before.setattr(scope, "_enforced", False)
         accounting.reserve("jina", "c" * 24)  # a receipt from before Spaces

@@ -52,6 +52,7 @@ __all__ = [
     "parse_hard_constraints",
     "extract_active_attachments",
     "extract_latest_user_text",
+    "count_latest_user_pictures",
     "format_working_memory_anchor",
     "filter_tools_for_constraints",
     "is_tool_allowed_under_constraints",
@@ -601,10 +602,13 @@ def latest_turn_priority_note(
     topic_shift: bool = False,
     focus: str = "",
     blanks: list[str] | None = None,
+    pictures: int = 0,
 ) -> str:
     """System note so the model does not pivot to an old recalled topic.
     *blanks* are template blanks the message still holds
-    (:func:`unfilled_blanks`): the model asks for them before it acts."""
+    (:func:`unfilled_blanks`): the model asks for them before it acts.
+    *pictures* is the number of images shown directly in the latest user
+    message (:func:`count_latest_user_pictures`)."""
     base = (
         "LATEST USER MESSAGE PRIORITY: Your job this turn is to fulfill the "
         "user's *most recent* message. Recalled memory and earlier chat are "
@@ -612,6 +616,19 @@ def latest_turn_priority_note(
         "recalled topic (e.g. reminders, quota resets, prior tools) when the "
         "latest message is about something else."
     )
+    if pictures > 0:
+        if pictures == 1:
+            base += (
+                " The user's message shows 1 picture to you directly: look at "
+                "it and answer from what you see; it is not a file in the "
+                "workspace, and no tool or code is needed to open it."
+            )
+        else:
+            base += (
+                f" The user's message shows {pictures} pictures to you directly: "
+                "look at them and answer from what you see; they are not files "
+                "in the workspace, and no tool or code is needed to open them."
+            )
     if blanks:
         shown = "; ".join(b[:80] for b in blanks)
         base += (
@@ -1040,6 +1057,24 @@ def extract_latest_user_text(
             return "\n".join(parts).strip()
         return str(content or "").strip()
     return ""
+
+
+def count_latest_user_pictures(messages: list[dict[str, Any]] | None) -> int:
+    """Count ``image_url`` parts in the most recent user message only."""
+    if not messages:
+        return 0
+    for m in reversed(messages):
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        content = m.get("content")
+        if not isinstance(content, list):
+            return 0
+        return sum(
+            1
+            for p in content
+            if isinstance(p, dict) and p.get("type") == "image_url"
+        )
+    return 0
 
 
 def pin_read_only(state: dict[str, Any]) -> None:
@@ -1909,26 +1944,39 @@ def same_user_turn(last: Any, incoming: dict[str, Any]) -> bool:
 
 def _comparable(rows: list[Any] | None, ckpt: list[dict[str, Any]]) -> list[Any]:
     """The transcript *rows* that show whether turns are missing in *ckpt*: all,
-    or once ``/compact`` made it shorter on purpose (:data:`COMPACTED`), those
+    or once Kazma shortened it on purpose (:data:`COMPACTED`), those
     from the oldest question it kept. A turn without an id behind that one is a
-    quick command: no checkpoint holds it."""
+    quick command: no checkpoint holds it. In a chat from before turn ids that
+    question goes by its words, at the last place where the questions kept
+    follow each other."""
     from kazma_core.agent.steer import is_question
     from kazma_core.agent.turn_identity import COMPACTED, uid_of
 
     rows = [m for m in rows or [] if isinstance(m, dict)]
     if not any(m.get(COMPACTED) for m in ckpt):
         return rows
-    kept = next((m for m in ckpt if is_question(m)), {})
-    same = uid_of if uid_of(kept) else lambda m: m.get("content")
+    asked = [m for m in ckpt if is_question(m)]
+    if not asked:
+        return []
+    named = uid_of(asked[0])
+    key = uid_of if named else lambda m: m.get("content")
+    kept = [key(m) for m in asked]
+
+    def is_turn(m: dict[str, Any]) -> bool:
+        return bool(uid_of(m)) or not named and (
+            key(m) == kept[0] or not str(m.get("content") or "").startswith("/"))
+
+    turns = [(i, key(m)) for i, m in enumerate(rows) if is_question(m) and is_turn(m)]
+    starts = [n for n, (_i, said) in enumerate(turns) if said == kept[0]]
+    if not starts:
+        return []
+    start = next((n for n in reversed(starts)
+                  if [said for _i, said in turns[n:n + len(kept)]] == kept), starts[-1])
     out: list[Any] = []
-    counts = False
-    for m in rows:
+    counts = True
+    for m in rows[turns[start][0]:]:
         if is_question(m):
-            if same(m) == same(kept):
-                out = []
-                counts = True
-            else:
-                counts = bool(out and uid_of(m))
+            counts = is_turn(m)
         if counts:
             out.append(m)
     return out
@@ -1951,7 +1999,7 @@ async def build_turn_messages(
     Priority:
       1. Checkpoint history when it is the richest source (tool-aware)
       2. Session/UI fallback when checkpoint is empty OR thinner (restart gap),
-         counted from what ``/compact`` kept (:func:`_comparable`)
+         counted from what the last shortening kept (:func:`_comparable`)
       3. Earlier turns' notes dropped, this turn's system_messages prepended
          (``turn_notes``; the base prompt only when not already present)
       4. The new user message always last
