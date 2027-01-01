@@ -229,6 +229,9 @@ _SQL = re.compile(r'(?i:(?:alter|create) (?:user|role) ["\w]{1,60} with password
 _VARIABLE = re.compile(r"""\A(?:\s*+(?:cd\s|\$[A-Za-z]|[A-Z][a-z]+-[A-Z])(?:"[^"\n`$]*+(?<!\\)"|'[^'\n]*+'|[^"'\n;|&{}`(),])*+"""
                        r"""(?<!\\)[;\n])*+\s*+\$[A-Za-z][\w.:]*+\s*=\s*\Z""")
 _IN_ADDRESS = re.compile(r"""://[^\s'"`;|<>]*+\Z""")
+#: and what takes JSON with a blank in it between single quotes, which cmd and a program without a shell don't read.
+_TAKES_JSON = re.compile(r"""(?:\A|(?<!\^)[;&|\n])\s*+(?:curl|wget|https?|echo|printf|jq|gh|aws)\s"""
+                         r"""(?:"[^"]*+"|'[^']*+'|\\\r?\n|[^"'\n;&|])*+\Z""")
 _LOGIN = re.compile(rf"(?:\A|&&|\A{_QUIET}[^^]*(?<![\\`^,\r])(?:[&|]|\r?\n))(?:{_QUIET}{_PIECE}(?:{_PIECE})*+)?"
                     r"[^\S\n]*+(?:docker|podman)\s+login\s[^\n;|&<>()`'\"]*(?<=\s)(?:-p|--password)[ \t]+\Z")
 #: What a label is followed by that is surely no secret, so the card shows it: a value read from the environment by
@@ -359,6 +362,8 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
         return place.search(text, max(0, at - reach), at)
 
     path, inside = "/" in word, opened >= 0 and (code or text[opened] != "#")  # in code the words of a string or comment
+    mark = text[opened] if inside and not code else ""
+    begins = not mark or not opened or text[opened - 1].isspace()  # without a shell a quote counts at a word's start alone
     name = after(_NAME)
     named = bool(found["head"] and not found["member"] or name and _names_a_key(name["member"] or name["name"]))
     if after(_SIGN_IN) and text[cut:cut + 1] == "@" and (inside or not code):
@@ -370,9 +375,12 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     elif re.fullmatch(_LABEL, word):
         plain = False  # the name of a column or a variable: ``api_key=api_key``
     elif quoted and (inside or code) and after(_MEMBER):
-        plain = not path
+        plain = not path and (mark != "'" and begins or begins and (
+            text[at - 1] in ":\\" or bool(_TAKES_JSON.search(text, max(0, opened - 2_000), opened))))
     elif inside:
-        plain = bool(after(_AUTHORIZATION) or not path and (
+        # cmd reads no single quotes: what they hold is words of its own, and the last one ends with the quote
+        whole = not mark or text[at] != mark and (text[cut:cut + 1] == mark or mark == '"' and begins)
+        plain = whole and bool(after(_AUTHORIZATION) or not path and (
             (after(_CONNECTION) if code else after(_SETTING)) or after(_CURL_HEADER) or after(_IN_CODE) and text[opened] == "#"
             or _PHRASE.fullmatch(text, opened + 1, at) or _SQL.fullmatch(text, opened + 1, at)))
     elif code:
