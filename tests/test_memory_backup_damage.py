@@ -114,6 +114,17 @@ def test_twelve_nights_with_damaged_memories(nights):
     assert nights.run() == "completed" and nights.keys()[-1] == "memory.file_whole"
 
 
+def test_the_copy_it_names_has_a_whole_index_too(nights):
+    """The newest that restores has the damaged index: after a return to it, nothing new could be saved."""
+    nights.run(3)
+    whole = _copies()[0]
+    _damage(nights.live, "index page")
+    nights.run(4)
+    _damage(nights.live, "facts")
+    assert nights.run() == "incomplete" and nights.keys()[-1] == "memory.file_damaged"
+    assert _names_the_way(nights.told[-1][1], whole)
+
+
 @pytest.mark.parametrize("what", ["shared", "header", "names"])
 def test_a_file_damaged_otherwise_is_left_alone(nights, what):
     nights.run()

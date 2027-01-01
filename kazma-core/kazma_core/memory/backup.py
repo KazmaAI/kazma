@@ -169,7 +169,7 @@ def _after_a_bad_copy(dest: Path, written: _BackupResult) -> None:
     if known_damaged(live.name):
         written.found = DAMAGED
         copies = _copies()
-        good = _keepers([copy for copy in copies if not known_damaged(copy.name)])[0]
+        good = _keepers([copy for copy in copies if not known_damaged(copy.name)])[1]
         written.last_whole = _made(good)
         if good:
             gone = copies[:copies.index(good)]
@@ -286,8 +286,11 @@ def prune_old_backups(*, retention: int = _DEFAULT_RETENTION) -> int:
         # Sort by mtime descending; keep newest `retention`, delete the rest
         files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         first, whole, unread = _keepers(_copies()) if prefix == state else (None, None, [])
+        unread = [path for path in unread if path not in files[:retention]]
+        if len(unread) > retention:  # the whole one may be the newest of them, or among the oldest
+            unread = unread[:retention - retention // 2] + unread[len(unread) - retention // 2:]
         for stale in files[retention:]:
-            if stale in (first, whole, *unread[-retention:]):
+            if stale in (first, whole, *unread):
                 continue
             try:
                 stale.unlink()
