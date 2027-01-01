@@ -59,7 +59,7 @@ def _requested(dist: metadata.Distribution, name: str, marked: set[str]) -> bool
         (folder / "REQUESTED").lstat()
     except FileNotFoundError:
         return False
-    return name not in marked or (dist.read_text("INSTALLER") or "").strip() != "uv"
+    return name not in marked or ((by := folder / "INSTALLER").exists() and by.read_text(encoding="utf-8").strip()) != "uv"
 
 
 def plan(root: Path) -> _Plan:
