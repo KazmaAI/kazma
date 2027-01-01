@@ -22,8 +22,11 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from packaging.requirements import Requirement
 from packaging.version import Version
@@ -84,6 +87,36 @@ def test_every_advisory_has_a_floor_at_its_fix():
         "pyproject.toml lets an install keep a version OSV has an advisory for. Raise the "
         "floor (in the group that brings the package in) or review it in "
         "dependency_scanner.REVIEWED_ADVISORIES:\n  " + "\n  ".join(problems))
+
+
+def test_recording_distinguishes_unread_details_from_no_fix(tmp_path, monkeypatch, capsys):
+    from kazma_core.security import dependency_scanner
+    from scripts import record_osv_advisories as recorder
+
+    fixture = tmp_path / "advisories.json"
+    old = {"package": "demo", "version": "1", "vuln_id": "old", "fixed_version": "2"}
+    fixture.write_text(json.dumps({"advisories": [old]}), encoding="utf-8")
+    notices = [SimpleNamespace(**{**old, "vuln_id": name, "fixed_version": None}, details_read=read)
+               for name, read in (("old", False), ("unread", False), ("no-fix", True))]
+    # Before the scanner exposed the flag, only the details themselves
+    # could prove a successful read. An ID alone cannot.
+    notices.extend(SimpleNamespace(package="demo", version="1", vuln_id=name, fixed_version=None,
+                                  summary=summary)
+                   for name, summary in (("unknown", ""), ("known", "Advisory summary")))
+    monkeypatch.setattr(recorder, "FIXTURE", fixture)
+    monkeypatch.setattr(recorder, "_installed", lambda python: [("demo", "1")])
+    monkeypatch.setattr(sys, "argv", ["record_osv_advisories"])
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(dependency_scanner, "_audit_packages",
+                        AsyncMock(return_value=SimpleNamespace(vulnerabilities=notices)))
+    assert recorder.main() == 0
+    rows = {r["vuln_id"]: r for r in json.loads(capsys.readouterr().out)["advisories"]}
+    assert rows["unread"]["details_read"] is False
+    assert rows["no-fix"]["details_read"] is True
+    assert rows["unknown"]["details_read"] is None
+    assert rows["known"]["details_read"] is True
+    assert rows["old"]["fixed_version"] == "2"
+    assert rows["old"]["details_read"] is False
 
 
 def test_the_recording_names_what_live_ran():

@@ -28,9 +28,3 @@ divisions:
     denied_mcp_servers:
       - "oil-pricing-api"
       - "booking-engine"
-
-cross_division_rules:
-  require_explicit_approval: true
-  max_approval_duration_hours: 24
-  notify_admins: true
-  audit_all_access: true

@@ -57,6 +57,7 @@ __all__ = [
     "LIST_SHOW_QUESTION",
     "MATCH_TEXT_CHARS",
     "MEMORY_READ_PAGE",
+    "MEMORY_SEARCH_CHARS",
     "MEMORY_SHOW_ANSWER",
     "MEMORY_SHOW_MAX",
     "MEMORY_SHOW_QUESTION",
@@ -198,6 +199,10 @@ ANSWER_WITHIN_S = 300
 MEMORY_SHOW_MAX = 1500
 MEMORY_SHOW_QUESTION = 600
 MEMORY_SHOW_ANSWER = 900
+
+#: Compact JSON for memory_search. Leave room below the graph's 32,000
+#: characters for the data fence, search notices and the omitted count.
+MEMORY_SEARCH_CHARS = 24_000
 
 #: ``memory_read``: one page of a memory's text.
 MEMORY_READ_PAGE = 8000

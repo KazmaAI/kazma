@@ -33,6 +33,14 @@ def bounds():
 FILLER = "We talked about the weather and the traffic on the way to work that morning. " * 12
 
 
+def test_block_token_percentile(bounds):
+    from scripts.turn_prompt_tokens import tokens
+
+    blocks = ["a" * 2200, "ذاكرة " * 330]
+    rows = [{"chars": len(b), "tokens": tokens(b), "left_out": 0} for b in blocks]
+    assert bounds._sizes(rows)["tokens_p95"] == max(map(tokens, blocks)) == tokens(blocks[1])
+
+
 def test_focus_keeps_the_stretch_with_the_question_words(bounds):
     text = FILLER + "My sister's new apartment is in Lisbon, near the river."
     terms = set(bounds._words("Where is my sister's apartment?"))

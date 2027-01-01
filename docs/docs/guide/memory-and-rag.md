@@ -716,7 +716,8 @@ which hold the memory mirror's tables when memory has a Postgres copy),
 Postgres's archived write-ahead log and base backups and their offsite
 copies, Neo4j's own transaction logs when Neo4j holds the memory graph (two
 days by default), migration bundles until you delete them, the copy kept
-before an embedding rebuild, the copies the operator's repair scripts keep
+before an embedding rebuild, a damaged memory file a restore replaced
+(`backups/memory_state.db.broken`, with its write-ahead log beside it as `memory_state.db.broken-wal`; one is kept, and the next restore over a broken file replaces it), the copies the operator's repair scripts keep
 before they change the database (`memory_state.db.pre_entity_key`,
 `memory_state.db.pre_relabel`, `memory_state.db.pre_reopen`, until removed; a
 migration never carries them), volume archives from uninstall (`volume-*.tar`, until removed),

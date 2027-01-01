@@ -40,6 +40,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -260,11 +261,43 @@ async def _replay_into(item: dict, rounds: dict, tmp: Path, counts: dict) -> dic
         stats["deep" if ok else "deep_failed"] += 1
     stats.update(await asyncio.to_thread(pilot.store_counts, db))
     stats.update(counts, seconds=round(time.monotonic() - started))
-    for path in (db, ops):
-        for suffix in ("-wal", "-shm"):
-            await asyncio.to_thread((tmp.parent / (path.name + suffix)).unlink, missing_ok=True)
-        await asyncio.to_thread(path.replace, tmp.parent / path.name)
+    await asyncio.to_thread(_publish, db, ops)
     return stats
+
+
+def _publish(*stores: Path) -> None:
+    """Finish both stores and reserve both destinations before changing either."""
+    for path in stores:
+        with closing(pilot._connect(str(path))) as conn:
+            if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                raise OSError(f"{path} is open, checkpoint failed")
+    with ExitStack() as handles:
+        targets = [path.parent.parent / path.name for path in stores]
+        for target in targets:
+            for suffix in ("", "-wal", "-shm"):
+                old = Path(str(target) + suffix)
+                try:
+                    if sys.platform == "win32":
+                        import _winapi
+                        handle = _winapi.CreateFile(str(old), 0x80000000, 0, 0, 3, 0, 0)
+                        handles.callback(_winapi.CloseHandle, handle)
+                    else:
+                        import fcntl
+                        import signal
+                        # A write lease also detects idle SQLite connections.
+                        file = handles.enter_context(old.open("r+b"))
+                        fcntl.fcntl(file, getattr(fcntl, "F_SETSIG", 10), signal.SIGURG)  # Linux, ignore lease breaks
+                        fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise OSError(f"{old} is open or cannot be reserved") from exc
+        if sys.platform == "win32":
+            handles.close()  # Windows refuses replacement even with our own handle open.
+        for path, target in zip(stores, targets, strict=True):
+            path.replace(target)
+            for suffix in ("-wal", "-shm"):
+                Path(str(target) + suffix).unlink(missing_ok=True)
 
 
 def _one(qid: str) -> tuple[str, dict[str, Any]]:
