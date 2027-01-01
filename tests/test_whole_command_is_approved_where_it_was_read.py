@@ -188,6 +188,7 @@ def test_nothing_is_approved_when_the_record_cannot_be_read(chat, monkeypatch): 
     _bodies, _ident, _pressed = chat.card("telegram", LATE)
     place, broken = chat.place("telegram"), Mock(side_effect=sqlite3.OperationalError("locked"))
     assert whole_command.was_shown(LATE, "telegram:4242", place) and not hitl_gates.note_shown_whole("another", "x")
+    assert whole_command.was_shown({**LATE, "interrupt_id": ""}, "telegram:4242", place) is False, "a card of no record"
     monkeypatch.setattr(hitl_gates, "gate_for", broken)
     assert whole_command.was_shown(LATE, "telegram:4242", place) is False
 

@@ -187,6 +187,7 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
             async with asyncio.timeout(_PARTS_S):
                 outcome = await _all_arrived(manager, parts)
                 if outcome == "not_sent" and parts[-1].attachments:  # refused: as messages, when they are enough
+                    _PART_IDS.get(gate, []).clear()  # the file is no part of it any more
                     parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, most, mark, file=False)
                     why = why if parts else say_key("gateway.hitl.whole_file_refused", lang)
                     outcome = await _all_arrived(manager, parts) if parts else outcome
