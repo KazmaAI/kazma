@@ -930,9 +930,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
     },
+    "settings.restore_enter_for": {
+        "en": "Enter {key} again for {address}.",
+        "ar": "أعد إدخال {key} للعنوان {address}.",
+    },
     "settings.restore_key_address": {
-        "en": "The key set here may be for another address. Both stay as they are now; to change them, use Settings.",
-        "ar": "قد يكون المفتاح المضبوط هنا لعنوان آخر. يبقى الاثنان كما هما الآن، ولتغييرهما استخدم الإعدادات.",
+        "en": "Skipped {address}. To use this destination, set it in Settings and enter its key there.",
+        "ar": "تم تخطي {address}. لاستخدام هذا العنوان، اضبطه في الإعدادات وأدخل مفتاحه هناك.",
     },
     "settings.migrate.state_failed": {
         "ar": "تعذّر حذف جلسات التثبيت السابق وموافقاته من الإعدادات المستوردة، فتوقف الاستيراد",

@@ -1561,7 +1561,7 @@ class ConfigStore(_ChangeNotices):
         if not _CARRIED_POINTERS.get():
             try:
                 note_saved(self, keys)
-            except Exception:  # the write has committed, as for a listener
+            except (*_move_errors(), ArithmeticError, AttributeError, ImportError):  # the save has committed
                 logger.warning("[ConfigStore] Where a saved key is used could not be written down; "
                                "a restore may ask for that key again", exc_info=True)
         super()._announce(keys)

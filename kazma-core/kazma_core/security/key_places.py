@@ -191,8 +191,8 @@ def note_saved(store: Any, keys: Iterable[str] | None) -> None:
     concerned = [key for key in keys or () if key in ENTRIES or key.startswith(_PROFILES) or group_of(key)]
     from kazma_core.security.vault import get_vault
 
-    if concerned and not _FILES_ROWS.get() and (vault := get_vault()) is not None:
-        vault.note_places(_places(store, concerned))
+    if concerned and not _FILES_ROWS.get() and (places := _places(store, concerned)) and (vault := get_vault()) is not None:
+        vault.note_places(places)
 
 
 def note_at_start(store: Any) -> None:

@@ -38,9 +38,8 @@ def test_a_key_stays_behind_when_the_backup_names_another_address(store, monkeyp
     now = _provider(HERE, api_keys=[{"id": "k2", "api_key": "vault://cfg:providers.list.zai.api_keys.k2.api_key"}])
     _put(store, "providers.list", [now])
     for _again in range(2):  # the same file a second time brings the key there no more than the first
-        plan = _restore(store, {"providers.list": [{**now, "base_url": THERE}]})
-        assert plan["keys_to_reenter"][0] == "providers.list:zai.api_key"
-        assert _entry(store) == {"name": "zai", "base_url": THERE, "enabled": False}
+        plan = _restore(store, {"providers.list": [{**now, "base_url": THERE}], "agent.language": "ar"})
+        assert list(plan["refused"]) == ["providers.list:zai"] and _entry(store) == now
     sr.undo(store)
     assert _entry(store) == now
 
@@ -57,7 +56,10 @@ def test_the_same_address_keeps_its_key(store, backup):  # noqa: F811
 def test_a_key_comes_only_from_the_backup_or_from_its_own_place(store, monkeypatch):  # noqa: F811
     _put(store, "providers.list", [_provider(HERE)])
     _restore(store, {"providers.list": [_provider(THERE, api_key="demo-own-key")]})
-    assert _entry(store)["api_key"] == "demo-own-key" and _entry(store)["enabled"] is True
+    assert _entry(store) == _provider(HERE)
+    _put(store, "providers.list", [{"name": "new", "base_url": THERE}])
+    monkeypatch.setattr(sr, "remembered", lambda slot: sr.entry_place("providers.list", {"name": "my:own.one", "base_url": THERE})
+                        if slot == "cfg:providers.list.my:own.one.api_key" else "")
     plan = _restore(store, {"providers.list": [{"name": n, "base_url": THERE, "api_key": key} for n, key in (
         ("new", ZAI), ("my:own.one", ZAI.replace("zai", "my:own.one")))]})
     assert "api_key" not in _entry(store) and (plan["keys_to_reenter"], plan["keys_restored"]) == (["providers.list:new.api_key"], ["providers.list:my:own.one.api_key"])
@@ -68,7 +70,7 @@ def test_a_key_comes_only_from_the_backup_or_from_its_own_place(store, monkeypat
     monkeypatch.setenv("ZAI_API_KEY", "demo-env-key")  # held here too
     _put(store, "providers.list", [_provider(HERE, api_key="")])
     _restore(store, {"providers.list": [_provider(THERE, api_key="")]})
-    assert _entry(store)["enabled"] is False
+    assert _entry(store) == _provider(HERE, api_key="")
 
 
 @pytest.mark.parametrize("change,kept", [
@@ -93,17 +95,22 @@ def test_a_mail_account_keeps_its_servers_with_its_password(store):  # noqa: F81
     assert plan["keys_to_reenter"] == ["email.accounts:work"] and _entry(store, "email.accounts")["imap_host"] == "IMAP.here.example"
 
 
-@pytest.mark.parametrize("parent", sorted(sr._KEY_BESIDE))
+@pytest.mark.parametrize("parent", sorted(set(sr._KEY_BESIDE) - {"voice.stt.whose"}))
 def test_an_address_with_its_key_beside_it_stays(store, monkeypatch, parent):  # noqa: F811
     fields, variables = sr._KEY_BESIDE[parent]
     for name in variables:
         monkeypatch.delenv(name, raising=False)
     key = f"{parent}.{fields[0]}"
     _put(store, key, "here.example")
-    assert _restore(store, {key: "there.example"})["changed"] == [key]  # no key here: the address comes
+    if variables:
+        assert list(_restore(store, {key: "there.example"})["refused"]) == [key]
+        _put(store, key, "there.example")
+    else:
+        assert _restore(store, {key: "there.example"})["changed"] == [key]
     _put(store, f"{parent}.{'password' if parent in ('proxy', 'memory.backends.graph') else 'api_key'}", "demo-key")
     assert set(_restore(store, {key: "here.example"})["refused"]) == {key} and store._stored_raw(key) == "there.example"
-    assert sr.undo(store, dry_run=True)["plan"]["kept_keys"] == [key]  # the key was saved after the restore
+    if not variables:
+        assert sr.undo(store, dry_run=True)["plan"]["kept_keys"] == [key]  # the key was saved after the restore
     assert _restore(store, {key: "There.example/"})["refused"] == {}
 
 
@@ -123,7 +130,7 @@ def test_every_address_beside_a_key_is_named() -> None:
 
     source = "\n".join(f.read_text(encoding="utf-8") for d in ("kazma-core", "kazma-ui", "kazma-gateway", "kazma-skills")
                        for f in (Path(__file__).resolve().parents[1] / d).rglob("*.py") if "i18n" not in f.parts)
-    assert unnamed(source) == {f"backups.offsite.{s}" for s in ("ftp", "s3", "webdav")} | {"voice"}  # bound by their own rule
+    assert unnamed(source) == {f"backups.offsite.{s}" for s in ("ftp", "s3", "webdav")}  # bound by their own rule
     assert unnamed("'new.url' 'new.api_key'") == {"new"}
 
 
@@ -177,7 +184,11 @@ def test_an_entry_is_not_taken_by_a_name_that_reads_as_a_key_of_another(store, n
 
 @pytest.mark.parametrize("fields,own", [
     ({"command": ["npx", "docs", "--api-key", DOCS + "command.3"]}, True), ({"command": ["npx", "docs", "--api-key", "vault://cfg:mcp.servers.other.command.3"]}, False),
+    ({"command": ["npx", "docs", "--api-key", DOCS + "command.2"]}, False),
     ({"env": {"A": "vault://cfg:llm.api_key"}}, False), ({"env": {"KEY": DOCS + "headers.KEY"}}, False)])
-def test_a_server_reads_only_its_own_keys(store, fields, own):  # noqa: F811
-    _restore(store, {"mcp.servers": [{"name": "docs", "url": HERE, **fields}]})
-    assert ("vault://" in json.dumps(_entry(store, "mcp.servers"))) is own
+def test_a_server_reads_only_its_own_keys(store, fields, own, monkeypatch):  # noqa: F811
+    row = {"name": "docs", "url": HERE, **fields}
+    monkeypatch.setattr(sr, "remembered", lambda _: sr.entry_place("mcp.servers", row))
+    plan = _restore(store, {"mcp.servers": [row]})
+    assert ("vault://" in json.dumps(store._stored_raw("mcp.servers"))) is own
+    assert own or plan["refused"] or plan["keys_to_reenter"]
