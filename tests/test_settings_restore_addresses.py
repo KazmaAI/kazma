@@ -109,7 +109,7 @@ def test_an_address_with_its_key_beside_it_stays(store, monkeypatch, parent):  #
         assert list(_restore(store, {key: "there.example"})["refused"]) == [key]
         _put(store, key, "there.example")
     else:
-        assert _restore(store, {key: "there.example"}, opens=False)["changed"] == [key]
+        assert _restore(store, {key: "there.example"})["changed"] == [key]
     _put(store, f"{parent}.{'password' if parent in ('proxy', 'memory.backends.graph') else 'api_key'}", "demo-key")
     assert set(_restore(store, {key: "here.example"})["refused"]) == {key} and store._stored_raw(key) == "there.example"
     if not variables:
