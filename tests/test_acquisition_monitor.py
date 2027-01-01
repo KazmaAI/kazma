@@ -16,6 +16,7 @@ def fixture(tmp_path, monkeypatch):
     store = config_store.ConfigStore(str(tmp_path / 'monitor.db'))
     monkeypatch.setattr(config_store, 'get_config_store', lambda: store)
     monkeypatch.setattr(monitor, '_LAUNCHED_AT', None)
+    monkeypatch.setattr(monitor, '_job_samples', {})
     monkeypatch.setattr(monitor, 'time', SimpleNamespace(time=lambda: 1000))
     monkeypatch.setenv('KAZMA_ACQUISITION_MODE', 'local_only')
     # ``stored`` None: a snapshot that does not say which runs are stored

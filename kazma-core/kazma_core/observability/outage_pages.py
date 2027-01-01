@@ -48,6 +48,8 @@ _MAX_MARKS = 100
 _lock = threading.Lock()
 #: Marks the disk refused (it is full), by file: this process still knows what it told.
 _unsaved: dict[Path, dict[str, dict[str, Any]]] = {}
+#: Marks taken while the file could not be read, by file. They join it once it can.
+_waiting: dict[Path, dict[str, dict[str, Any]]] = {}
 
 
 def _file() -> Path:
@@ -56,20 +58,18 @@ def _file() -> Path:
     return Path(data_dir()) / _FILE
 
 
-def _read() -> dict[str, dict[str, Any]]:
-    path = _file()
+def _read(path: Path) -> dict[str, dict[str, Any]] | None:
+    """The marks of the file, or None when it could not be read (it may hold some)."""
     if path in _unsaved:
         return dict(_unsaved[path])
     try:
-        text = path.read_text(encoding="utf-8")
+        data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except OSError as exc:
         logger.warning("[outage] the owed recovery notes in %s cannot be read: %s", path, exc)
-        return {}
-    try:
-        data = json.loads(text)
-    except ValueError:
+        return None
+    except ValueError:  # damaged, also when its bytes are no text
         logger.warning("[outage] %s is not readable JSON; its owed recovery notes are lost", path)
         return {}
     if not isinstance(data, dict):
@@ -77,11 +77,24 @@ def _read() -> dict[str, dict[str, Any]]:
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}
 
 
-def _write(marks: dict[str, dict[str, Any]]) -> None:
-    path = _file()
-    if len(marks) > _MAX_MARKS:
-        keep = sorted(marks, key=lambda k: float(marks[k].get("paged_at") or 0), reverse=True)[:_MAX_MARKS]
-        marks = {k: marks[k] for k in keep}
+def _newest(marks: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    keep = sorted(marks, key=lambda k: float(marks[k].get("paged_at") or 0), reverse=True)[:_MAX_MARKS]
+    return {k: marks[k] for k in keep}
+
+
+def _marks(path: Path) -> tuple[dict[str, dict[str, Any]], bool]:
+    """The marks we know, and whether the file's own are among them."""
+    marks = _read(path)
+    if marks is None:
+        return dict(_waiting.get(path, {})), False
+    if waiting := _waiting.pop(path, None):
+        marks = _newest(marks | waiting)
+        _write(path, marks)
+    return marks, True
+
+
+def _write(path: Path, marks: dict[str, dict[str, Any]]) -> None:
+    marks = _newest(marks)
     try:
         atomic_write_text(path, json.dumps(marks, sort_keys=True, ensure_ascii=False))
         _unsaved.pop(path, None)
@@ -93,26 +106,35 @@ def _write(marks: dict[str, dict[str, Any]]) -> None:
 def note_outage_page(key: str, *, since: float, cause: str = "") -> None:
     """A page for *key* went out: its recovery note is owed until settled."""
     with _lock:
-        marks = _read()
+        path = _file()
+        marks, readable = _marks(path)
         marks[key] = {"since": float(since), "cause": str(cause or "")[:300], "paged_at": time.time()}
-        _write(marks)
+        if readable:
+            _write(path, marks)
+        else:  # never over a file whose marks we have not seen
+            _waiting[path] = _newest(marks)
 
 
 def outage_page_owed(key: str) -> dict[str, Any] | None:
     """The mark of a page whose recovery note is still owed, or None."""
     with _lock:
-        return _read().get(key)
+        return _marks(_file())[0].get(key)
 
 
 def owed_outage_pages(prefix: str) -> dict[str, dict[str, Any]]:
     """Every owed mark whose key starts with *prefix*."""
     with _lock:
-        return {k: v for k, v in _read().items() if k.startswith(prefix)}
+        return {k: v for k, v in _marks(_file())[0].items() if k.startswith(prefix)}
 
 
 def settle_outage_page(key: str) -> None:
     """The recovery note for *key* went out, or nothing is owed any more."""
     with _lock:
-        marks = _read()
-        if marks.pop(key, None) is not None:
-            _write(marks)
+        path = _file()
+        marks, readable = _marks(path)
+        if marks.pop(key, None) is None:
+            return
+        if readable:
+            _write(path, marks)
+        else:
+            _waiting[path] = marks

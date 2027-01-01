@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,7 +63,8 @@ def _app(chat, monkeypatch, command):
     monkeypatch.setattr(directory, "find_mouth_thread", lambda *a, **k: chat.thread)
     manager = SimpleNamespace(send=AsyncMock(), adapters=[])
     handler = create_graph_handler(graph=chat.graph, manager=manager, store=_InMemoryStore())
-    tt.run(handler(IncomingMessage("discord", "discord:4242", command + " " + chat.step[:8],
+    text = command if command == "/abort" else command + " " + chat.step[:8]
+    tt.run(handler(IncomingMessage("discord", "discord:4242", text,
                                    context_metadata={"channel_id": "c1", "user_id": "4242"})))
     return manager.send.await_args.args[0].text
 
@@ -91,6 +93,110 @@ def _terminal(chat, monkeypatch, command, out, lang):
 UNKNOWN = "replay.transcript_kept"
 CUT = "replay.transcript_failed"
 STEPS = "replay.steps_failed"
+
+
+def _web_abort(chat, path="/api/chat/abort"):
+    from kazma_ui.sse_chat import create_sse_chat_router
+
+    app = FastAPI()
+    app.include_router(create_sse_chat_router(graph=chat.graph, checkpointer=chat.graph.checkpointer))
+    return TestClient(app).post(path, json={"session_id": chat.thread}).json()
+
+
+@pytest.mark.parametrize("key", ["replay.memory_failed", "replay.memory_pending"])
+@pytest.mark.parametrize("surface", ["web_restore", "app_restore", "web_abort", "app_abort", "cancel"])
+def test_memory_notice(chat, monkeypatch, key, surface):
+    from kazma_core import time_travel_audit
+    from kazma_ui import runs_chat_turn
+
+    rewind = Mock(return_value={"ok": False, "pending": True})
+    if key == "replay.memory_failed":
+        rewind.side_effect = sqlite3.OperationalError("journal unavailable")
+    monkeypatch.setattr("kazma_core.memory.forget._forget_rewound_turns", rewind)
+    restore = surface.endswith("restore")
+    if not restore:
+        tt.run(tt.run_turn(chat.graph, chat.thread, "read:tea"))
+        assert tt.run(chat.graph.aget_state(tt.config(chat.thread))).next
+    if surface.startswith("app"):
+        answer = _app(chat, monkeypatch, "/replay" if restore else "/abort")
+        assert ("Restored this chat" if restore else "Task aborted") in answer
+        assert "from what Kazma remembered of them" not in answer, answer
+        for lang in ("en", "ar"):
+            assert t(key, lang) in answer, answer
+    elif surface == "web_restore":
+        out = chat.client.post("/api/replay/restore", json=chat.body).json()
+        assert out["ok"] and out["restore_notices"] == [key]
+        for lang in ("en", "ar"):
+            assert t(key, lang) in _terminal(chat, monkeypatch, "/replay", out, lang)
+    elif surface == "web_abort":
+        out = _web_abort(chat)
+        assert out["ok"] and out.get("memory_notice") == key, out
+    else:
+        monkeypatch.setattr(runs_chat_turn, "_graph", lambda: chat.graph)
+        result = tt.run(runs_chat_turn.ADAPTER.act(chat.thread, "cancel", actor="test"))
+        assert result.ok and t(key, "en") in result.message, result
+    rewind.assert_called_once()
+    assert t(key, "ar") != t(key, "en") != key
+    if restore:
+        row = time_travel_audit._recent_audit_rows(chat.thread)[0]
+        assert row["outcome"] == "ok" and row["detail"]["memory_notice"] == key
+        state = tt.run(chat.graph.aget_state(tt.config(chat.thread)))
+        assert key not in str(state.values) and "memory_notice" not in state.values
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_terminal_abort_warnings(monkeypatch, lang):
+    from kazma_tui import i18n
+    from kazma_tui.chat import ChatPanel
+
+    monkeypatch.setattr(i18n, "language", lambda: lang)
+    panel = ChatPanel()
+    panel._turn = SimpleNamespace(session="chat")
+    for fields, key in [({"warning": "The stop could not be written into the chat's history."}, "chat.abort_marker_failed"),
+                        ({"memory_notice": "replay.memory_pending"}, "replay.memory_pending")]:
+        panel.write = Mock()
+        panel._api = AsyncMock(return_value={"ok": True, "cancelled": True, **fields})
+        tt.run(panel._stop_turn(panel._turn))
+        assert t(key, lang) in panel.write.call_args.args[1]
+
+
+@pytest.mark.parametrize("answer", [None, {"ok": True, "turns": 1}, {"ok": False, "error": "chat required"}])
+def test_ordinary_abort_replies(chat, monkeypatch, answer):
+    rewind = Mock(return_value=answer)
+    monkeypatch.setattr("kazma_core.memory.forget._forget_rewound_turns", rewind)
+    if answer:
+        tt.run(tt.run_turn(chat.graph, chat.thread, "read:tea"))
+    assert _web_abort(chat) == {"ok": True, "cancelled": False}
+    if answer:
+        tt.run(tt.run_turn(chat.graph, chat.thread, "read:coffee"))
+    assert _app(chat, monkeypatch, "/abort") == "⛔ Task aborted — I won't continue it unless you ask me to redo it."
+    assert rewind.call_count == (2 if answer else 0)
+
+
+@pytest.mark.parametrize("step,written", [("kazma_ui.turn_abort._write_abandoned", False),
+                                          ("kazma_core.agent.task_ledger.scrub_ledger_for_forget", True)])
+def test_an_abort_blames_the_history_only_when_it_was_not_written(chat, monkeypatch, step, written):
+    monkeypatch.setattr(step, Mock(side_effect=OSError("away")))
+    answer = _web_abort(chat)
+    assert answer["ok"] is written
+    assert answer.get("warning") == (None if written else t("chat.abort_marker_failed", "en"))
+
+
+def test_stop_keeps_memory(chat, monkeypatch):
+    rewind = Mock()
+    monkeypatch.setattr("kazma_core.memory.forget._forget_rewound_turns", rewind)
+    tt.run(tt.run_turn(chat.graph, chat.thread, "read:tea"))
+    assert _web_abort(chat, "/api/chat/stop") == {"cancelled": False}
+    rewind.assert_not_called()
+
+
+def test_memory_notice_is_only_for_a_rewind(chat, monkeypatch):
+    rewind = Mock(return_value={"ok": False, "pending": True})
+    monkeypatch.setattr("kazma_core.memory.forget._forget_rewound_turns", rewind)
+    fork = chat.client.post("/api/replay/fork", json=chat.body).json()
+    assert fork["ok"] and "restore_notices" not in fork and "memory_notice" not in fork
+    rewind.return_value = {"ok": False, "error": "chat required"}
+    assert chat.client.post("/api/replay/restore", json=chat.body).json()["restore_notices"] == []
 
 
 def _break_stores(chat, monkeypatch, notices):

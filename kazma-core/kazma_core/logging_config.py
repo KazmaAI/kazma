@@ -79,8 +79,7 @@ Call :func:`setup_logging` **once**, as early as possible in each entry point:
     from kazma_core.logging_config import setup_logging
     setup_logging()
 
-The function is idempotent (subsequent calls re-apply the config, which is
-safe and cheap).
+Later calls retry failed settings reads without replacing the handlers.
 """
 
 from __future__ import annotations
@@ -324,6 +323,7 @@ def _store_get(key: str) -> Any:
 
         value = get_config_store().get(key)
     except Exception:
+        _reads.failed = True
         value = None
     if value is not None:
         return value
@@ -336,11 +336,10 @@ def _store_get(key: str) -> Any:
         return None
 
 
-# Process-wide flag: once setup_logging() has configured handlers, subsequent
-# calls become no-ops. Prevents the double "Logging initialised" log line that
-# happens because both ``kazma serve`` CLI AND ``app.py:_setup_services`` call
-# setup_logging() during a single web boot. The first call wins; later calls
-# return the previously-effective level without re-running dictConfig.
+# Track only failures during this setup, not reads by other settings consumers.
+_reads = threading.local()
+_retry_settings = False
+_explicit_level: str | None = None
 _logging_configured: bool = False
 _last_effective_level: str = "INFO"
 
@@ -392,40 +391,46 @@ def setup_logging(level: str | None = None) -> str:
     """Configure root + library logging. Idempotent.
 
     The FIRST call configures handlers (file + stdout) and library levels.
-    Subsequent calls are no-ops — they return the previously-effective level
-    without re-running ``dictConfig``. This matters because both the
-    ``kazma serve`` CLI bootstrap AND ``app.py:_setup_services`` call this
-    during a single web boot; without the guard, the "Logging initialised"
-    line is logged twice and handlers can multiply on re-config.
+    Subsequent calls only refresh provisional settings after a failed read.
 
     Args:
         level: Optional level override (``DEBUG``/``INFO``/...). If omitted,
-            falls back to ``KAZMA_LOG_LEVEL`` env, then ``INFO``.
+            falls back to Settings, then ``KAZMA_LOG_LEVEL``, then ``INFO``.
 
     Returns:
         The effective level name (for entry points to log on startup).
     """
-    global _logging_configured, _last_effective_level
+    global _logging_configured, _last_effective_level, _retry_settings, _explicit_level
 
-    # Idempotency guard: the first call configures; later calls are no-ops.
-    # Both ``kazma serve`` and ``app.py:_setup_services`` invoke this during
-    # a single boot — without the guard we get double "Logging initialised"
-    # lines and potentially duplicated handlers.
-    if _logging_configured:
+    if _logging_configured and not _retry_settings:
         return _last_effective_level
 
-    # Lazy import to avoid a circular: paths.py is imported pervasively.
     from kazma_core.paths import log_file, merge_legacy_hub_if_empty, migrate_legacy_user_home
 
-    # Migrate any legacy ~/.kazma → <repo>/.kazma on first boot so the log
-    # directory lands in the right place. Idempotent + safe.
-    try:
-        migrate_legacy_user_home()
-        merge_legacy_hub_if_empty()
-    except Exception:
-        pass  # Logging must never fail boot.
+    if not _logging_configured:
+        # Migrate before the first settings read opens the store.
+        try:
+            migrate_legacy_user_home()
+            merge_legacy_hub_if_empty()
+        except Exception:
+            pass  # Logging must never fail boot.
+        _explicit_level = level
+    _reads.failed = False
+    effective = _resolve_level_with_config(_explicit_level)
+    use_json_file = resolve_log_format() == "json"
+    retention_days = resolve_retention_days()
+    _retry_settings = _reads.failed
+    if _logging_configured:
+        if _retry_settings:
+            return _last_effective_level
+        standard = FORMATTERS["standard"]
+        for handler in _written_handlers:
+            if isinstance(handler, SafeTimedRotatingFileHandler):
+                handler.setFormatter(StructuredJSONFormatter() if use_json_file else
+                                     logging.Formatter(standard["format"], standard["datefmt"]))
+                handler.backupCount = retention_days
+        return apply_level(effective)
 
-    effective = _resolve_level_with_config(level)
     log_path = log_file()
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -444,11 +449,9 @@ def setup_logging(level: str | None = None) -> str:
     # and Kazma's own log readers). The live TERMINAL console is always
     # human-readable text -- it's what you watch interactively.
     file_formatter = "standard"
-    use_json_file = resolve_log_format(None) == "json"
     if use_json_file:
         file_formatter = "json"
     console_formatter = "console"
-    retention_days = resolve_retention_days()
 
     config: dict[str, Any] = {
         "version": 1,
@@ -693,12 +696,11 @@ class _LogQueueHandler(logging.handlers.QueueHandler):
 
 
 class _LogWriter(logging.handlers.QueueListener):
-    """The log writer thread: the file and console handlers, each at its own
-    level, and a WARNING when records had to be dropped."""
+    """Filter at queue entry so a later level change cannot drop queued records."""
 
     def __init__(self, target: queue.Queue, handlers: tuple[logging.Handler, ...],
                  front: _LogQueueHandler) -> None:
-        super().__init__(target, *handlers, respect_handler_level=True)
+        super().__init__(target, *handlers)
         self._front = front
 
     def handle(self, record: logging.LogRecord) -> None:
@@ -720,6 +722,7 @@ def _write_behind_a_queue() -> None:
         return
     target: queue.Queue = queue.Queue(_QUEUE_MAX)
     front = _LogQueueHandler(target)
+    front.setLevel(root.level)
     front.set_name("queue")
     try:
         from kazma_core.observability.correlation import TurnIdFilter
@@ -788,7 +791,7 @@ def apply_level(level: str) -> str:
     for logger_name in _KAZMA_LOGGERS:
         logging.getLogger(logger_name).setLevel(name)
     for handler in (*root.handlers, *_written_handlers):
-        if handler.get_name() in _KAZMA_HANDLER_NAMES:
+        if handler.get_name() in _KAZMA_HANDLER_NAMES or isinstance(handler, _LogQueueHandler):
             handler.setLevel(name)
     _last_effective_level = name
     return name
