@@ -55,7 +55,8 @@ flowchart LR
 | What the backup holds | What a restore does |
 |---|---|
 | A setting | Writes the backup's value, through the same checks as a Settings save. A value Settings would refuse is listed and left as it is. |
-| A key you have now | Keeps yours. It is never replaced. |
+| A key you have now | Keeps yours, for the address it was saved with: where the backup names another address, the entry comes back without its key, or the address you have now stays. |
+| Who may use Kazma from a chat app | A list with somebody in it stays as it is now, and the backup's other names are shown to you. |
 | A key you no longer have | Brings it back from this install's vault when the backup's reference still opens, so you enter nothing. Otherwise it is listed for you to enter again in Settings. |
 | Providers, MCP servers, mail accounts | Merges by name. Entries and fields added since the backup stay, and each keeps its keys. A mail account comes back only while the vault still holds its sign-in. |
 | Kazma's own state, credentials | Never written. |
@@ -111,7 +112,7 @@ The settings of the default file (`kazma.yaml`), and more that only the settings
 | `agent.name` | string | `kazma` | Bot display name. |
 | `agent.version` | string | `0.23.0` | The release, the same as in `pyproject.toml`. Kazma shows the version it reads from `pyproject.toml`, not this one. |
 | `agent.language` | string | `en` | The install's language, `en` or `ar`, read at start. The web app uses it until a person picks a language there. |
-| `agent.rtl` | bool | `false` | Nothing uses it: the page's direction follows the language. |
+| `agent.rtl` | bool | `false` | It changes no page: a page's direction follows the language. `GET /api/agents` repeats the value. |
 
 #### `agent.topic_drift` — embedding topic-shift detection
 
@@ -177,7 +178,6 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | `mcp.servers[].transport` | string | `stdio` | `stdio`, `sse`, or `streamable_http` (alias `http`). SSE and streamable_http support an `auth` field (bearer/custom header); streamable_http also tracks `Mcp-Session-Id` for resumable sessions (MCP 2025-03-26 spec). |
 | `mcp.servers[].trust` | string | `approval_required` | `trusted` or `approval_required`. While approvals are on, the chat asks before every MCP tool either way, except the ones named in `KAZMA_MCP_SAFE_ALLOWLIST`. With `KAZMA_PRODUCTION=1`, `trusted` counts as `approval_required` unless `KAZMA_MCP_TRUSTED_IN_PROD=1`. |
 | `mcp.servers[].command` | list | — | argv for stdio spawn. |
-| `mcp.ide_server.*` | — | — | Nothing reads these keys. The separate file server for an IDE is started by hand, `python -m kazma_gateway.mcp_server --root <project folder>`; `KAZMA_MCP_IDE_ENABLED=false` turns its tools off. |
 
 Shipped default server:
 
@@ -197,11 +197,11 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 
 ### `storage`
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `storage.engine` | string | `sqlite` | Nothing reads it. Saved chat steps go to PostgreSQL when `KAZMA_DB_BACKEND=postgres`, or when `KAZMA_DATABASE_URL` (or `DATABASE_URL`) holds a Postgres address; otherwise to SQLite. |
-| `storage.path` | string | `kazma-data/checkpoints.db` | Nothing uses it. The SQLite file is `checkpoints.db` in the data folder. |
-| `storage.vector_dim` | int | `384` | Nothing uses it. The size that counts is `memory.embedding.dim` (**1024** for BGE-M3). |
+Saved chat steps go to PostgreSQL when `KAZMA_DB_BACKEND=postgres`, or when
+`KAZMA_DATABASE_URL` (or `DATABASE_URL`) holds a Postgres address. Otherwise
+they go to SQLite, in `checkpoints.db` in the data folder. To give the agent a
+different SQLite file, set `storage.checkpoint_path` in your local YAML file.
+The size of the memory vectors is `memory.embedding.dim`.
 
 ### `memory`
 
@@ -259,7 +259,7 @@ that asks nothing keeps Standard).
 | `gateway.rate_limits.slack` | int | `30` | The same for Slack. Shipped as `1` until 2026-10-01, which allowed one Slack message a minute; an install still holding `1` moves to `30` at its next start. |
 | `gateway.suggestions.enabled` | bool | `true` | Telegram, Discord and Slack: after a turn in which the agent used no tool, up to two "💡" hints when your message looks like a job for a tool (a link to read, something to search). `false` sends none. Read at startup. |
 | `voice.enabled` | bool | `false` | Voice (STT inbound + TTS outbound) across **all platforms** (Telegram, Discord, Slack) + Web. Also settable at runtime via Settings → Voice. |
-| `safety.cloud_when_local_unavailable` | bool | `false` | **Settings → Voice**. Allow cloud transcription if the speech service on this computer or its network is unavailable. |
+| `safety.cloud_when_local_unavailable` | bool | `false` | **Settings → Voice**. Allow cloud transcription if the speech service on this computer or its network is unavailable. It also lets a cloud embedder read what you say in chats with a local model, earlier chats included; while it is off, Kazma finds those memories by their words. |
 | `voice.stt_provider` | string | `openai` | Speech-to-text **name**: `openai`, `groq`, `cohere`, `nvidia`, or `faster-whisper`. API keys come from Settings → Providers, not this block. Whisper is not a chat model. |
 | `voice.stt_language` | string | `auto` | STT language (`auto`, `ar`, `en`, …). Settings uses the same `form-select` as the other Voice fields. |
 | `voice.stt_model` | string | `default` | Transcription model id for the chosen STT provider (`default`: OpenAI's `gpt-transcribe`). |
@@ -628,13 +628,10 @@ divisions:
   general_trading:
     allowed_mcp_servers: [inventory-api, supplier-directory, procurement-api]
     denied_mcp_servers:  [oil-pricing-api, booking-engine]
-
-cross_division_rules:
-  require_explicit_approval: true
-  max_approval_duration_hours: 24
-  notify_admins: true
-  audit_all_access: true
 ```
+
+Kazma applies only `users` and `divisions`. It ignores any other top-level
+key, `cross_division_rules` from older examples too, and says so in its log.
 
 ### 7.2 `kazma-security.yaml` (removed)
 

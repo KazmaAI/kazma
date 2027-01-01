@@ -34,6 +34,7 @@ _INPUTS = {
     "convert_document": {"file_path", "target_format", "output_name", "keep_source_style"},
 }
 DOCUMENTS = frozenset(_INPUTS)
+_GENERATORS = frozenset({"generate_pdf", "generate_docx", "generate_xlsx", "generate_pptx", "generate_markdown_doc"})
 _LOCK = threading.RLock()
 
 
@@ -42,6 +43,7 @@ class Source:
     name: str
     digest: str
     approved: bool = False
+    plain: bool = False
 
 
 @dataclass
@@ -86,7 +88,10 @@ def receive(state: dict, received: list, goal: str, sender: str) -> None:
     if not thread or not received or not gw or not sender or (spaces_enforced() and not person):
         return
     nonce = hashlib.sha256(secrets.token_bytes(32) + sender.encode("utf-8")).hexdigest()
-    files = {path: Source(redact_text(file_label(name)), digest) for path, name, digest in received}
+    files = {
+        i[0]: Source(redact_text(file_label(i[1])), i[2], plain=bool(i[3]) if len(i) > 3 else False)
+        for i in received
+    }
     task = Task(nonce, person, space_of_state(state), gw.get("platform"), gw.get("delivery_target"),
                 redact_text(file_label(goal[:240])) if goal else "", files, time.monotonic() + 600)
     with _LOCK:
@@ -159,11 +164,57 @@ def received_here(raw: str) -> bool:
         return bool(task and raw in task.files and _live(task, thread))
 
 
-def outside(name: str) -> bool:
+def _plain_turn(state: dict | None = None) -> Task | None:
+    from kazma_core.safety.hitl import get_current_thread_id
+
+    thread = (state.get("thread_id") if state else None) or get_current_thread_id() or ""
+    if not thread:
+        return None
+    with _LOCK:
+        task = _tasks.get(thread)
+        if task is None or not task.files or not all(s.plain for s in task.files.values()):
+            return None
+        if state is not None:
+            if (state.get("_gateway") or {}).get("file_task") != task.nonce:
+                return None
+            if not task.uid or state.get("turn_uid") != task.uid or space_of_state(state) != task.space:
+                return None
+        return task if _live(task, thread) else None
+
+
+def _is_task_plain(att: Any, files: dict[str, Source], names: set[str]) -> bool:
+    if not isinstance(att, dict) or att.get("kind") == "image":
+        return False
+    path = str(att.get("path") or "")
+    name = str(att.get("filename") or att.get("name") or "")
+    if path in files:
+        return True
+    return bool(name and name in names and path in ("", name))
+
+
+def rebuilds(state: dict, *, user_text: str = "") -> bool:
+    """True when a generated document could replace a non-plain attachment."""
+    from kazma_core.agent.turn_input import extract_active_attachments
+
+    gw = state.get("_gateway") or {}
+    found = list(state.get("active_attachments") or ())
+    found.extend(extract_active_attachments(state.get("messages"), user_text=user_text))
+    if not gw.get("file_task") and not found:
+        return False
+    task = _plain_turn(state) if gw.get("file_task") else None
+    if task is None:
+        return True
+    names = {s.name for s in task.files.values()}
+    return any(not _is_task_plain(att, task.files, names) for att in found)
+
+
+def outside(name: str, state: dict | None = None) -> bool:
     """A received-file task never authorizes unrelated reads or effects."""
     from kazma_core.safety.outside_text_fetch import FETCH_URL_FIELDS
     from kazma_core.safety.side_effects import is_plain_read, writes_only_working_state
 
+    if name in _GENERATORS and _plain_turn(state) is not None:
+        return False
     return (name in DOCUMENTS or name in FETCH_URL_FIELDS
             or name.startswith(("file_", "mcp__", "browser_", "document_", "pdf_", "web_"))
             or name in {"ocr_document", "parse_document", "vision_analyze"}

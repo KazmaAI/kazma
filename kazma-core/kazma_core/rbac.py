@@ -16,6 +16,7 @@ from typing import Any
 
 import aiosqlite
 
+from kazma_core.db.pg_helpers import store_errors
 from kazma_core.paths import rbac_db
 
 __all__ = ["DIVISIONS", "PermissionResult", "RBACEngine", "SENSITIVE_RESOURCES"]
@@ -151,20 +152,26 @@ class RBACEngine:
         if self._db is None:
             async with self._init_lock:
                 if self._db is None:
-                    Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+                    from kazma_core.config_store import apply_sqlite_pragmas_async
+
+                    await asyncio.to_thread(Path(self.db_path).parent.mkdir, parents=True, exist_ok=True)
                     # Autocommit: a write that raises cannot leave the write
                     # lock held (tests/test_sqlite_kept_connections.py); the
                     # seed below is one explicit transaction.
                     db = await aiosqlite.connect(self.db_path, isolation_level=None)
-                    from kazma_core.config_store import apply_sqlite_pragmas_async
-
-                    await apply_sqlite_pragmas_async(db)
-                    db.row_factory = aiosqlite.Row
-                    await db.executescript(_SCHEMA)
-                    await self._load_default_permissions(db)
-                    # Handed out only once seeded: a caller holding it earlier
-                    # could have written into the seed's transaction.
-                    self._db = db
+                    try:
+                        await apply_sqlite_pragmas_async(db)
+                        db.row_factory = aiosqlite.Row
+                        await db.executescript(_SCHEMA)
+                        await self._load_default_permissions(db)
+                        # Publish only after the seed transaction finishes.
+                        self._db = db
+                    finally:
+                        if self._db is not db:
+                            try:
+                                await db.close()
+                            except store_errors():
+                                logger.warning("[rbac] could not close after setup failure", exc_info=True)
         return self._db
 
     async def _load_default_permissions(self, db: aiosqlite.Connection) -> None:

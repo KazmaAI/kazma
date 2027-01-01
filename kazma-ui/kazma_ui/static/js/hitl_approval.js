@@ -391,7 +391,8 @@
         '    <span class="hitl-tool-name">' +
         (publicTitle ? '📢 ' + escapeHtml(publicTitle) : (icon ? icon + ' ' : '') + toolName) + '</span>' +
         (threadId
-          ? '    <span class="hitl-thread-id" title="thread">' + threadId + '</span>'
+          ? '    <span class="hitl-thread-id" dir="auto" title="' + threadId + '">' +
+            escapeHtml(item.chat_title || item.thread_id) + '</span>'
           : '') +
         '  </div>' +
         (messageLines ? '<div class="hitl-approval-message">' + messageLines + '</div>' : '') +

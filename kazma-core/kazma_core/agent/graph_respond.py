@@ -8,6 +8,7 @@ import logging
 import time
 from typing import Any
 
+from kazma_core.agent.approval_stop import ASK_THE_PERSON
 from kazma_core.agent.chat_reasoning import chat_reasoning_kwargs
 from kazma_core.agent.graph_helpers import (
     is_unusable_assistant_content,
@@ -21,6 +22,7 @@ from kazma_core.agent.plan_fence import (
 )
 from kazma_core.agent.source_grounding import with_source_grounding
 from kazma_core.agent.state import SupervisorState
+from kazma_core.agent.task_ledger import asks_at_the_end
 from kazma_core.llm_stream import invoke_llm_chat
 from kazma_core.memory.local_model import saw_turn, turn_route
 from kazma_core.observability.log_words import error_for_log
@@ -145,6 +147,8 @@ def _partial_notice(
     summary: str,
 ) -> str:
     """The one wording of a turn that ended without a finished answer."""
+    if state.get("approval_stop"):
+        return str(state["approval_stop"])  # the question its approvals ended with (approval_stop)
     cause, remedy = _stop_cause(state, max_hit=max_hit, junk_final=junk_final)
     summary = f", and {summary}" if summary else ""
     return f"⚠️ Partial result: {cause}{summary}. {_what_ran(state, messages)} {remedy}"
@@ -487,17 +491,18 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                         "deleted) unless its tool RESULT is in the conversation "
                         "above. A plan or intention is NOT a result.\n"
                         "- Summarize what you DID find/complete from tool results.\n"
-                        "- Explicitly list what you did NOT finish and the next step "
-                        "the user can ask for.\n"
-                        "- Start with a one-line status (done / partial / blocked).\n"
+                        "- Start with the result or, in one sentence, say that it is "
+                        "not there and what is missing.\n"
+                        "- Then say what you did NOT finish and the next step the user "
+                        "can ask for: no table of failed tries, no list of tools.\n"
                         "- Match the user's language (Arabic if they wrote Arabic)."
-                    ),
+                    ) if not state.get("approval_stop") else ASK_THE_PERSON,
                 }
                 _synth_started = time.monotonic()
                 saw_turn(route, _llm)
                 _resp = await invoke_llm_chat(
                     _llm, with_source_grounding(pruned_for_synth + [_wrap_msg]), tools=None,
-                    emit_deltas=not state.get("checked_answer"),
+                    emit_deltas=not (state.get("checked_answer") or state.get("approval_stop")),
                     thread_id=str(state.get("thread_id") or ""),
                     **(await chat_reasoning_kwargs(_llm)),
                 )
@@ -508,6 +513,9 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                 if _content.strip() and not is_unusable_assistant_content(_content):
                     # Prefer synthesis as the terminal message; keep prior
                     # drafts in history but surface the complete answer last.
+                    if state.get("approval_stop"):  # Kazma's own words lead: the model's are no proof
+                        _said = state["approval_stop"].split("\n")  # the fact, the question; twice in a mixed chat
+                        _content = "\n\n".join([*_said[::2], _content, *([] if asks_at_the_end(_content) else _said[1::2])])
                     messages.append({"role": "assistant", "content": _content})
                     logger.info(
                         "[Respond] Synthesized final answer (%d chars, prior_draft=%d)",
@@ -597,10 +605,13 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
     # no tool wrote gets a "Not done" line; files written but not named get
     # one line built from the receipts. Pure, no I/O.
     from kazma_core.agent.answer_receipts import check_answer_receipts
+    from kazma_core.agent.made_files import add_made_files
 
+    said = f"{state.get('checked_answer') or ''}\n{messages[-1].get('content') or ''}"
     messages = check_answer_receipts(messages, state)
     if state.get("checked_answer"):
         _finish_checked_answer(messages, state["checked_answer"], str(state.get("thread_id") or ""))
+    messages = await add_made_files(messages, state, said)
 
     # Metadata only, once at the shared graph terminal boundary. A ledger
     # failure must not prevent a reply, and disk work stays off the loop.

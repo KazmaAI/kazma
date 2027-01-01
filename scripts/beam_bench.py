@@ -862,6 +862,8 @@ def parse_point(text: str) -> float | None:
             return None
     if not isinstance(obj, dict) or "score" not in obj:
         return None
+    if isinstance(obj["score"], bool):
+        return None
     try:
         score = float(obj["score"])
     except (TypeError, ValueError):
@@ -875,15 +877,16 @@ def parse_point(text: str) -> float | None:
 def _ask_point(chat: Any, prompt: str) -> tuple[float | None, dict[str, Any], str]:
     """One rubric point. A transport error is Chat's own retries, then a miss.
     JSON that is not a point is asked up to three times, then a miss."""
-    usage: dict[str, Any] = {"error": "unparsed"}
+    total = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
     for _ in range(3):
         text, usage = chat.ask(prompt, max_tokens=JUDGE_TOKENS + bench.THINKING_ROOM)
+        _add_usage(total, usage)
         if "error" in usage:
-            return None, usage, "transport"
+            return None, total, "transport"
         score = parse_point(text)
         if score is not None:
-            return score, usage, ""
-    return None, usage, "unparsed"
+            return score, total, ""
+    return None, total, "unparsed"
 
 
 def _add_usage(total: dict[str, int], usage: dict[str, Any]) -> None:
@@ -900,18 +903,20 @@ def judge_answer(entry: dict[str, Any], q: dict[str, Any], *, judges: list[Any])
         return
     held = entry.setdefault("judged", {})
     for chat in judges:
-        if chat is None or (chat.model in held and "score" in held[chat.model]):
+        if chat is None or score_of(entry, chat.model) is not None:
             continue
         if not q.get("rubric"):
             held[chat.model] = {"error": "no_rubric"}
             continue
         scores: list[float] = []
-        usage = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+        previous = held.get(chat.model, {}).get("usage", {})
+        usage = {k: previous.get(k, 0) for k in ("prompt_tokens", "completion_tokens", "calls")}
         failed = ""
         for point in q["rubric"]:
             prompt = fill_slots(JUDGE_PROMPT, {"<rubric_item>": point, "<llm_response>": entry["hypothesis"]})
             score, one, why = _ask_point(chat, prompt)
-            _add_usage(usage, one)
+            for key in usage:
+                usage[key] += one[key]
             if score is None:
                 failed = why or "unparsed"
                 break
@@ -926,9 +931,8 @@ def score_of(entry: dict[str, Any], model: str | None) -> float | None:
     if not model:
         return None
     held = bench.judged_by(entry.get("judged"), model)
-    if not isinstance(held, dict) or "score" not in held:
-        return None
-    return float(held["score"])
+    score = held.get("score") if isinstance(held, dict) else None
+    return None if score is None or isinstance(score, bool) else float(score)
 
 
 def summarise(results: list[dict[str, Any]], conditions: tuple[str, ...], judge2: str | None) -> dict[str, Any]:

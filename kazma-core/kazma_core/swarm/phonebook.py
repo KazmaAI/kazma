@@ -1,14 +1,8 @@
 """WorkerPhonebook — extracted from SwarmEngine (P2-1 refactor).
 
-Implements the "phonebook" pattern: query the WorkerRegistry by name and
-instantiate a ready SwarmWorker, and build the fenced memory context a
-by-name dispatch carries (:func:`memory_context`). It runs nothing: its
-summon-and-dispatch ran a worker outside the engine's admission, RUNNING row
-and cancellation, and was removed (Swarm audit SW-E06, 2026-10-14) -- the
-engine's ``dispatch_by_name`` goes through ``dispatch()``.
-
-The dead ``consult()`` method was removed during extraction (it had
-zero callers repo-wide).
+Build a worker by name from the WorkerRegistry. The separate
+:func:`memory_context` helper can add fenced recall to a prompt.
+Only the engine's ``dispatch()`` runs the task.
 """
 
 from __future__ import annotations

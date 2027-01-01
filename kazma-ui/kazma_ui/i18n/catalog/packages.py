@@ -143,6 +143,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
                                 "ar": "حدّث كاظمه بخيار الإصلاح من مجلد التثبيت: {command}"},
     "packages.advisory.wait": {"en": "The repair comes with a Kazma update: install the next one you are offered. Don’t change this part by hand.",
                               "ar": "يصل الإصلاح مع تحديث كاظمه: ثبّت أول تحديث يُعرض عليك. لا تغيّر هذا الجزء يدويًا."},
+    "packages.advisory.unread": {
+        "en": "Kazma couldn’t read this notice’s details at the last check. It will try again at the next check.",
+        "ar": "لم تتمكن كاظمه من قراءة تفاصيل هذا التنبيه في الفحص الأخير. ستحاول مجددًا في الفحص التالي.",
+    },
     "packages.advisory.no_fix": {"en": "No fixed version released yet. Kazma will let you know when one is available.",
                                 "ar": "لم يصدر بعد إصدار يصلح المشكلة. ستخبرك كاظمه عند صدوره."},
     "packages.advisory.fixed": {"en": "(fixed in {fixed})", "ar": "(صدر الإصلاح في {fixed})"},
@@ -582,6 +586,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "skills.ui.uninstall_failed_error": {
         "ar": "فشل إلغاء التثبيت: {error}",
         "en": "Failed to uninstall: {error}",
+    },
+    "skills.switch_unread": {
+        "en": "Kazma can’t read right now whether this skill is switched off.",
+        "ar": "تعذّر على كاظمه الآن معرفة ما إذا كانت هذه المهارة معطّلة.",
+    },
+    "skills.activation_unread": {
+        "en": "Kazma can’t read right now whether the skill ‘{name}’ is switched off. Try again in a moment.",
+        "ar": "تعذّر على كاظمه الآن معرفة ما إذا كانت مهارة «{name}» معطّلة. حاول مجددًا بعد قليل.",
     },
     "skills.ui.enabled": {
         "ar": "شُغّلت المهارة",

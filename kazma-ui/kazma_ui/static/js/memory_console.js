@@ -622,7 +622,8 @@
         btn.dataset.when = created;
         btn.className = 'btn btn-xs btn-secondary restore-btn';
         btn.textContent = I18N.restore;
-        tdAction.appendChild(btn);
+        if (backup.damaged) tdAction.textContent = _mt('memory.page.backup_damaged', 'Damaged');
+        else tdAction.appendChild(btn);
 
         tr.appendChild(tdCreated);
         tr.appendChild(tdSize);
@@ -651,7 +652,7 @@
                 const message = res.forgets_pending > 0
                   ? _mt('memory.page.restore_pending', 'Memory was restored. New requests to forget are still waiting ({count}).', { count: res.forgets_pending })
                   : I18N.restoreSuccess;
-                window.kazmaAlert({ title: _mt('memory.console.restore_complete', 'Restore complete'), message });
+                window.kazmaAlert({ title: _mt('memory.console.restore_complete', 'Restore complete'), message: [message, res.note].filter(Boolean).join(' ') });
                 pollMemoryStatus();
                 loadBackups();
               } else if (res.detail === 'forgets_pending' && Number.isInteger(res.forgets_pending)) {

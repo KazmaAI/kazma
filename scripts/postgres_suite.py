@@ -52,6 +52,7 @@ import concurrent.futures
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -109,12 +110,18 @@ SET_MUST_RUN: dict[str, tuple[str, ...]] = {
 }
 
 
-#: Files too long for one process, and how many share each. CI reserves a
-#: separate server for them, with a database per process. The combined local
-#: run shares a server. The failure matrix took 36 of the unarmed run's 51 minutes and
+#: Files too long for one process, and how many share each, with a database
+#: per process. The failure matrix took 36 of the unarmed run's 51 minutes and
 #: 53 of the armed run's 72 (2026-12-21); a file belongs here only when its
 #: tests hold no server-wide state.
 SPLIT: dict[str, int] = {"tests/test_document_failure_matrix.py": 3}
+#: How CI's two lanes share such a file: how many parts, and those the stores
+#: lane runs beside its own tests. The documents lane runs the others on a
+#: server of their own. CI's machines have four virtual cores: three parts at
+#: once did 4.9 cells a second there and two did 3.9, so a fourth beside them
+#: wins little, and the store tests are one process. The combined run keeps
+#: the fewer parts above: its store tests already have all of them beside it.
+LANE_SPLIT: dict[str, tuple[int, tuple[int, ...]]] = {"tests/test_document_failure_matrix.py": (4, (1,))}
 #: Every test a split file must run, by node id, committed. The parts are
 #: compared with it: they agree with each other about a test that none of
 #: them collects any more (its marker gone, its parameters fewer).
@@ -142,15 +149,19 @@ PART_ENV = "KAZMA_PG_SUITE_PART"
 #: the folder at that moment ended with an internal error (2026-12-23).
 NO_SHARED_CACHE = ("-p", "no:cacheprovider")
 
-# Rounded seconds from the armed run of #314, job 157747507321.
-# The fifteen longest cells dominate the wall time. Distribute the rest
-# evenly until their timings are available from the per-part summary.
+# Seconds of a cell, the median of both documents lanes of runs 53023220155,
+# 53023980063, 53026600737, 53027973892, 53030799711 and 53032179437
+# (2026-12-31), each lane scaled to the same sum: one machine takes twice
+# another's time. The other tests take 6 s or less each. Every lane prints its
+# parts' "call seconds" for the next time.
 CELL_SECONDS = {
-    "upgrade-data": 221, "restore_replace-streams": 206, "restore_empty-changes": 178,
-    "restore-streams": 166, "backup-changes": 123, "restore_replace-changes": 215,
-    "backup-looks": 213, "restore_empty-data": 183, "restore-changes": 181,
-    "restore_empty-looks": 154, "restore_replace-data": 217, "restore-data": 191,
-    "restore_replace-looks": 174, "restore_empty-streams": 166, "restore-looks": 149,
+    "restore_replace-changes": 315, "restore_replace-streams": 284, "restore_replace-data": 281,
+    "restore_empty-changes": 268, "restore-data": 261, "restore_empty-data": 258,
+    "restore-changes": 251, "upgrade-data": 249, "restore-streams": 246, "backup-looks": 245,
+    "restore_empty-streams": 241, "restore_replace-looks": 231, "restore_empty-looks": 211,
+    "restore-looks": 181, "backup-changes": 146, "backup-streams": 111, "backup-data": 67,
+    "upgrade-looks": 55, "upgrade-changes": 36, "settlement-data": 23, "gc-data": 22,
+    "publication-data": 22, "retention-looks": 19, "gc-looks": 15,
 }
 
 
@@ -162,6 +173,20 @@ def partition(names: list[str], count: int, weights: dict[str, int]) -> list[lis
         parts[i].append(name)
         totals[i] += weights.get(name, 12)
     return parts
+
+
+def deal(names: list[str], of: int) -> list[list[str]]:
+    """The tests of each of *of* parts: the same for the same names, in every
+    process and in both lanes."""
+    return partition(names, of, {n: CELL_SECONDS.get(n.rpartition("[")[2].removesuffix("]"), 12) for n in names})
+
+
+def lane_parts(names: dict[str, int], lane: str) -> list[tuple[str, int, int]]:
+    """``(file, part, of)`` of every part *lane* runs; with no lane, all."""
+    if not lane:
+        return [(name, i, of) for name, of in names.items() for i in range(of)]
+    return [(name, i, of) for name, (of, stores) in ((n, LANE_SPLIT[n]) for n in names) for i in range(of)
+            if (i in stores) == (lane == "stores")]
 
 
 def load_inventory() -> dict[str, list[str]]:
@@ -200,9 +225,11 @@ def inventory_problems(name: str, tests: list[str], expected: list[str] | None) 
     return [f"{line}. If that is meant, run {_UPDATE} and commit the file" for line in problems]
 
 
-def split_problems(name: str, records: list[dict | None], expected: list[str] | None) -> list[str]:
+def split_problems(name: str, records: list[dict | None], expected: list[str] | None,
+                   dealt: list[list[str]] | None = None) -> list[str]:
     """Why the parts of a split file are not the whole file, each test once:
-    against each other, and against the tests *expected* of it."""
+    against each other, and against the tests *expected* of it. *dealt*: what
+    each of these parts must hold, when the other lane runs the rest."""
     if any(record is None for record in records):
         return [f"{name}: a part collected nothing, so its tests cannot be said to have run"]
     whole = records[0]["all"]
@@ -213,7 +240,10 @@ def split_problems(name: str, records: list[dict | None], expected: list[str] | 
         not r["mine"] or sorted(r.get("executed", [])) != sorted(r["mine"]) for r in records
     ):
         return [*problems, f"{name}: missing, skipped or duplicate execution in a part"]
-    if sorted(test for record in records for test in record["mine"]) != sorted(whole):
+    if dealt is not None:
+        if [sorted(record["mine"]) for record in records] != [sorted(tests) for tests in dealt]:
+            return [*problems, f"{name}: a part did not hold the tests dealt to it"]
+    elif sorted(test for record in records for test in record["mine"]) != sorted(whole):
         return [*problems, f"{name}: the parts do not hold every test exactly once"]
     return problems
 
@@ -240,12 +270,33 @@ def _own_database() -> Iterator[dict[str, str]]:
             conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
+#: Where Debian and Ubuntu keep each version's Postgres programs.
+PROGRAMS = Path("/usr/lib/postgresql")
+
+
+def programs_first(path: str) -> str:
+    """*path* with the Postgres programs themselves ahead of ``pg_wrapper``.
+
+    On Debian and Ubuntu, so on CI's machines, ``pg_dump`` and ``pg_restore``
+    are that Perl script: it looks for the newest version's program and runs
+    it (2 ms the program, 16 ms through the script). A matrix starts them
+    thousands of times. The folder put first is the one the script picks."""
+    found = shutil.which("pg_restore", path=path)
+    if not found or Path(found).resolve().name != "pg_wrapper":
+        return path
+    folders = [f for f in PROGRAMS.glob("*/bin") if (f / "pg_dump").is_file() and (f / "pg_restore").is_file()]
+    if not folders:
+        return path
+    newest = max(folders, key=lambda f: [int(n) for n in f.parent.name.split(".") if n.isdigit()])
+    return os.pathsep.join([str(newest), path])
+
+
 def _run_part(name: str, index: int, of: int, marker: str, tmp: Path) -> tuple[int, dict | None]:
     """One process of a split file, its output printed whole when it ends."""
     stem = f"{Path(name).stem}-{index + 1}"
     record, log = tmp / f"{stem}.json", tmp / f"{stem}.log"
     with _own_database() as database, log.open("wb") as out:
-        env = {**os.environ, **database,
+        env = {**os.environ, **database, "PATH": programs_first(os.environ.get("PATH", "")),
                PART_ENV: json.dumps({"index": index, "of": of, "record": str(record)}),
                "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))}
         code = subprocess.call(
@@ -257,17 +308,21 @@ def _run_part(name: str, index: int, of: int, marker: str, tmp: Path) -> tuple[i
     return code, json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None
 
 
-def run_split(names: dict[str, int], marker: str, tmp: Path) -> tuple[int, list[str]]:
-    """Every part of every split file at once: the first nonzero exit, and what is missing."""
-    jobs = [(name, i, of) for name, of in names.items() for i in range(of)]
+def run_split(names: dict[str, int], marker: str, tmp: Path, lane: str = "") -> tuple[int, list[str]]:
+    """Every part of every split file that *lane* runs, at once: the first
+    nonzero exit, and what is missing."""
+    jobs = lane_parts(names, lane)
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
         done = list(pool.map(lambda job: _run_part(*job, marker, tmp), jobs))
     for (name, index, _), (_, record) in zip(jobs, done, strict=True):
         if record:
             print(f"[postgres-suite] {name} part {index + 1} call seconds: {json.dumps(record.get('seconds', {}))}")
     inventory = load_inventory()
-    problems = [line for name in names for line in split_problems(
-        name, [r for (n, _, _), (_, r) in zip(jobs, done, strict=True) if n == name], inventory.get(name))]
+    problems = []
+    for name in dict.fromkeys(name for name, _, _ in jobs):
+        ran = [(i, of, record) for (n, i, of), (_, record) in zip(jobs, done, strict=True) if n == name]
+        dealt = [deal(inventory.get(name, []), of)[i] for i, of, _ in ran]
+        problems += split_problems(name, [record for *_, record in ran], inventory.get(name), dealt if lane else None)
     return next((code for code, _ in done if code), 0), problems
 
 
@@ -427,11 +482,12 @@ def main(argv: list[str] | None = None) -> int:
         split = {n: of for n, of in SPLIT.items() if n in names} if not passthrough else {}
         if args.lane and (not split or set(split) != set(SPLIT) or not names.difference(split)):
             raise ValueError("both lanes require a complete, nonempty inventory")
-        if split and args.lane != "stores" and not prepare_armed_workers():
+        jobs = lane_parts(split, args.lane or "")
+        if jobs and not prepare_armed_workers():
             print("[postgres-suite] could not prepare the armed role on the throwaway server")
             return 1
         if args.lane == "documents":
-            code, problems = run_split(split, MARKER, Path(tmp))
+            code, problems = run_split(split, MARKER, Path(tmp), args.lane)
             for line in problems:
                 print(f"[postgres-suite] {line}", flush=True)
             return code or int(bool(problems))
@@ -441,7 +497,7 @@ def main(argv: list[str] | None = None) -> int:
                *sorted(names - set(split) - set(after))]
         print(f"[postgres-suite] {len(files)} files carry the {args.marker} marker", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:
-            parts = beside.submit(run_split, split, args.marker, Path(tmp)) if args.lane != "stores" else None
+            parts = beside.submit(run_split, split, args.marker, Path(tmp), args.lane or "") if jobs else None
             # pytest exits 5 when the marker selects nothing: that fails the job too.
             code = subprocess.call(cmd, cwd=str(ROOT))
             split_code, problems = parts.result() if parts else (0, [])

@@ -194,7 +194,7 @@ def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateVi
             interactive=True,
             slot="pending",
         )
-        from kazma_ui.hitl_gate_bridge import WORKER_CARD_MECHANISMS, gate_row_to_pending_item_fields
+        from kazma_ui.hitl_gate_bridge import WORKER_CARD_MECHANISMS, chat_app_card, gate_row_to_pending_item_fields
 
         if getattr(row, "mechanism", "") in WORKER_CARD_MECHANISMS:
             item = gate_row_to_pending_item_fields(row)
@@ -203,7 +203,7 @@ def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateVi
         try:
             pl = row.payload() if hasattr(row, "payload") else None
             if isinstance(pl, dict) and pl:
-                out["payload"] = pl
+                out["payload"] = {**pl, **chat_app_card(pl)}
                 if not out["tool"]:
                     out["tool"] = str(pl.get("tool") or pl.get("tool_name") or "")
         except Exception:

@@ -557,8 +557,8 @@ async def test_a_restored_paused_task_cancels_and_rejects_after_eviction(tmp_pat
 
 
 def test_no_product_code_dispatches_around_the_engine() -> None:
-    """``engine.broadcast`` / ``dispatch_by_name`` are thin wrappers over
-    dispatch(); product code outside the engine calls dispatch() itself."""
+    """Product code outside the engine calls dispatch() itself."""
+    assert not hasattr(SwarmEngine, "dispatch_by_name")
 
     def offenders(tree: ast.AST) -> list[int]:
         return [
@@ -569,6 +569,7 @@ def test_no_product_code_dispatches_around_the_engine() -> None:
         ]
 
     assert offenders(ast.parse("async def f(engine, t):\n    await engine.broadcast(t)\n")) == [2]
+    assert offenders(ast.parse("async def f(engine, t):\n    await engine.dispatch_by_name('a', t)\n")) == [2]
     bad = []
     for pkg in sorted(REPO.glob("kazma-*/kazma_*")):
         for path in pkg.rglob("*.py"):

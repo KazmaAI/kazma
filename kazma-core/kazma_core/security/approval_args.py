@@ -47,6 +47,7 @@ import re
 import tokenize
 import unicodedata
 import warnings
+from collections.abc import Callable
 from contextlib import suppress
 from typing import Any
 
@@ -231,7 +232,7 @@ _VARIABLE = re.compile(r"""\A(?:\s*+(?:cd\s|\$[A-Za-z]|[A-Z][a-z]+-[A-Z])(?:"[^"
                        r"""(?<!\\)[;\n])*+\s*+\$[A-Za-z][\w.:]*+\s*=\s*\Z""")
 _IN_ADDRESS = re.compile(r"""://[^\s'"`;|<>]*+\Z""")
 #: and what takes JSON with a blank in it between single quotes, which cmd and a program without a shell don't read.
-_TAKES_JSON = re.compile(r"""(?:\A|(?<!\^)[;&|\n])\s*+(?:curl|wget|https?|echo|printf|jq|gh|aws)\s"""
+_TAKES_JSON = re.compile(r"""(?:\A|(?<!\^)[;&|\n])[^\S\n]*+(?:curl|wget|https?|echo|printf|jq|gh|aws)\s"""
                          r"""(?:"[^"]*+"|'[^']*+'|\\\r?\n|[^"'\n;&|])*+\Z""")
 _LOGIN = re.compile(rf"(?:\A|&&|\A{_QUIET}[^^]*(?<![\\`^,\r])(?:[&|]|\r?\n))(?:{_QUIET}{_PIECE}(?:{_PIECE})*+)?"
                     r"[^\S\n]*+(?:docker|podman)\s+login\s[^\n;|&<>()`'\"]*(?<=\s)(?:-p|--password)[ \t]+\Z")
@@ -344,6 +345,23 @@ def _query_value(word: str, named: bool, requested: bool) -> bool:
     return word[0] == "*" or "/" not in word and mixed and (len(word) >= 16 if requested else named)
 
 
+def _has_label(found: re.Match[str], before: re.Match[str] | None) -> bool:
+    """Whether the hidden part's own label, or the name *before* it, says that it is a key."""
+    return bool(found["head"] and not found["member"] or before and _names_a_key(before["member"] or before["name"]))
+
+
+def _in_json(text: str, at: int, opened: int, mark: str) -> bool:
+    """A bare double quote ends the double quotes around it, and the value at *at* is a word of its own."""
+    return text[at] != (mark or " ") and (
+        mark != "'" or text[at - 1] in ":\\" or bool(_TAKES_JSON.search(text, max(0, opened - 2_000), opened)))
+
+
+def _said_in_quotes(text: str, at: int, opened: int, code: bool, after: Callable[..., re.Match[str] | None]) -> bool:
+    """Whether the words from the quote, or the ``#``, *opened* name the value at *at* as a key."""
+    return bool((after(_CONNECTION) if code else after(_SETTING)) or after(_CURL_HEADER) or after(_IN_CODE) and text[opened] == "#"
+                or _PHRASE.fullmatch(text, opened + 1, at) or _SQL.fullmatch(text, opened + 1, at))
+
+
 def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> int:
     """Where the one plain value ends that a hidden ``text[start:end]`` surely is, with or without its label, or 0."""
     if not (found := _ONE_VALUE.fullmatch(text, start, end)):
@@ -365,8 +383,7 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     path, inside = "/" in word, opened >= 0 and (code or text[opened] != "#")  # in code the words of a string or comment
     mark = text[opened] if inside and not code else ""
     begins = not mark or not opened or text[opened - 1].isspace()  # without a shell a quote counts at a word's start alone
-    name = after(_NAME)
-    named = bool(found["head"] and not found["member"] or name and _names_a_key(name["member"] or name["name"]))
+    named = _has_label(found, after(_NAME))
     if after(_SIGN_IN) and text[cut:cut + 1] == "@" and (inside or not code):
         return cut
     if after(_QUERY) and (inside or not code):  # in a command ``x?token=...`` may be a file
@@ -376,15 +393,11 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     elif re.fullmatch(_LABEL, word):
         plain = False  # the name of a column or a variable: ``api_key=api_key``
     elif quoted and (inside or code) and after(_MEMBER):
-        # a bare double quote ends the double quotes around it, and the value is a word of its own
-        plain = not path and begins and text[at] != (mark or " ") and (
-            mark != "'" or text[at - 1] in ":\\" or bool(_TAKES_JSON.search(text, max(0, opened - 2_000), opened)))
+        plain = not path and begins and _in_json(text, at, opened, mark)
     elif inside:
         # cmd reads no single quotes: what they hold is words of its own, and the last one ends with the quote
         whole = not mark or text[at] != mark and (text[cut:cut + 1] == mark or mark == '"' and begins)
-        plain = whole and bool(after(_AUTHORIZATION) or not path and (
-            (after(_CONNECTION) if code else after(_SETTING)) or after(_CURL_HEADER) or after(_IN_CODE) and text[opened] == "#"
-            or _PHRASE.fullmatch(text, opened + 1, at) or _SQL.fullmatch(text, opened + 1, at)))
+        plain = whole and bool(after(_AUTHORIZATION) or not path and _said_in_quotes(text, at, opened, code, after))
     elif code:
         plain = quoted and bool(after(_IN_CODE))
     else:

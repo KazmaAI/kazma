@@ -73,6 +73,8 @@ def test_jobs_resume_on_the_sweep(db, tmp_path, kind, pause, monkeypatch):
         if kind == "rebuild":
             ts.on_turns_forgotten(db, ["east1"])
         else:
+            # The week's own month is due too once it has ended, on the first days of the next one.
+            monkeypatch.setattr(topic_rollups, "_plan_months", lambda *args, **kwargs: 0)
             parts = [r[0] for r in db.execute("SELECT id FROM memory_summaries")]
             topic_rollups._mark_rebuild(db, tenant_id="default", level="month", rollup_id="monthly",
                                        key="2026-06", start=week[2], end=week[3], parts=parts, now=now)

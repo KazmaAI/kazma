@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-from kazma_core.url_utils import normalize_provider_url
+from kazma_core.url_utils import dialled, normalize_provider_url, url_is_this_pc
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,6 @@ __all__ = [
     "resolve_generic_egress",
 ]
 
-_LOOPBACK = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"}
 _LOCAL_NAME_MARKERS = ("ollama", "lm-studio", "lmstudio")
 
 
@@ -61,20 +60,10 @@ def is_local_openai_compat(base_url: str) -> bool:
 
     Port 4000 and hostnames containing ``litellm`` are the proxy itself.
     """
-    raw = (base_url or "").strip()
-    if not raw:
+    host, port = dialled(base_url)
+    if not host or port == 4000 or "litellm" in host:
         return False
-    try:
-        parsed = urlparse(raw if "://" in raw else f"http://{raw}")
-    except Exception:
-        return False
-    host = (parsed.hostname or "").lower()
-    port = parsed.port
-    if port == 4000 or "litellm" in host:
-        return False
-    if host in _LOOPBACK:
-        return True
-    return any(m in host for m in _LOCAL_NAME_MARKERS)
+    return url_is_this_pc(base_url) or any(m in host for m in _LOCAL_NAME_MARKERS)
 
 
 def _store_get(key: str, default: Any = "") -> Any:
@@ -181,17 +170,12 @@ def resolve_generic_egress(
     # change is all it takes to redirect it. Only a local/loopback gateway
     # (the common unauthenticated LiteLLM dev setup, which passes provider
     # keys through by design) may receive it; anything else routes direct.
-    try:
-        _parsed = urlparse(gw.url if "://" in gw.url else f"http://{gw.url}")
-        _gw_host = (_parsed.hostname or "").lower()
-    except Exception:
-        _gw_host = ""
-    if _gw_host in _LOOPBACK:
+    if url_is_this_pc(gw.url):
         return gw.url, direct_key, True
     logger.warning(
         "LiteLLM gateway %s has no master key and is not loopback — "
         "routing this call direct instead of forwarding the provider key",
-        _gw_host or "(unknown)",
+        dialled(gw.url)[0] or "(unknown)",
     )
     return direct_url, direct_key, False
 

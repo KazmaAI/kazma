@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """LongMemEval through Kazma's memory (the memory framework audit's part E,
 the owner's decision 7).
+Two runs asking the same uncached question at once both pay for it.
 
 LongMemEval (Wu et al., 2024; code and dataset card MIT,
 https://github.com/xiaowu0162/LongMemEval) asks 500 questions, each of a
@@ -140,6 +141,7 @@ def _sibling(name: str) -> Any:
 
 #: Every request a priced client sends is reserved first (the review of 2 Dec).
 bench_spend = _sibling("bench_spend")
+bench_answers = _sibling("bench_answers")
 
 logger = logging.getLogger(__name__)
 
@@ -296,6 +298,13 @@ def split_name(ids: Iterable[str], source: str = "dev") -> str:
 
 
 def _file_ids(path: Path | None, section: str = "") -> Iterator[str]:
+    try:
+        yield from _index_ids(path, section)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Cannot index {path}: {exc}") from exc
+
+
+def _index_ids(path: Path | None, section: str) -> Iterator[str]:
     """Index only object keys in legacy text caches. Never decode the values, never follow a link.
 
     Skip escaped bytes inside strings, tracking the enclosing top-level key
@@ -318,9 +327,7 @@ def _file_ids(path: Path | None, section: str = "") -> Iterator[str]:
 
 
 def _cache(path: Path) -> dict[str, Any]:
-    from kazma_core.workspace.real_paths import checked_child
-    entries = json.loads(checked_child(path.parent, path.name).read_text(encoding="utf-8"))
-    return {key: value for key, value in entries.items() if key != "split"}
+    return bench_answers.read(path)
 
 
 def _cache_text(entries: dict[str, Any], source: str = "dev") -> str:
@@ -1479,7 +1486,13 @@ PRICES: dict[str, tuple[float, float, float]] = {
     # Alibaba's own price page could not be read. A cached input token is
     # priced as an uncached one. Only with its thinking off (below).
     "qwen3.7-plus": (0.40, 0.40, 1.60),
+    # deepseek-flash at DeepSeek's own API: its full list price (kazma_core/model_prices.json,
+    # read 2026-12-17). The hours it bills at half are not used.
+    "deepseek-flash": (0.006, 0.30, 1.20),
 }
+#: Priced, but nobody has measured that the output limit holds the model's thinking: refused in a capped
+#: run until ``bench_thinking_limit.py`` finds it held (deepseek-flash, 1 Jan 2027: 200 of 200 tokens).
+THINKING_NOT_MEASURED: frozenset[str] = frozenset()
 #: The priced models whose thinking counts inside ``max_tokens``, so a
 #: request's worst case (its whole output limit) holds its reasoning too.
 #: Measured on Agent Platform, 2 Dec: a gemini-3.8-flash judge given 10
@@ -1491,7 +1504,7 @@ PRICES: dict[str, tuple[float, float, float]] = {
 #: known to hold its thinking: it is here only for a request that turns its
 #: thinking off (``enable_thinking: false``); ``bench_spend`` refuses any
 #: other request for it (``bench_spend.THINKING_OFF_ONLY``, 2026-12-11).
-THINKING_IN_LIMIT = frozenset(PRICES)
+THINKING_IN_LIMIT = frozenset(PRICES) - THINKING_NOT_MEASURED
 
 
 class SpendCap:
@@ -2192,13 +2205,14 @@ def _turn_reader(model: str, endpoint: BenchEndpoint) -> tuple[Any, str]:
 
 def _answer_turns(items: list[dict[str, Any]], histories: dict[str, dict[str, Any]], cache: dict[str, Any],
                   cache_path: Path, *, model: str, endpoint: BenchEndpoint, reasoning: str,
-                  stores: dict[str, Path] | None = None, split: str = "dev") -> None:
+                  stores: dict[str, Path] | None = None, split: str = "dev", writer=None) -> None:
     """Every question through Kazma's own turn, one at a time, its answer
     kept in *cache* (W1c)."""
     import asyncio
 
-    from longmemeval_turn import run_turn
+    from longmemeval_turn import TURN_VERSION, run_turn
 
+    saved = writer or bench_answers.Answers(cache_path, cache, lambda rows: _cache_text(rows, split))
     client, system_prompt = _turn_reader(model, endpoint)
     tools_sha = _prepare_turns(cache, (str(item["question_id"]) for item in items))
 
@@ -2223,15 +2237,19 @@ def _answer_turns(items: list[dict[str, Any]], histories: dict[str, dict[str, An
             # builds for its question.
             block = histories[qid]["kazma"]
             entry["same_block"] = outcome.block.strip() == ("" if block == NO_MEMORIES else block.strip())
+            # Only the digest is stored. Compare the same prompt under earlier turn versions.
+            saved.older[qid] = {_prompt_digest(identity.replace(f"kazma_turn v{TURN_VERSION}", f"kazma_turn v{v}", 1))
+                                for v in range(TURN_VERSION)}
+            await asyncio.to_thread(saved.save, (qid, TURN))
             if n % 5 == 0:
-                await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
-                text = await asyncio.to_thread(_cache_text, cache, split)
-                await asyncio.to_thread(cache_path.write_text, text, encoding="utf-8")
                 print(f"  {n} of {len(items)} asked through Kazma's turn", flush=True)
             if turn_stopped():
                 break
 
-    asyncio.run(all_of_them())
+    try:
+        asyncio.run(all_of_them())
+    finally:
+        saved.save(final=writer is None or sys.exc_info()[0] is not None)
 
 
 def turn_stopped() -> bool:
@@ -2555,6 +2573,8 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
         yield from _file_ids(cache_path)
 
     asked = authorize(split, look, command, limit=limit, extra=inputs(), subset=ids)
+    cache = bench_answers.read(cache_path, missing=True)
+    saved = bench_answers.Answers(cache_path, cache, lambda rows: _cache_text(rows, split))
     _private_data_folder()
     _limit_cpu_threads()
     endpoint = open_endpoint(provider=provider, base_url=base_url, key_env=key_env, model=model)
@@ -2563,7 +2583,6 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
     base_url, key, model = endpoint.base_url, endpoint.key, endpoint.model
     blocks = blocks or {}
     conditions = (*conditions, *(name for name in blocks if name not in conditions))
-    from concurrent.futures import ThreadPoolExecutor
     from unittest import mock
 
     from kazma_core.memory.embedder import get_embedder, get_embedding_model_name
@@ -2586,7 +2605,6 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
     # One cache a reader, reasoning level and run label: a second run (the
     # noise run) asks every question again.
     # Reasoning off with no label keeps the first runs' file (21 Nov).
-    cache: dict[str, Any] = _cache(cache_path) if cache_path.is_file() else {}
     if _untagged_in(cache):
         print(f"{cache_path.name} keeps verdicts by place, naming no judge: run tag-judges on it first",
               file=sys.stderr)
@@ -2620,9 +2638,7 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
         # Kazma's own turns, one at a time, on the same embedder (W1c).
         if TURN in conditions:
             _answer_turns(items, histories, cache, cache_path, model=model, endpoint=endpoint,
-                          reasoning=reasoning, stores=stores, split=split)
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(_cache_text(cache, split), encoding="utf-8")
+                          reasoning=reasoning, stores=stores, split=split, writer=saved)
     reader = Chat(model=model, base_url=base_url, key=key, reasoning=reasoning, headers=endpoint.headers)
     judge = Chat(model=judge_model, base_url=base_url, key=key, headers=endpoint.headers)
     second = Chat(model=judge2, base_url=base_url, key=key, headers=endpoint.headers) if judge2 else None
@@ -2642,14 +2658,7 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
         answer_entry(entry, item, prompt, reader=reader, judge=judge, second=second, reader_tokens=reader_tokens)
 
     jobs = [(str(i["question_id"]), c) for i in items for c in conditions]
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for n, _ in enumerate(pool.map(lambda job: ask_one(*job), jobs), 1):
-            if n % 15 == 0:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_text(_cache_text(cache, split), encoding="utf-8")
-                print(f"  {n} of {len(jobs)} answered and judged", flush=True)
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(_cache_text(cache, split), encoding="utf-8")
+    saved.ask(jobs, workers, ask_one)
     results = []
     for item in items:
         qid = str(item["question_id"])
@@ -2756,13 +2765,12 @@ def _cmd_tag_judges(cache_path: Path, judge: str, judge2: str | None, look: str 
     is kept beside it as it was (``.by-place.json``) before it is rewritten."""
     authorize(list(_file_ids(cache_path)), look, "tag-judges")
     cache = _cache(cache_path)
+    saved = bench_answers.Answers(cache_path, cache, _cache_text)
     backup = cache_path.with_name(f"{cache_path.stem}.by-place.json")
     if not backup.exists():
-        backup.write_text(_cache_text(cache), encoding="utf-8")
+        bench_answers.atomic_write_text(backup, _cache_text(cache))
     moved = tag_judges(cache, judge, judge2)
-    tmp = cache_path.with_name(f"{cache_path.name}.tmp")
-    tmp.write_text(_cache_text(cache), encoding="utf-8")
-    tmp.replace(cache_path)
+    saved.save(final=True, force=True)
     print(f"{cache_path.name}: {moved} verdicts named ({judge} first, {judge2 or 'no'} second)")
     return 0
 
@@ -2821,8 +2829,6 @@ def _cmd_judge(data: Path, answers: Path, cache_path: Path, judge_model: str, ju
     """Ask the named judges for the verdicts a run's cache lacks, on the
     answers it already holds: no reader is asked and no history rebuilt (a
     judge added to a run after it was answered)."""
-    from concurrent.futures import ThreadPoolExecutor
-
     run = _checked_run(answers, look, "judge", _file_ids(cache_path))
     if not open_spend_cap(stop_usd, [judge_model, judge2]):
         return 2
@@ -2843,14 +2849,8 @@ def _cmd_judge(data: Path, answers: Path, cache_path: Path, judge_model: str, ju
     # gain "google/"): the rows read it under that same name.
     judge_model, judge2 = judge.model, (second.model if second else None)
     jobs = [(str(r["id"]), c) for r in run["results"] for c in run["conditions"]]
-    try:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(lambda job: judge_entry(cache[job[0]][job[1]], by_id[job[0]], judge=judge, second=second),
-                          jobs))
-    finally:
-        tmp = cache_path.with_name(f"{cache_path.name}.tmp")
-        tmp.write_text(_cache_text(cache, run["split"]), encoding="utf-8")
-        tmp.replace(cache_path)
+    saved = bench_answers.Answers(cache_path, cache, lambda rows: _cache_text(rows, run["split"]))
+    saved.ask(jobs, workers, lambda q, c: judge_entry(cache[q][c], by_id[q], judge=judge, second=second))
     for model in (judge_model, judge2):
         if model:
             print(f"{model}: no verdict on {_lacking_verdicts(cache, run, model)} of the run's answers")

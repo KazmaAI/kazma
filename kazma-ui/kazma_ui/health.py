@@ -295,6 +295,7 @@ def check_llm_provider() -> dict[str, Any]:
     """
     try:
         from kazma_core.model_registry import get_model_registry
+        from kazma_core.runtime.live_llm import url_is_cloud
 
         registry = get_model_registry()
         if registry is None:
@@ -303,7 +304,7 @@ def check_llm_provider() -> dict[str, Any]:
         model = str(profile.get("model") or "")
         base_url = str(profile.get("base_url") or "")
         key = str(profile.get("api_key") or "")
-        needs_key = base_url.startswith("http") and "localhost" not in base_url             and "127.0.0.1" not in base_url
+        needs_key = url_is_cloud(base_url)
         # needs_setup: only the owner can fix it (a restart cannot add a key).
         # The guard reads it from /health/ready and does not restart for it:
         # on the drill VM (2026-11-06) a fresh install with no key was

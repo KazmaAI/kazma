@@ -19,6 +19,7 @@ adapter that says nothing leaves an empty report: its False reads as
 from __future__ import annotations
 
 import contextlib
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -36,6 +37,7 @@ class _SendReport:
 
     parts: int = 0
     uncertain: bool = False
+    message_id: str = ""  # of the last part, the one with the buttons, when the app gives it
 
     def result(self, accepted: bool, target: str, text: str) -> SendResult:
         if accepted and not self.uncertain:
@@ -47,6 +49,8 @@ class _SendReport:
 
 
 _CURRENT: ContextVar[_SendReport | None] = ContextVar("kazma_send_report", default=None)
+
+CARDS: OrderedDict[str, tuple[str, str]] = OrderedDict()  # the last approval cards' (target, message id)
 
 # The request never left: nothing can have arrived.
 _NOT_SENT = (
@@ -78,11 +82,12 @@ def reporting() -> Iterator[_SendReport]:
         _CURRENT.reset(token)
 
 
-def part_delivered() -> None:
+def part_delivered(message_id: object = "") -> None:
     """The platform accepted one part of the current send."""
     report = _CURRENT.get()
     if report is not None:
         report.parts += 1
+        report.message_id = str(message_id or "")
 
 
 def part_failed(exc: BaseException) -> None:

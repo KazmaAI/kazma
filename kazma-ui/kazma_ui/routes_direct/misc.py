@@ -1180,6 +1180,7 @@ def register_misc_routes(self: Any) -> None:
             except Exception:
                 logger.debug("[HITL] sampling sidecar miss", exc_info=True)
 
+            _chat_app = ""
             if self.session_store is not None:
                 ctx = None
                 try:
@@ -1193,27 +1194,8 @@ def register_misc_routes(self: Any) -> None:
                         or ctx.get("session_id")
                         or ctx.get("user_id")
                     )
-                    # Only enforce when this is clearly a non-web gateway owner
-                    # (telegram:/discord:/slack: prefixes or numeric platform ids).
-                    owner_s = str(owner or "")
-                    is_gateway_owner = bool(
-                        owner_s
-                        and (
-                            owner_s.startswith("telegram:")
-                            or owner_s.startswith("discord:")
-                            or owner_s.startswith("slack:")
-                            or ":" in owner_s
-                        )
-                    )
-                    if is_gateway_owner:
-                        # Gateway sessions are not implicitly transferable to a
-                        # browser caller. A matching tenant-owned UI session is
-                        # required above; platform approval remains on the
-                        # platform's native command/callback path.
-                        return _JSONResponse(
-                            {"error": "Gateway-owned approvals must be completed on their platform"},
-                            status_code=403,
-                        )
+                    _app_named, _is_app, _ = str(owner or "").partition(":")
+                    _chat_app = _app_named if _is_app else ""
         except Exception as _e:
             # Fail-closed (audit M7): never skip ownership on store errors
             logger.warning("[HITL] Ownership check failed — denying: %s", _e)
@@ -1247,6 +1229,14 @@ def register_misc_routes(self: Any) -> None:
                      "code": "state_unavailable"},
                     status_code=503, headers={"Retry-After": "5"},
                 )
+            # A chat app's card: the owner's alone here, and its turn goes on there.
+            from kazma_ui import chat_app_answer
+            from kazma_ui.hitl_timeout import answer_in_chat
+
+            _chat_app = chat_app_answer.app_of(pre) or _chat_app
+            if _chat_app and (_told := await asyncio.to_thread(
+                    chat_app_answer.refusal, request, thread_id, _chat_app)):
+                return _told
             # Only a LIVE approval interrupt is resumed. A checkpoint with a
             # next step and no interrupt used to count as paused ("still try
             # resume") with a gate-less security resume: after a restore wrote
@@ -1277,6 +1267,7 @@ def register_misc_routes(self: Any) -> None:
                     ),
                     status_code=409,
                 )
+            _app_card = f"{thread_id}~{_live_iid}"
             pending_tool_name = str(_live_payload.get("tool") or "")
             pending_tools = list(_live_payload.get("tools") or [])
             from kazma_core.safety.commitment.resume import is_semantic_kind
@@ -1378,7 +1369,8 @@ def register_misc_routes(self: Any) -> None:
             if approved and scope in ("tool", "yolo"):
                 from kazma_core.safety.hitl_grants import one_time_only
 
-                _always = one_time_only(pending_tools, pending_tool_name, card=_live_payload)
+                _always = (one_time_only(pending_tools, pending_tool_name, card=_live_payload)
+                           or ([pending_tool_name] if _chat_app else []))
                 if _always:
                     logger.warning(
                         "[HITL] %s approval refused: always-ask tool(s) %s take a "
@@ -1759,8 +1751,11 @@ def register_misc_routes(self: Any) -> None:
                 from kazma_ui.hitl_answerers import as_the_asker
 
                 with as_the_asker(_whose):
-                    _resume_task = asyncio.create_task(
-                        _drive_graph_to_journal(
+                    _resumed = answer_in_chat(
+                        pre, thread_id=thread_id, resume_cmd=resume_cmd, resume_config=config, approved=approved,
+                        tool=pending_tool_name, card=_app_card, lang=str(_live_payload.get("card_lang") or ""))
+                    if _resumed is None:
+                        _resumed = _drive_graph_to_journal(
                             graph_ref,
                             resume_cmd,
                             config,
@@ -1768,7 +1763,7 @@ def register_misc_routes(self: Any) -> None:
                             session_id=_resume_session_id,
                             reply_turn_id=_resume_turn,
                         )
-                    )
+                    _resume_task = asyncio.create_task(_resumed)
                 # Register BEFORE unpausing. Unpause-then-register left a
                 # window where attach saw not-running and not-paused and
                 # closed the live tail (the 70s-tool-after-Approve class).
@@ -1898,9 +1893,10 @@ def register_misc_routes(self: Any) -> None:
             ]
             # Each person's own cards (Spaces S2-05): a card of another member
             # of the space is not listed for them to answer.
+            from kazma_ui.chat_app_answer import name_chats
             from kazma_ui.hitl_answerers import answerable
 
-            pending = await asyncio.to_thread(answerable, pending)
+            pending = await asyncio.to_thread(lambda: name_chats(answerable(pending)))
             if workers and not await _worker_access(request):
                 from kazma_ui.hitl_answerers import worker_refusal
                 pending.extend(await asyncio.to_thread(lambda: [

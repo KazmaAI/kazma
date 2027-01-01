@@ -7488,8 +7488,8 @@
           _awaitingApproval = false;
           return;
         }
-        if (res.status === 409 && res.body
-            && (res.body.reason === 'forget_not_shown' || res.body.reason === 'forget_receipt_stale')) {
+        if (res.body && (res.body.reason === 'answer_in_chat_app' || res.status === 409
+            && (res.body.reason === 'forget_not_shown' || res.body.reason === 'forget_receipt_stale'))) {
           // A forget by text refused because this session holds no receipt
           // of its forms (a stale one too: a restart makes a new key).
           // Nothing was decided and the gate still waits for its asker. Say

@@ -78,9 +78,12 @@ def _busy_limit(timeout_s: float) -> Callable[[int, int, int], None]:
 
 
 def snapshot_copy(
-    src: str | Path, dest: str | Path, *, timeout_s: float = 30.0, read_only: bool = False,
+    src: str | Path, dest: str | Path, *, timeout_s: float = 30.0, read_only: bool = False, broken: bool = False,
 ) -> None:
     """Copy the database *src* into *dest* in one step; raises on failure.
+
+    *broken*: SQLite can't open *dest* and takes it for an empty database, still
+    under its locks and through its log (Python 3.12 or later).
 
     *read_only* opens the source with ``mode=ro`` (a store this process must
     not write). ``closing()``, never a bare ``with sqlite3.connect()``: that
@@ -92,6 +95,8 @@ def snapshot_copy(
         new = not Path(dest).exists()
         try:
             with closing(sqlite3.connect(str(dest), timeout=min(timeout_s, 0.05))) as d:
+                if broken:
+                    d.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, True)
                 s.backup(d, progress=_busy_limit(timeout_s), sleep=0.05)
                 d.commit()
         except sqlite3.Error:
