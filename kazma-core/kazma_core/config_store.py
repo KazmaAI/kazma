@@ -199,7 +199,7 @@ def is_sensitive_config_key(key: str) -> bool:
         return True
     lowered = key.lower().replace("-", "_")
     last = lowered.rsplit(".", 1)[-1]
-    if last in _SENSITIVE_LAST_SEGMENTS:
+    if last in _SENSITIVE_LAST_SEGMENTS or lowered.endswith(".auth.value"):  # an MCP server's sign-in value
         return True
     if (
         last.endswith("_token")
