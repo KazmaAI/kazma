@@ -102,7 +102,7 @@ class ToolResult(TypedDict, total=False):
     refused: bool
     # True when nobody knows whether the call took effect (a send cut off).
     effect_uncertain: bool
-    made_files: list[dict[str, str]]  # for the person (agent/made_files.py)
+    made_files: list[dict[str, Any]]  # for the person (agent/made_files.py)
 
 
 # ── Scratchpad merge reducer (context-integrity S1-1) ───────────────────

@@ -16,7 +16,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePath
 from typing import Any
 
-from kazma_core.agent.made_files import note_made
+from kazma_core.agent.made_files import note_before, note_made
 from kazma_core.agent.tool_scope import resolve_in_scope
 from kazma_core.tools.file_apply_patch import PatchItem
 from kazma_core.workspace.binding import resolve_tool_path
@@ -488,7 +488,7 @@ def register_filesystem_tools(registry: Any) -> None:
                 text = content if nl is None else in_newline_style(content, nl)
                 text.encode(encoding)
                 p.parent.mkdir(parents=True, exist_ok=True)
-                how = "edited" if p.is_file() else "written"
+                how = note_before(p)
                 # CRLF ends of a new text stay as they are: text mode made them \r\r\n (file_write).
                 f = open(p, "a", encoding=encoding, newline=None if nl is None and "\r\n" not in content else "")
             except (OSError, ValueError, LookupError, TypeError) as exc:
@@ -891,7 +891,7 @@ def register_filesystem_tools(registry: Any) -> None:
                 if result.unconfirmed:
                     return effect_unknown(str(result))
                 raise RefusedBeforeEffect(f"Error: {p.name} was not sent: {result}")
-            await asyncio.to_thread(note_made, p, "sent")
+            await asyncio.to_thread(note_made, file_path if verified else p, "sent")  # Not its private copy.
             return f"File sent: {p.name} ({size // 1024} KB) → {result}"
         except RefusedBeforeEffect:
             raise

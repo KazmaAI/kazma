@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import io
 import json
 import logging
 import re
@@ -112,8 +113,8 @@ def web_chat_thread() -> str:
     return str(get_current_thread_id() or "").strip()
 
 
-def share_file(path: Path, *, thread_id: str) -> SharedFile:
-    """Copy *path* into the shared store for the chat *thread_id*.
+def share_file(path: Path, *, thread_id: str, data: bytes | None = None) -> SharedFile:
+    """Copy *path* into the shared store for the chat *thread_id*. *data*: its bytes, read and checked already.
 
     Raises ``ValueError`` for a missing chat, a missing or oversized file.
     """
@@ -122,7 +123,7 @@ def share_file(path: Path, *, thread_id: str) -> SharedFile:
     src = Path(path)
     if not src.is_file():
         raise ValueError(f"not a file: {src.name}")
-    size = src.stat().st_size
+    size = src.stat().st_size if data is None else len(data)
     if size > MAX_SHARED_BYTES:
         raise ValueError(f"file too large ({size // 1024 // 1024} MB; max 50 MB)")
     from kazma_core.spaces.space_limits import SpaceOverLimit, refuse_write_for_disk
@@ -132,14 +133,17 @@ def share_file(path: Path, *, thread_id: str) -> SharedFile:
         refuse_write_for_disk(size)
     except SpaceOverLimit as exc:
         raise ValueError(str(exc)) from exc
-    with src.open("rb") as fh:
+    with src.open("rb") if data is None else io.BytesIO(data) as fh:
         mime = _sniff(fh.read(16))
     file_id = f"att_{uuid.uuid4().hex}"
     root = _shared_dir()
     root.mkdir(parents=True, exist_ok=True)
     shared = SharedFile(id=file_id, name=src.name, mime=mime, size=size, thread_id=thread_id)
     try:
-        shutil.copyfile(src, root / file_id)
+        if data is None:
+            shutil.copyfile(src, root / file_id)
+        else:
+            (root / file_id).write_bytes(data)
         _write_record(root, shared, thread_id=thread_id, created_at=time.time())
     except OSError:
         # Without its record nobody can open a copy, and nothing would remove it.
