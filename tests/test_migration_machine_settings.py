@@ -155,8 +155,16 @@ def test_whole_dump_keeps_settings_but_the_old_systems_folder(tmp_path, monkeypa
     monkeypatch.setattr(pg_bridge, "restore_database", restore)
     monkeypatch.setattr(backup, "installed_document_backends", lambda: ("postgres", "postgres"))
     monkeypatch.setattr(importer, "_guard_restored_x", lambda *a, **kw: True)
+    stayed: list[str] = []
+
+    def keep_rows(_dsn, carried):
+        stayed.extend(key for key in settings if not carried(key))
+        return len(stayed)
+
+    monkeypatch.setattr(config_store, "keep_rows_of_a_dump", keep_rows)
     report = importer.import_bundle(archive, server_stopped=True)
     assert report.ok, report.errors
+    assert not stayed
     del settings[ROOT]
     assert machine.get_all()["general"] == settings
     folder = paths.data_dir() / "document-store"
