@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -397,6 +398,7 @@ EXEC_TOOLS = frozenset({
 #: reply instructions and the tool name.
 _ARGS_BUDGET = 3200
 _MULTI_BUDGET = 600
+WHOLE = sys.maxsize  # the room of a text nothing is left out of
 _PATCH_TOOLS = frozenset({"file_apply_patch", "file_apply_patch_set"})
 
 #: Tools whose payload arg is a DOCUMENT, not a decision.
@@ -531,13 +533,13 @@ def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
     return "\n".join(out)
 
 
-def _format_content_preview(tool: str, args: Any, lang: str = "en") -> str | None:
+def _format_content_preview(tool: str, args: Any, lang: str = "en", whole: bool = False) -> str | None:
     """Lead with the decision, then a readable excerpt, its words in *lang*.
     None → fall back.
 
     The decision for a write is *how much, to where*. The body is evidence you
     skim to recognise the document, so it is shown with real line breaks
-    rather than JSON-escaped onto one line.
+    rather than JSON-escaped onto one line. *whole*: all of it.
     """
     fields = _CONTENT_TOOLS.get(tool)
     if not fields or not isinstance(args, dict):
@@ -562,13 +564,13 @@ def _format_content_preview(tool: str, args: Any, lang: str = "en") -> str | Non
             continue
         lines.append(f"{k}: {v!r}")
 
-    shown = all_lines[:_CONTENT_PREVIEW_LINES]
+    shown = all_lines if whole else all_lines[:_CONTENT_PREVIEW_LINES]
     lines.append("")
     lines.append(say_key("gateway.hitl.content_first", lang, shown=len(shown),
                          lines=count("gateway.hitl.lines", len(all_lines))))
     for ln in shown:
         lines.append(
-            ln if len(ln) <= _CONTENT_LINE_CHARS
+            ln if whole or len(ln) <= _CONTENT_LINE_CHARS
             else ln[:_CONTENT_LINE_CHARS] + " …"
         )
     remaining = len(all_lines) - len(shown)
@@ -745,13 +747,13 @@ def _format_args_for_approval(
     else:
         preview = _format_patch_preview(tool, args, lang=lang)
         if preview is None:
-            preview = _format_content_preview(tool, args, lang=lang)
+            preview = _format_content_preview(tool, args, lang=lang, whole=budget == WHOLE)
         if preview is not None:
             text = preview
         else:
             try:
                 text = json.dumps(args, ensure_ascii=False, indent=2, default=str)
-            except Exception:  # noqa: BLE001
+            except (TypeError, ValueError, RecursionError):
                 text = str(args)
     # A character the chat app would not draw, or would draw in another
     # order (a right-to-left override), is shown as a mark, and the card
@@ -1030,7 +1032,7 @@ def _approval_prompt(
     _command_cut = _command_card_cut(tool, args_str) or _draft_cut(proposal_lines)
     chat_approve = (not _follow_card_clipped(str(tool or ""), args_str) and not _forget_refused
                     and not _command_cut)
-    _why = _forget_refused or (why_cut if _command_cut else "")
+    _why = _forget_refused or (why_cut if _command_cut else cut_why)
     text = _single_tool_card_text(
         tool, args_str, proposal_lines, request_id, _public, always=_always_tool and not _always_said,
         notes=_note_lines, approve=chat_approve, why=_why, lang=lang,

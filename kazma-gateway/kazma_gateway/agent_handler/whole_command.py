@@ -2,21 +2,18 @@
 
 A command, code, a draft or a login list its card cuts goes first, in up to four numbered messages or as a text file:
 the card's own text without its limit (credentials masked, hidden characters as marks). The parts and the card carry one
-mark. The card says that the whole text stands above only when the app confirmed every part. No part is sent twice, and
-whatever goes wrong here, the card still goes out, with Deny.
+mark. The card says that the whole text stands above only when the app confirmed every part, and every call of the card is
+whole there or on the card. No part is sent twice, and whatever goes wrong here, the card still goes out, with Deny.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import sqlite3
-import sys
 from bisect import bisect_right
 from dataclasses import replace
 from typing import Any
 
-import httpx
 from kazma_core.tools.send_message import SendResult
 
 from kazma_gateway.adapters.discord_send import DISCORD_MAX_MESSAGE_LEN
@@ -39,7 +36,6 @@ _LIMITS = {"telegram": TELEGRAM_MAX_MESSAGE_LEN, "discord": DISCORD_MAX_MESSAGE_
 _MAX_PARTS, _MAX_FILE_BYTES = 4, 200 * 1024
 #: How long the card waits for all its parts together (an app may answer "try again in 15 minutes" to each).
 _PARTS_S = 60.0
-_TROUBLE = (httpx.HTTPError, sqlite3.Error, OSError, ValueError, LookupError, TypeError, AttributeError, RuntimeError)
 
 
 def _cut_texts(payload: dict[str, Any], lang: str) -> list[tuple[str, str]]:
@@ -50,11 +46,12 @@ def _cut_texts(payload: dict[str, Any], lang: str) -> list[tuple[str, str]]:
     for number, call in enumerate(tools if many else [payload], 1):
         call = call if isinstance(call, dict) else {}
         name = str((call.get("name") if many else "") or call.get("tool") or "")
-        if hitl._CLIP_MARK in (shown := hitl._call_text(name, call, lang, budget=budget)):
+        shown, full = (hitl._call_text(name, call, lang, budget=room) for room in (budget, hitl.WHOLE))
+        if shown != full:
             needed = needed or hitl._command_card_cut(name, shown) or hitl._follow_card_clipped(name, shown)
             what = hitl.visible_marks(name)[0]
-            found.append((f"{number}. {what}" if many else what, hitl._call_text(name, call, lang, budget=sys.maxsize)))
-    whole = hitl._proposal_lines(payload, tools, lang, budget=sys.maxsize)
+            found.append((f"{number}. {what}" if many else what, full))
+    whole = hitl._proposal_lines(payload, tools, lang, budget=hitl.WHOLE)
     for i, shown in enumerate(hitl._proposal_lines(payload, tools, lang)):
         if hitl._CLIP_MARK in shown:  # the line before it names the drafts
             needed = True
@@ -134,11 +131,12 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
         parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, _room(manager, platform, ctx), mark)
         why = why if parts else ""
         async with asyncio.timeout(_PARTS_S):
-            while parts and await _arrived(manager, parts[0]):
+            # Another message may take one of Slack's private answers meanwhile: asked again before each part.
+            while parts and _room(manager, platform, ctx) and await _arrived(manager, parts[0]):
                 parts.pop(0)
         if why and not parts:
             why = say_key("gateway.hitl.whole_above", lang, mark=mark)
-    except _TROUBLE as exc:
+    except Exception as exc:  # noqa: BLE001 -- a card that does not come cannot be answered
         logger.warning("[HITL] the whole text of a long command was not sent: %s", type(exc).__name__)
     # The card reads the HITL settings and the gate registry (AUD-111): off the loop.
     prompt = await asyncio.to_thread(hitl._build_approval_prompt, payload, thread_id, platform=platform, cut_why=why)
