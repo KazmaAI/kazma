@@ -257,7 +257,7 @@ def private_kazma(folder: Path, *, cap: Any, model: str, base_url: str, key: str
             env = {name: value for name, value in env.items() if key not in value}
             given = {"people": ",".join(map(str, sorted(people))), "provider": {
                 "name": "everyday", "base_url": base_url, "api_key": "placeholder", "models": [model], "enabled": True}}
-            subprocess.run([sys.executable, "-c", _SEED, json.dumps(given)], env=env, cwd=folder, check=True,
+            subprocess.run([sys.executable, "-P", "-c", _SEED, json.dumps(given)], env=env, cwd=folder, check=True,
                            stdin=subprocess.DEVNULL, capture_output=True)
             if os.name == "nt":
                 launch = fence(folder, [folder.parent, REPO, Path.home(), Path(tempfile.gettempdir())])
