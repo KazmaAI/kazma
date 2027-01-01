@@ -940,7 +940,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.restore_enter_for": {
         "en": "Enter {key} again for {address}.",
-        "ar": "أعد إدخال {key} للعنوان {address}.",
+        "ar": "أعد كتابة المفتاح «{key}» للعنوان «{address}».",
     },
     "settings.restore_key_address": {
         "en": "Skipped {address}. To use this destination, set it in Settings and enter its key there.",
