@@ -280,11 +280,17 @@ class _ChatTurnAdapter:
             graph = _graph()
             if graph is None:
                 return ActionResult(False, "graph_unavailable", "The agent is not ready.")
+            from kazma_ui.i18n import current_language, t
             from kazma_ui.turn_abort import abort_turn
 
             outcome = await abort_turn(native_id, graph)
-            return ActionResult(bool(outcome.get("ok")), "aborted" if outcome.get("ok") else "abort_failed",
-                                "The turn was stopped." if outcome.get("ok") else str(outcome.get("warning") or ""))
+            ok = bool(outcome.get("ok"))
+            words = ["The turn was stopped."] if ok else []
+            if warning := outcome.get("warning"):
+                words.append(warning)
+            if key := outcome.get("memory_notice"):
+                words.append(t(key, current_language()))
+            return ActionResult(ok, "aborted" if ok else "abort_failed", " ".join(words))
         if action == "close":
             from kazma_ui.reply_sink import close_reply_turn
             from kazma_ui.turn_resume import forget_cut_turn

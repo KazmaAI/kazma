@@ -44,11 +44,15 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from kazma_core.safety.hitl_gates import GateRow
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +222,35 @@ def live_watcher(max_age_seconds: float | None = None) -> Watcher | None:
     )
 
 
+class _Asked:
+    """The card of one call, closed at once when whoever waits for it is stopped."""
+
+    def __init__(self) -> None:
+        self.gate_id = ""
+        self._stopped = threading.Event()
+
+    def register(self, gate: GateRow, timeout: float) -> None:
+        """Runs in a thread, which goes on when the wait for it is cancelled."""
+        from kazma_core.safety.hitl_gates import register_gate
+
+        self.gate_id = gate.gate_id
+        register_gate(gate, ttl_seconds=timeout)
+        if self._stopped.is_set():
+            self.close()
+
+    def close(self) -> None:
+        from kazma_core.db.pg_helpers import store_errors
+        from kazma_core.safety.hitl_gates import end_gate
+
+        self._stopped.set()
+        try:
+            if self.gate_id:
+                end_gate(self.gate_id, "pending", outcome="not_needed", reason="task_stopped")
+        except store_errors():
+            logger.warning("[BusBridge] the card of a stopped call stays until its time ends (gate=%s)",
+                           self.gate_id, exc_info=True)
+
+
 async def request_approval_via_registry(
     *,
     tool_name: str,
@@ -232,7 +265,26 @@ async def request_approval_via_registry(
 
     ``True`` only when a person approved. Everything else — no watcher, no
     registry, a write that failed, a timeout, an exception — is ``False``.
+    When the wait is cancelled (its task was stopped), the card closes.
     """
+    asked = _Asked()
+    try:
+        return await _ask_and_wait(asked, tool_name, tool_args, thread_id, timeout, origin, on_refusal, card)
+    except asyncio.CancelledError:
+        await asyncio.shield(asyncio.to_thread(asked.close))
+        raise
+
+
+async def _ask_and_wait(
+    asked: _Asked,
+    tool_name: str,
+    tool_args: str | None,
+    thread_id: str,
+    timeout: float,
+    origin: str,
+    on_refusal: Callable[[str], object] | None,
+    card: dict[str, Any] | None,
+) -> bool:
     if not bridge_enabled():
         return False
     try:
@@ -241,7 +293,6 @@ async def request_approval_via_registry(
             gate_for,
             gate_registry_enabled,
             make_gate_id,
-            register_gate,
         )
     except Exception:  # pragma: no cover - defensive
         logger.warning("[BusBridge] gate registry unavailable", exc_info=True)
@@ -282,7 +333,7 @@ async def request_approval_via_registry(
 
     try:
         await asyncio.to_thread(
-            register_gate,
+            asked.register,
             GateRow(
                 gate_id=gate_id,
                 thread_id=tid,
@@ -296,7 +347,7 @@ async def request_approval_via_registry(
                 payload_json=json.dumps(card or {}),
                 message=(redacted_arguments_json(tool_name, tool_args or "") or "")[:500],
             ),
-            ttl_seconds=timeout,
+            timeout,
         )
     except Exception:
         logger.warning("[BusBridge] could not register the gate of a tool call", exc_info=True)

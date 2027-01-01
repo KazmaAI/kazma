@@ -9,6 +9,7 @@ import re
 from contextvars import ContextVar
 from typing import Any
 
+from kazma_core.documents.arabic import fold_for_search
 from kazma_core.observability.log_words import words_for_log
 from kazma_core.summarizer import _normalize_msg
 from kazma_core.turn_notes import note_kind, opens_with
@@ -169,6 +170,46 @@ def truncate_tool_result(
     return content
 
 
+_EN_RESULT = re.compile(r"\b(status:|summary:|result:|done|completed|found:)\b")
+_AR_RESULT = re.compile(r"\b(?:(?:ال)?(?:حاله|ملخص|نتيجه) *:|(?:تم|وجدت|اكتمل|انتهي)\b)")
+#: "Let me check", "I'll use the tool": as in English, "سأتحقق" ("I'll check") alone stays an answer.
+#: "أشغل" is also a song's or a lamp's, so those verbs want a tool behind them and nothing more.
+_AR_PROGRESS = re.compile(
+    r"(?:(?:حسنا|طيب|لحظه|اكيد|تمام)[،,]? )?"
+    r"(?:(?:دعني|خل+ي?ني) (?:اتحقق+|اتاك+د|افحص|اشي+ك|اشوف|انظر|القي (?:ال)?نظره)"
+    r"|(?:(?:(?:الان|الحين) )?س|(?:راح|سوف) (?:(?:الان|الحين) )?)(?:استخدم|استدعي|اشغ+ل)"
+    r"(?=(?: (?:الان|الحين))?(?: (?:هذه |هذا )?(?:ال)?(?:اداه|ادوات|بحث|اختبار|اختبارات|امر|سكربت)"
+    r"(?: (?:ال)?بحث)?(?: الان| الحين)?(?=[.…:۔]*$)| \w*_\w|[.…:۔]*$)))"
+    r"(?= |[.…:۔]*$)"
+)
+_AR_COMMITMENT = re.compile(
+    r"\b(?:اذا|واذا|ان|لو|لما|متي|حين|عند|عندما|بمجرد|بعد|قبل|خلال|حتي|بشرط|حالما|في حال"
+    r"|غدا?|بكر[ها]|باجر|لاحقا|اليوم|الليله|صباحا?|مساء|المساء|الصباح|الساعه|يوم|الاسبوع"
+    r"|الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه|السبت|قريبا|فور|كل|\d+"
+    r"|لان|لانه|لانها|واخبرك|وابلغك|وارجع|واعود|وارسل)\b"
+)
+
+
+def _arabic_progress(text: str) -> bool:
+    """Only a first-person lead-in opening the last sentence, never reported speech."""
+    # Keep the sentence boundaries that folding whitespace would erase.
+    line = re.split(r"[.!…۔]\s+|\n", text)[-1]
+    if text[:-len(line)].rstrip().endswith(":"):
+        return False
+    folded = fold_for_search(line)
+    lead = _AR_PROGRESS.match(folded)
+    if not lead or _AR_RESULT.search(fold_for_search(text)):
+        return False
+    tail = folded[lead.end():].rstrip(".…:۔")
+    if _AR_COMMITMENT.search(tail) or re.search(r"[^\w .-]", tail):
+        return False
+    # The same 80 characters after the verb as in English, counted on
+    # the original text so folding long runs of spaces cannot move the cut.
+    words = list(re.finditer(r"\S+", line))
+    last = lead.group().count(" ")
+    return last < len(words) and words[last].end() >= len(line) - 80
+
+
 def is_unusable_assistant_content(text: str | None) -> bool:
     """True when *text* must not be shown as a final user-facing answer.
 
@@ -209,15 +250,15 @@ def is_unusable_assistant_content(text: str | None) -> bool:
         for p in (":", "…", "...", "—", "-")
     ):
         return True
+    if len(s) >= 400 or _EN_RESULT.search(low):
+        return False
     if re.search(
         r"\b(let me (probe|check|verify|look)|i(?:'ll| will) (?:now )?(?:call|use|run))\b"
         r".{0,80}$",
         low,
-    ) and len(s) < 400:
-        # Short "Let me probe whether tools are exposed:" style stubs
-        if not re.search(r"\b(status:|summary:|result:|done|completed|found:)\b", low):
-            return True
-    return False
+    ):
+        return True
+    return not s.isascii() and _arabic_progress(s)
 
 
 def sanitize_tool_chains(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

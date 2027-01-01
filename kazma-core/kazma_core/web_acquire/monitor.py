@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 _TASK = None
 _LAUNCHED_AT = None
 _POLL_SECONDS = 15
+_job_samples = {}
 #: How long the monitor must have been unable to run before it pages. A
 #: database or Docker restart takes well under a minute, and the guard
 #: already pages a database that stays down (2026-10-22: a 35-second
@@ -335,7 +336,18 @@ def _settle_for_success(state, success_row):
             old['settled_by'] = success_row['key']
 
 
-def _observe_jobs(state, jobs, cfg, now, event):
+def _watched_since(samples, key, since, now, gap):
+    """When this process began to wait for the run's next step. A longer ``gap``
+    between two looks (the PC slept) starts the wait anew, once for each step:
+    looks that keep coming late can't put the warning off for ever."""
+    start, last, forgiven = _job_samples.get(key) or (now, now, None)
+    if now - last > gap and forgiven != since:
+        start, forgiven = now, since
+    samples[key] = (start, now, forgiven)
+    return start
+
+
+def _observe_jobs(state, jobs, cfg, now, event, samples):
     retained = set()
     for job in jobs:
         key, status = job['key'], job['status']
@@ -379,7 +391,12 @@ def _observe_jobs(state, jobs, cfg, now, event):
                         if old['key'] == key and old['condition'] == 'stalled':
                             old['resolved'] = True
                     _settle_for_success(state, dict(key=key, subject=job.get('subject'), timestamp=now))
-        if not terminal and not previous['stalled'] and now - previous['since'] >= cfg['stall_seconds']:
+        # After a start or a sleep the run gets its whole time again: it may
+        # still be picking up where it stopped.
+        watched = now if terminal else _watched_since(
+            samples, key, previous['since'], now, max(cfg['stall_seconds'], 3 * _POLL_SECONDS))
+        if (not terminal and not previous['stalled']
+                and now - max(previous['since'], watched) >= cfg['stall_seconds']):
             previous['stalled'] = True
             event(key, 'stalled', job['link'], sources=job['sources'], result_available=job['result_available'],
                   space=job.get('space', INSTALL))
@@ -437,12 +454,14 @@ def _observe_providers(state, balances, allowance, jobs, cfg, now, event):
 
 def tick(*, now=None):
     """One bounded reconciliation; fake-clock friendly, without launching work."""
+    global _job_samples
     now = time.time() if now is None else now
     cfg = settings()
     if not cfg['enabled']:
         return []
     jobs, balances, allowance, left_to_agent, stored = _collect()
     emitted = []
+    samples = {}
 
     def change(state):
         emitted.clear()  # Conditional-write conflicts may replay this callback.
@@ -476,7 +495,8 @@ def tick(*, now=None):
             if condition in _SUCCESS:
                 _settle_for_success(state, row)
 
-        retained = _observe_jobs(state, jobs, cfg, now, event)
+        samples.clear()
+        retained = _observe_jobs(state, jobs, cfg, now, event, samples)
         _observe_providers(state, balances, allowance, jobs, cfg, now, event)
         # An alert stored before an agent's own runs were left to the agent
         # stays in the bell for 30 days (live 2026-10-21: yesterday's
@@ -501,6 +521,7 @@ def tick(*, now=None):
         state['events'] = sorted(history[-128:] + active, key=lambda r: r['timestamp'])
 
     mutate('monitor', change, entries=5, bytes_limit=2 * 1024**2)
+    _job_samples = samples
     from kazma_core.observability.ops_alerts import alert
     from kazma_core.runs.spaces import kept_in_its_space
 
@@ -660,8 +681,9 @@ def _recent_alerts(language):
                 CRAWL_LIMIT_ACTION[int(ar)].format(n=row['action']['next_pages']) if row['condition'] == 'page_cap'
                 else 'عرض التنفيذ والنتائج' if ar else 'View run and results'),
             timestamp=row['timestamp'], severity=_severity(row['condition']), dispatch=row['dispatch']))
-    checked = state.get('checked_at') or _LAUNCHED_AT
-    if install_ok and settings()['enabled'] and checked and time.time() - checked > 60:
+    checked = max(state.get('checked_at') or 0, _LAUNCHED_AT or 0)
+    now = time.time()
+    if install_ok and settings()['enabled'] and checked and now - checked > 60:
         result.append(dict(id='acquisition-monitor-unavailable-' + str(int(checked)),
             title='مراقبة الأبحاث والزحف غير متاحة' if ar else 'Research/crawl monitoring unavailable',
             subsystem='AcquisitionMonitor', status='unavailable',

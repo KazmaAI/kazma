@@ -40,15 +40,13 @@ from kazma_core.spaces.scope import OWNER_ACCOUNT_ID
 from kazma_ui.routes_direct import auth as login_routes
 
 from tests._secured_app import SECRET, secured_app
+from tests._totp_clock import code as _code
+from tests._totp_clock import freeze, next_step
 
 pytestmark = pytest.mark.real_sign_in
 
 OWNER = {"X-Kazma-Secret": SECRET}
 PASSWORD = "a-long-enough-password"
-
-
-def _code(secret: str, *, step_offset: int = 0) -> str:
-    return totp._code_at(secret, int(time.time() // totp.PERIOD) + step_offset)
 
 
 def _not_a_code(secret: str) -> str:
@@ -63,6 +61,7 @@ def app(monkeypatch):
     # starts with none spent (the owner's secret is one principal for all).
     from kazma_ui import rate_limit
 
+    freeze(monkeypatch)
     rate_limit.clear()
     built = secured_app(monkeypatch)
     try:
@@ -133,6 +132,14 @@ def test_codes_are_rfc_6238_s() -> None:
 
 
 def test_a_second_factor_is_asked_after_the_secret(app) -> None:
+    _check_second_factor(app)
+
+
+def test_spent_code_stays_spent_across_a_step(app, monkeypatch) -> None:
+    _check_second_factor(app, advance=lambda: next_step(monkeypatch))
+
+
+def _check_second_factor(app, advance=None) -> None:
     client = _client(app)
     secret, codes = _turn_on(client, OWNER)
     alone = _sign_in(client, secret=SECRET)
@@ -142,10 +149,16 @@ def test_a_second_factor_is_asked_after_the_secret(app) -> None:
     wrong = _sign_in(client, secret=SECRET, code=_not_a_code(secret))
     assert wrong.status_code == 401 and wrong.json()["error"] == "wrong_second_factor"
     # The step the first code turned it on with is spent: the next one.
-    right = _sign_in(client, secret=SECRET, code=_code(secret, step_offset=1))
+    code = _code(secret, step_offset=1)
+    right = _sign_in(client, secret=SECRET, code=code)
     assert right.status_code == 200 and "kazma-session" in right.cookies, right.text
-    again = _sign_in(client, secret=SECRET, code=_code(secret, step_offset=1))
+    if advance:
+        advance()
+    again = _sign_in(client, secret=SECRET, code=code)
     assert again.status_code == 401, "a code is taken once"
+    if advance:
+        fresh = _sign_in(client, secret=SECRET, code=_code(secret, step_offset=1))
+        assert fresh.status_code == 200 and "kazma-session" in fresh.cookies, fresh.text
     recovered = _sign_in(client, secret=SECRET, code=codes[0])
     assert recovered.status_code == 200, recovered.text
     assert _sign_in(client, secret=SECRET, code=codes[0]).status_code == 401, "a recovery code is used once"

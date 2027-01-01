@@ -288,11 +288,12 @@ def _main_addresses() -> dict[str, str]:
         out[str(s["gmail_address"]).lower()] = "gmail"
     if s.get("microsoft_configured") and s.get("microsoft_address"):
         out[str(s["microsoft_address"]).lower()] = "microsoft"
-    from kazma_skills.native.email_manager.credentials import cred, vault_retrieve
+    from kazma_skills.native.email_manager.router import generic_mailbox
 
-    generic = cred("EMAIL_ADDRESS") or vault_retrieve("email.generic.address")
-    if generic and (s.get("imap_configured") or s.get("pop_configured")):
-        out.setdefault(generic.lower(), "imap" if s.get("imap_configured") else "pop")
+    generic = generic_mailbox()
+    if generic is not None:
+        proto, address = generic
+        out.setdefault(address.lower(), proto)
     return out
 
 
@@ -466,6 +467,7 @@ def accounts_overview() -> list[dict[str, Any]]:
     ones. Nothing secret."""
     from kazma_skills.native.calendar.credentials import google_connected, microsoft_connected
     from kazma_skills.native.email_manager.credentials import account_config, status_summary
+    from kazma_skills.native.email_manager.router import generic_mailbox
 
     s = status_summary()
     rows: list[dict[str, Any]] = []
@@ -481,6 +483,13 @@ def accounts_overview() -> list[dict[str, Any]]:
             "address": s.get("microsoft_address") or "",
             "auth": "oauth" if s.get("microsoft_oauth") else "password",
             "calendar": microsoft_connected(), "source": "main", "removable": False,
+        })
+    generic = generic_mailbox()
+    if generic is not None:
+        proto, address = generic
+        rows.append({
+            "name": proto, "alias": proto, "type": proto, "address": address,
+            "auth": "password", "calendar": False, "source": "main", "removable": False,
         })
     for row in stored_accounts():
         has_secret = bool(
