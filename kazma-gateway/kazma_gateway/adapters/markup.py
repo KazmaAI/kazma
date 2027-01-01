@@ -60,6 +60,7 @@ def drawn(platform: str, card: str, *, links: bool = False) -> str:
     (``as_written``) go in a code block, where no app draws a mark, a link or a hidden ``||spoiler||``, the
     rest is escaped. *links*: the rest is Kazma's own words, and an address in them can be pressed."""
     from kazma_core.security.approval_args import card_parts, fence_safe
+    from kazma_core.swarm.approval_card import public_page
     from kazma_gateway.adapters import discord_send, slack_send
     from kazma_gateway.telegram_format import tg_escape
 
@@ -77,14 +78,22 @@ def drawn(platform: str, card: str, *, links: bool = False) -> str:
         # Discord drops a lone backslash before a mark, and Windows folders are full of them.
         outside = {"telegram": tg_escape, "slack": slack_send.escape_markup,
                    "discord": lambda words: words.replace("\\", "\\\\")}.get(platform, str)
-    return "".join(block(part) if i % 2 and part.strip() else outside(part)
+    # The one address a card names that can be pressed: Kazma's approvals page, alone on its line.
+    page = public_page("/dashboard")
+    pressed = {"telegram": tg_escape, "slack": slack_send.escape_markup}.get(platform, str)(page)
+
+    def words(part: str) -> str:
+        lines = re.split(rf"^({re.escape(page)})$", part, flags=re.MULTILINE) if page else [part]
+        return "".join(pressed if i % 2 else outside(line) for i, line in enumerate(lines))
+
+    return "".join(block(part) if i % 2 and part.strip() else words(part)
                    for i, part in enumerate(card_parts(card)))
 
 
 def card_message(platform: str, target_id: str, prompt: dict[str, Any], ctx: dict[str, Any]) -> OutboundMessage:
     """An approval card (``hitl._build_approval_prompt``), or a notice of one, that a person reads exactly
     as its ``text`` (:func:`drawn`). Slack shows a card in its buttons' blocks."""
-    out = {**ctx, DRAWN_KEY: True, **({"parse_mode": "HTML"} if platform == "telegram" else {})}
+    out = {**ctx, DRAWN_KEY: True, "approval_card": prompt.get("id", ""), **({"parse_mode": "HTML"} if platform == "telegram" else {})}
     return OutboundMessage(target_id=target_id, text=drawn(platform, prompt["card"]),
                            context_metadata=attach_markup(out, platform, prompt.get("markup")))
 

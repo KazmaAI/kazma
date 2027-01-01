@@ -31,6 +31,9 @@ or that changes the order text is drawn in (a right-to-left override) made
 chat app draws it the same way. A tool that runs a command or code is
 approved only where its arguments are read whole (:func:`deny_only_when_cut`):
 a card cut at its budget offers Deny alone.
+
+In a command or code a mask covers a plain value only (:func:`_plain_value`):
+the quote, bracket or operator after it stays on the card.
 """
 
 from __future__ import annotations
@@ -40,6 +43,8 @@ import json
 import re
 import unicodedata
 from typing import Any
+
+from kazma_core.errors import _LABEL_AND_SEPARATOR
 
 __all__ = [
     "HIDDEN",
@@ -167,16 +172,145 @@ def _is_secret_key(name: Any) -> bool:
     return lowered in _ALWAYS_HIDDEN or key_is_secret(lowered)
 
 
-def _walk(node: Any, depth: int) -> Any:
+#: Arguments that hold Python or JavaScript, where a bare word is a name or a call. Any other text is read as a command.
+_CODE_ARGUMENTS = frozenset({"code", "expression", "javascript", "js", "python"})
+
+#: One plain value: a mask, a variable's name, a placeholder or a word.
+_WORD = r"(?:\*+|\$\w++|\$?\{\w++\}|%s|Optional\[str\]|(?:\d{6,}+:)?\w[\w.+/~@%-]*+={0,2})"
+_SCHEME = r"(?i:bearer|basic|token|bot)[ \t]++"
+_LABEL = r"(?i:password|passwd|secret|api[_-]?key)"
+#: What a mask may cover: a label or a member's name, one plain value, and then only the closing quote, brackets and
+#: operators that are the command's own.
+_ONE_VALUE = re.compile(
+    r"""(?P<head>(?P<member>["'])[^"'\\\n]*+\\?(?P=member)\s*+[:\uFF1A]\s*+|""" + _LABEL_AND_SEPARATOR + r"\s*+|"
+    + _LABEL + r"""[ \t]++)?(?P<open>\\?["'])?""" + f"(?P<scheme>{_SCHEME})?(?P<word>{_WORD})?"
+    + r"""(?(open)(?P=open))(?P<rest>[])},;:&|\\'"]*+)""")
+
+#: Where a plain value stands, read up to its start: in an address, as a member of ``{...}``, after ``name=``, in code.
+_SIGN_IN = re.compile(r"://(?:[^\s/]*:)?\Z")
+_QUERY = re.compile(r"[?&][\w.-]*=\Z")
+_MEMBER = re.compile(r"""[{,]\s*\\?["'][^"'\\\n]+\\?["']\s*[:\uFF1A]\s*\\?\Z""")
+_ASSIGNED = re.compile(r"""(?:\A|(?<!\\)[\s({\[,;|"'])[\w.:-]*=\\?\Z""")
+_IN_CODE = re.compile(r"[\w\]]\s*[=:]\s*\Z")
+#: In quotes also as the header or the phrase that the quotes hold, and in SQL.
+_AUTHORIZATION = re.compile(
+    r"""(?i:["'](?:proxy-)?authorization(?::\s*|\\?["']\s*[:,]\s*\\?["'])|\bauthorization\s*[=:]\s*["'])""" + _SCHEME + r"\Z")
+_PHRASE = re.compile(r"(?:[\w-]{1,60}:|[\w-]{0,60}" + _LABEL_AND_SEPARATOR + r"(?<!=))[ \t]{1,9}")
+_CURL_HEADER = re.compile(r"(?:\A|[;&|\n])[^\S\n]*+curl\s(?:[^\n;|&]*\s)?(?:-H|--header)[\s=]*[\"'][\w-]+:\Z")
+_SQL = re.compile(r'(?i:(?:alter|create) (?:user|role) ["\w]{1,60} with password) ')
+#: In a command outside quotes also after PowerShell's ``$name =``, and after the option that takes docker's password.
+_VARIABLE = re.compile(r"(?:\A|[\s({;|])\$[\w.:]+\s*=\s*\Z")
+_LOGIN = re.compile(r"(?:\A|[;&|\n])[^\S\n]*+(?:docker|podman)\s+login\s[^\n;|&<>()`'\"]*(?<=\s)(?:-p|--password)[ \t]+\Z")
+#: What a name in code is given without quotes: a value, or its type.
+_CONSTANT = re.compile(r"\*+|\d+|None|True|False|null|undefined|str|bytes|int|bool|Any|Optional\[str\]")
+
+#: What a label is followed by that is surely no secret, so the card shows it: a value read from the environment by
+#: its name, and the first word of a block (``if not password:`` and ``raise`` on the next line).
+_NO_SECRET = re.compile(
+    r"""\w+\s*[=:]\s*os\.(?:getenv\(|environ\.get\(|environ\[)(['"])[A-Z][A-Z0-9_]{0,60}_(?:KEY|TOKEN|SECRET|PASS(?:WORD)?)"""
+    r"""\1(?:,|[)\]][)\]},;:]{0,8})|\w+:[^\S\n]*+\n\s*+(?:raise|return|pass|continue|break)""")
+#: The marks after a value.
+_AFTER = re.compile(r"""(?<=\*{4})[])},;:&|\\'"]+""")
+_QUOTE_OR_COMMENT = re.compile(r"""\\.|['"\n]|(?<!\S)#""", re.DOTALL)
+
+
+def _quote_at(text: str, at: int, end: int, opened: int, code: bool) -> tuple[int, int]:
+    """Read *text* from *at* to *end*, or just past a character escaped there, where the quote or comment that began
+    at *opened* (-1 for none) is open: how far, and where what is open then began."""
+    while (found := _QUOTE_OR_COMMENT.search(text, at, end + 1)) and found.start() < end:
+        mark, at, quote = found[0], found.end(), text[opened] if opened >= 0 else ""
+        if quote == "#":
+            opened = -1 if "\n" in mark else opened
+        elif mark[0] == "\\":
+            at -= quote == "'" and not code  # a shell reads no escape there
+        elif mark != "\n" and quote in ("", mark):
+            opened = -1 if quote else found.start()
+    return max(at, end), opened
+
+
+def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> int:
+    """Where the one plain value ends that a hidden ``text[start:end]`` surely is, with or without its label, or 0."""
+    if not (found := _ONE_VALUE.fullmatch(text, start, end)):
+        return 0
+    at, cut, word, quoted = max(start, found.end("head")), found.start("rest"), found["word"], bool(found["open"])
+    if not word:  # nothing but a label
+        return cut if found["scheme"] else at
+    if not found["head"] and start and text[start - 1] in "'\"" and text[cut:cut + 2].lstrip("\\")[:1] == text[start - 1]:
+        at, quoted = at - 1, True  # a token in quotes of its own
+        opened = -1 if opened == at else opened
+
+    def after(place: re.Pattern[str]) -> bool:
+        return bool(place.search(text, max(0, at - 200), at))
+
+    path, inside = "/" in word, opened >= 0 and (code or text[opened] != "#")
+    if after(_SIGN_IN) and text[cut:cut + 1] == "@":
+        plain = True
+    elif after(_QUERY):
+        plain = not path and bool(re.search(r"\d|^\W", word))
+    elif re.fullmatch(_LABEL, word):
+        plain = False  # the name of a column or a variable: ``api_key=api_key``
+    elif quoted and (inside or code) and after(_MEMBER):
+        plain = not path
+    elif inside:
+        plain = after(_AUTHORIZATION) or not path and bool(
+            after(_ASSIGNED) or after(_CURL_HEADER) or after(_IN_CODE) and (word == "%s" or text[opened] == "#")
+            or _PHRASE.fullmatch(text, opened + 1, at) or _SQL.fullmatch(text, opened + 1, at))
+    elif code:
+        plain = after(_IN_CODE) and bool(quoted or _CONSTANT.fullmatch(word))
+    else:
+        plain = after(_ASSIGNED) or after(_LOGIN) or (quoted or word[0] == "$") and after(_VARIABLE)
+    return cut if plain else 0
+
+
+def _shown(text: str, code: bool) -> str:
+    """What a card shows of a command or code: as every other masked text, and the marks after each plain value."""
+    from kazma_core.security.url_credentials import URL_PASSWORD_MASK, mask_urls_in_text
+
+    stars = mask_urls_in_text(text)
+    if stars == text:
+        return text
+    words: list[str] = []
+    seen = ("", 0, -1)
+
+    def hide(text: str, start: int, end: int) -> str:
+        nonlocal seen
+        if seen[0] is not text or seen[1] > start:
+            seen = (text, 0, -1)
+        seen = (text, *_quote_at(text, seen[1], start, seen[2], code))
+        if _NO_SECRET.fullmatch(text, start, end):
+            words.append(text[start:end])
+            return f"{URL_PASSWORD_MASK}\ufdd0{len(words) - 1}\ufdd0"
+        if cut := _plain_value(text, start, end, seen[2], code):
+            return URL_PASSWORD_MASK + text[cut:end]
+        return URL_PASSWORD_MASK
+
+    shown = mask_urls_in_text(text, hide)
+    # Beside what every masked text shows, only the marks after a value and the words kept above may be read.
+    if _AFTER.sub("", re.sub("\ufdd0\\d+\ufdd0", "", shown)) != _AFTER.sub("", stars):
+        return stars
+    return re.sub("\\*{4}\ufdd0(\\d+)\ufdd0", lambda m: words[int(m[1])], shown)
+
+
+def _walk(node: Any, depth: int, runs: str) -> Any:
+    """*node* as a card shows it; *runs*: it is, or is in, a ``command`` or ``code``."""
     if depth > _MAX_DEPTH:
         return HIDDEN
     if isinstance(node, dict):
-        return {k: (HIDDEN if _is_secret_key(k) else _walk(v, depth + 1)) for k, v in node.items()}
+        return {k: (HIDDEN if _is_secret_key(k) else _walk(
+            v, depth + 1, "code" if runs and str(k).strip().lower() in _CODE_ARGUMENTS else runs)) for k, v in node.items()}
     if isinstance(node, (list, tuple)):
-        return [_walk(v, depth + 1) for v in node]
+        return [_walk(v, depth + 1, runs) for v in node]
     from kazma_core.security.url_credentials import mask_url_credentials_deep
 
-    return mask_url_credentials_deep(node)
+    return _shown(node, runs == "code") if runs and isinstance(node, str) else mask_url_credentials_deep(node)
+
+
+def _runs(tool: Any) -> str:
+    """``command`` for a tool that runs one, and for a tool Kazma does not know: it may run any of its arguments."""
+    from kazma_core.safety.side_effects import EffectKind, get_effect_profile
+
+    profile = get_effect_profile(str(tool or "").strip())
+    return "command" if profile.effect is EffectKind.EXEC or not profile.registered else ""
 
 
 def redact_arguments(tool: str, args: Any) -> Any:
@@ -187,11 +321,8 @@ def redact_arguments(tool: str, args: Any) -> Any:
     if named and isinstance(args, dict) and _is_secret_key(args.get(named[0]) or ""):
         secret = secret | {named[1]}
     if isinstance(args, dict):
-        return {
-            k: (HIDDEN if (str(k) in secret or _is_secret_key(k)) else _walk(v, 1))
-            for k, v in args.items()
-        }
-    return _walk(args, 0)
+        return {**_walk(args, 0, _runs(name)), **{k: HIDDEN for k in args if str(k) in secret}}
+    return _walk(args, 0, _runs(name))
 
 
 def _as_json(value: Any) -> str:

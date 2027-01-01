@@ -22,6 +22,7 @@ attempt never rescans a long run from every position inside it.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 __all__ = ["MASK", "TOKEN_SHAPES", "has_token", "mask_tokens"]
 
@@ -76,16 +77,14 @@ _COMPILED = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in TO
 _KEEP_GROUPS = ("keep", "keep_bot", "keep_slack", "keep_discord", "keep_teams", "keep_flow", "keep_sig")
 
 
-def _replace(match: re.Match[str], mask: str) -> str:
-    for group in _KEEP_GROUPS:
-        kept = match.group(group)
-        if kept is not None:
-            return kept + mask
-    return mask
+def _replace(match: re.Match[str], mask: str | Callable[[str, int, int], str]) -> str:
+    kept = next((kept for group in _KEEP_GROUPS if (kept := match.group(group)) is not None), "")
+    return kept + (mask if isinstance(mask, str) else mask(match.string, match.start() + len(kept), match.end()))
 
 
-def mask_tokens(text: str, mask: str = MASK) -> str:
-    """*text* with every token-shaped value replaced by *mask*."""
+def mask_tokens(text: str, mask: str | Callable[[str, int, int], str] = MASK) -> str:
+    """*text* with every token-shaped value replaced by *mask*, or by what *mask*
+    gives for it (the text, where the value starts and where it ends)."""
     if not isinstance(text, str) or not text:
         return text
     return _COMPILED.sub(lambda m: _replace(m, mask), text)

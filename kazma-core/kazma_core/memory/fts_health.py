@@ -44,9 +44,11 @@ def condition(conn: sqlite3.Connection) -> str:
     kinds = [(row[1], row[2]) for row in conn.execute("PRAGMA table_list") if row[0] == "main"]
     if not kinds:
         raise sqlite3.NotSupportedError("this SQLite does not say which table is damaged")
+    if not (said := complaints(conn, "(100000)")):
+        raise sqlite3.OperationalError("the second look finds nothing wrong")  # a read failed for a moment
     # An index that shares a page with a real table is no INDEX: its rebuild would empty that table.
     twice = "SELECT 1 FROM sqlite_master WHERE rootpage > 0 GROUP BY rootpage HAVING COUNT(*) > 1"
-    shared = any(conn.execute(twice)) or any("reference to page" in said for said in complaints(conn, "(100000)"))
+    shared = any(conn.execute(twice)) or any("reference to page" in line for line in said)
     if shared or any(complaints(conn, f'("{name}")') for name, kind in kinds if kind == "table"):
         return DAMAGED
     index = [said for name, kind in kinds if kind in ("virtual", "shadow") for said in complaints(conn, f'("{name}")')]
@@ -103,10 +105,10 @@ _FTS_PAIRS: tuple[tuple[str, str], ...] = (
 )
 
 
-def fts_drift_check(conn: sqlite3.Connection, *, auto_heal: bool = True) -> dict[str, Any]:
+def fts_drift_check(conn: sqlite3.Connection, *, auto_heal: bool = True, every: bool = False) -> dict[str, Any]:
     """Compare base vs FTS row counts for beliefs/episodes/entities.
 
-    Returns per-table stats; when ``auto_heal`` and a delta or known damage exists, runs the
+    Returns per-table stats; when ``auto_heal`` and a delta or known damage exists (or *every*), runs the
     standard ``INSERT INTO <fts>(<fts>) VALUES('rebuild')`` (full reindex —
     bounded by table size, run from the 6h macro-sleep sweep).
     """
@@ -118,7 +120,7 @@ def fts_drift_check(conn: sqlite3.Connection, *, auto_heal: bool = True) -> dict
             entry: dict[str, Any] = {"base": b, "fts": f, "delta": b - f}
             if entry["delta"] != 0:
                 out["drift"] = True
-            if auto_heal and (fts in _damaged or (entry["delta"] != 0 and b > 0)):
+            if auto_heal and (every or fts in _damaged or (entry["delta"] != 0 and b > 0)):
                 if not conn.in_transaction:
                     conn.execute("BEGIN IMMEDIATE")
                 # Again under the write lock: others wrote until now. Not after the rebuild: one that emptied
