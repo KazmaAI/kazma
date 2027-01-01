@@ -74,8 +74,8 @@ def test_yolo_reaches_another_device(monkeypatch, lang):
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
-def test_card_reload(tmp_path, monkeypatch, lang):
-    step = Step(tool="file_write", args={"path": str(tmp_path / "out.txt"), "content": "x"}, narration="Part zero.")
+def test_card_reload(monkeypatch, lang):
+    step = Step(tool="file_write", args={"path": "out.txt", "content": "x"}, narration="Part zero.")
     monkeypatch.setenv("KAZMA_ALLOW_YOLO", "0")
     with unified_turn_server(Script(steps=[step], final="The note is ready.")) as h, sync_playwright() as p:
         browser = p.chromium.launch()
