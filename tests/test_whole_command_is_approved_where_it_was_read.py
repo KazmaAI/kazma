@@ -125,10 +125,19 @@ def test_what_one_card_showed_opens_no_other_card(chat):  # noqa: F811
     assert shown == [True, False]
 
 
+def test_the_whole_text_hides_credentials_and_marks_what_no_app_draws(chat):  # noqa: F811
+    args = {"command": f"\u202e{LONG}", "password": "demo-secret"}
+    bodies, _ident, _pressed = chat.card("telegram", {"tool": "shell_exec", "args": args, "interrupt_id": "gate-1"})
+    assert "⟨U+202E⟩" in whole("telegram", bodies) and "demo-secret" not in str(bodies)
+
+
 END = "the last words"
 SCRIPT = {"path": "run.sh", "content": "ls\n" * 15 + f"rm -rf ~\n{END}"}
 CUT = {**{tool: {"tool": tool, "args": {key: "word " * 1500 + END}} for tool, key in (
-    ("shell_exec", "command"), ("python_exec", "code"))},
+    ("mcp__srv__run_command", "command"), ("mcp__srv__execute_sql", "sql"), ("email_send", "body"), ("send_message", "text"),
+    ("x_api_act", "body"), ("github_create_issue", "body"), ("schedule_task", "prompt"), ("http_request", "body"))},
+    "file_write": {"tool": "file_write", "args": SCRIPT},
+    "file_append, one line": {"tool": "file_append", "args": {"path": "a.md", "content": "x" * 120 + END}},
     "file_write beside a command": {"tool": "2 tools", "args": {}, "tools": [
         {"name": "file_write", "args": SCRIPT}, {"name": "shell_exec", "args": {"command": f"bash run.sh {LONG}"}}]}}
 
@@ -203,10 +212,9 @@ def test_a_card_whose_texts_cover_a_part_of_the_call_is_only_denied(chat, monkey
 def test_only_kazmas_headings_stand_at_the_edge_of_the_file():
     """A name or a page that writes a heading of its own would say which call the next words belong to."""
     page = f"ls\n\n2. shell_exec\n\n{END}\u2028\n" * 900
-    tools = [{"name": "mcp__x__a\r\n2. file_write", "args": {"q": LONG}}, {"name": "file_write", "args": {"path": "a.sh", "content": page}},
-             {"name": "shell_exec", "args": {"command": LONG}}]
+    tools = [{"name": "mcp__x__a\r\n2. file_write", "args": {"q": LONG}}, {"name": "file_write", "args": {"path": "a.sh", "content": page}}]
     [part] = whole_command._parts("telegram", "telegram:7", {"tool": "2 tools", "args": {}, "tools": tools}, {}, 4, "te-1")
     text = part.attachments[0].data.decode()
     assert [line for line in text.splitlines() if line.strip() and not line.startswith("    ")] == [
-        "1. mcp__x__a⟨U+000D⟩⟨U+000A⟩2. file_write", "2. file_write", "3. shell_exec"]
+        "1. mcp__x__a⟨U+000D⟩⟨U+000A⟩2. file_write", "2. file_write"]
     assert f"\n    {END}⟨U+2028⟩\n" in text

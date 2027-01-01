@@ -54,24 +54,17 @@ _PART_IDS: dict[str, list[str]] = {}
 
 
 def _cut_texts(payload: dict[str, Any], lang: str) -> list[tuple[str, str]]:
-    """``(what it is, its whole text)`` of everything the card cuts, when one of them may only be approved read whole."""
-    tools = payload.get("tools")
-    many = isinstance(tools, list) and len(tools) > 1
-    budget, found, needed = hitl._MULTI_BUDGET if many else hitl._ARGS_BUDGET, [], False
-    for number, call in enumerate(tools if many else [payload], 1):
-        call = call if isinstance(call, dict) else {}
-        name = str((call.get("name") if many else "") or call.get("tool") or "")
-        shown, full = (hitl._call_text(name, call, lang, budget=room) for room in (budget, hitl.WHOLE))
-        if shown != full:
-            needed = needed or hitl._command_card_cut(name, shown) or hitl._follow_card_clipped(name, shown)
+    """``(what it is, its whole text)`` of everything the card cuts."""
+    calls, tools, found = hitl._card_calls(payload), payload.get("tools"), []
+    for number, (name, call, budget) in enumerate(calls, 1):
+        if hitl._CLIP_MARK in hitl._call_text(name, call, lang, budget=budget):
             what = hitl.visible_marks(name)[0].replace("\r", "⟨U+000D⟩").replace("\n", "⟨U+000A⟩")  # one line
-            found.append((f"{number}. {what}" if many else what, full))
+            found.append((f"{number}. {what}" if len(calls) > 1 else what, hitl._call_text(name, call, lang, budget=hitl.WHOLE)))
     whole = hitl._proposal_lines(payload, tools, lang, budget=hitl.WHOLE)
     for i, shown in enumerate(hitl._proposal_lines(payload, tools, lang)):
         if hitl._CLIP_MARK in shown:  # the line before it names the drafts
-            needed = True
             found.append((whole[i - 1].rstrip(":"), plain_card(whole[i])))
-    return found if needed else []
+    return found
 
 
 def _cut_at(platform: str, text: str, room: int) -> int:

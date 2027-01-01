@@ -87,12 +87,6 @@ def test_a_login_list_its_card_cuts_arrives_whole_above_it(chat, beside):  # noq
     assert follow["login_lines"] in whole("telegram", bodies) and _says("telegram", bodies, "whole_above")
 
 
-def test_a_cut_call_that_is_approved_on_its_card_comes_without_its_text(chat):  # noqa: F811
-    mail = {"tool": "email_send", "args": {"body": _command(6000)}, "card_lang": "ar"}
-    bodies, _ident, pressed = chat.card("telegram", mail)
-    assert whole("telegram", bodies) == "" and "approve" in [b.split(":")[1] for b in pressed]
-
-
 def test_the_voice_reply_and_the_reaction_come_with_the_card_alone():
     asked = {"chat_id": "7", "message_id": "5", "voice_transcribed": True}
     parts = whole_command._parts("telegram", "telegram:7", _card(_command(6000)), asked, 4, "te-1")
