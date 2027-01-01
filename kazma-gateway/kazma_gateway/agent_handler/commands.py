@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import uuid
 import logging
 import re
 from pathlib import Path
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kazma_core.english_count import count_noun
@@ -454,15 +456,19 @@ def _register_clone(dir_name: str, repo_dir: Path, url: str, slug: str) -> None:
     _activate_workspace(record["id"])
 
 
-async def _try_ide_command(msg: IncomingMessage, store: SessionStore, manager: Any, thread_id: str) -> bool:
-    """:func:`_ide_command`, with its chat known to the approval card a subcommand asks for."""
-    from kazma_core.agent.tool_builtins.memory import helper_memory
+def _in_its_chat(command: Callable[..., Awaitable[bool]]) -> Callable[..., Awaitable[bool]]:
+    """*command* with its chat known to the approval card that it asks for."""
+    @functools.wraps(command)
+    async def run(msg: IncomingMessage, store: SessionStore, manager: Any, thread_id: str) -> bool:
+        from kazma_core.agent.tool_builtins.memory import helper_memory
 
-    with helper_memory(thread_id):
-        return await _ide_command(msg, store, manager, thread_id)
+        with helper_memory(thread_id):
+            return await command(msg, store, manager, thread_id)
+    return run
 
 
-async def _ide_command(
+@_in_its_chat
+async def _try_ide_command(
     msg: IncomingMessage,
     store: SessionStore,
     manager: Any,
