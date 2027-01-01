@@ -39,6 +39,7 @@ DECLARED = {
     ("commitment/relative_time.py", frozenset({"أاإ"})): "_RE_CALENDAR_AR reads the original spelling after digit conversion",
     ("commitment/relative_time.py", frozenset({"إا", "ةه"})): "_RE_CLOCK_PART_AR reads the original spelling after digit conversion",
     ("commitment/relative_time.py", frozenset({"أا", "أاآ", "أاإ", "ألـ", "ية", "عليّ"})): "_RE_THAT reads the person's own spelling",
+    ("commitment/relative_time.py", frozenset({"أا", "ألـ", "ية"})): "_RE_ERRAND_AR reads the person's own spelling",
     ("commitment/relative_time.py", frozenset({"جمعة", "ليلة"})): "is_recurring_request only normalizes digits",
     ("memory/arabic_facts.py", frozenset({"يٱ"})): "a range of letters",
     ("memory/arabic_facts.py", frozenset({"أ"})): "_says_i asks the word as written (w.text): folded, أ is no 'I'",
