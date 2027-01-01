@@ -39,7 +39,7 @@ def remembered(name: str) -> str:
     try:
         vault = open_vault()
         return vault.place_of(name) if vault is not None else ""
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError) as exc:
         logger.warning("[restore] the address of a saved key could not be read", exc_info=True)
         raise VaultUnreadable from exc
 

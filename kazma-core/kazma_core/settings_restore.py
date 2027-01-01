@@ -793,7 +793,7 @@ class _Planner:
         self,
         effective: dict[str, Any],
         categories: dict[str, str],
-        vault_has: Callable[[str], bool],
+        vault_has: Callable[[str], bool | None],
         sections: frozenset[str] | None,
         names: frozenset[str] = frozenset(),
     ) -> None:
@@ -811,7 +811,11 @@ class _Planner:
         self.entries: dict[str, str] = {}
 
     def _opens(self, ref: str) -> bool:
-        return self.vault_has(ref[len("vault://"):])
+        return bool(self.vault_has(ref[len("vault://"):]))
+
+    def _held_elsewhere(self, name: str, place: str) -> bool:
+        """The vault holds the key *name* for another address than *place*, also where it can't open the key now."""
+        return self.vault_has(name) is not False and self.remembered(name) != place
 
     def _holds_key(self, value: Any) -> bool:
         """The install holds a usable key here: not empty, not stars, and a
@@ -928,13 +932,13 @@ class _Planner:
                     stays |= word.partition("vault://")[2] != slot or not self.vault_has(slot) or self.remembered(slot) != place
         elif base == "providers.list" and not (same or own):
             slot = f"cfg:{self._reference(label)}.api_key"
-            keyless = not self.vault_has(slot) and not self._holds_key(now.get("api_key"))
+            keyless = self.vault_has(slot) is False and not self._holds_key(now.get("api_key"))
             stays = self.remembered(slot) != place and not (keyless and url_is_this_pc(filled.get("base_url")))
         elif base == "email.accounts":
             alias = label.partition(":")[2]
-            held = [name for one in ("refresh_token", "password") if self.vault_has(name := f"email.account.{alias}.{one}")]
-            stays = not now and not held or not (same or at_its_mail_service(filled)) and any(
-                self.remembered(name) != place for name in held)
+            keys = [f"email.account.{alias}.{one}" for one in ("refresh_token", "password")]
+            stays = not now and not any(map(self.vault_has, keys)) or not (same or at_its_mail_service(filled)) and any(
+                self._held_elsewhere(name, place) for name in keys)
         if stays:
             if base == "email.accounts":
                 self._ask(label)
@@ -1059,7 +1063,8 @@ class _Planner:
                 one, other = (str(rows.get(f"{parent}.api_key_env") or "KAZMA_EMBED_API_KEY").strip() for rows in (held, after))
                 same = place == group_place(settings, held.get)
                 known = [self.remembered(f"cfg:{prefix}{key}") == place for key in keys]
-                held_elsewhere = any(self._holds_key(held.get(key)) and not match for key, match in zip(keys, known))
+                held_elsewhere = any(self._held_elsewhere(f"cfg:{prefix}{key}", place) or self._holds_key(held.get(key))
+                                     and not match for key, match in zip(keys, known))
                 blocked = one != other or not (same or own) and (held_elsewhere or variables and not any(known))
                 if blocked:
                     said = _leads_elsewhere(leads if one == other else other)
@@ -1153,8 +1158,9 @@ class _Planner:
         plan.changed.append(key)
 
 
-def _vault_has(name: str) -> bool:
-    """Whether this install's vault holds the secret *name*. Raises :class:`VaultUnreadable` where it can't say."""
+def _vault_has(name: str) -> bool | None:
+    """Whether this install's vault holds the secret *name*, None for one that it doesn't open with the vault key of
+    today: another key may open it later. Raises :class:`VaultUnreadable` where it can't say."""
     from cryptography.exceptions import InvalidTag
 
     from kazma_core.security.vault import retrieve_scoped
@@ -1165,9 +1171,9 @@ def _vault_has(name: str) -> bool:
     except (sqlite3.Error, OSError) as exc:
         logger.warning("[restore] the vault could not be read for %s", name, exc_info=True)
         raise VaultUnreadable from exc
-    except (InvalidTag, ValueError):  # a key that this install's vault key doesn't open
+    except (InvalidTag, ValueError):
         logger.warning("[restore] the vault does not open %s", name, exc_info=True)
-        return False
+        return None
 
 
 def _plan_restore(
@@ -1175,7 +1181,7 @@ def _plan_restore(
     store: Any,
     *,
     sections: list[str] | None = None,
-    vault_has: Callable[[str], bool] | None = None,
+    vault_has: Callable[[str], bool | None] | None = None,
 ) -> RestorePlan:
     """What restoring the backup *text* would write. Reads only.
 
@@ -1263,7 +1269,7 @@ def restore(
     dry_run: bool = False,
     sections: list[str] | None = None,
     expect: str | None = None,
-    vault_has: Callable[[str], bool] | None = None,
+    vault_has: Callable[[str], bool | None] | None = None,
 ) -> dict[str, Any]:
     """Preview (*dry_run*) or apply a restore of the backup *text*.
 

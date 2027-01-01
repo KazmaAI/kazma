@@ -142,7 +142,7 @@ def test_a_server_reads_no_key_of_another(store):  # noqa: F811
     assert _send(_rows(store, "mcp.servers")["other"])["headers"] == {}
 
 
-@pytest.mark.parametrize("fails", ["retrieve", "place_of", "open"])
+@pytest.mark.parametrize("fails", ["retrieve", "place_of", "place_of on a lost drive", "open"])
 def test_a_vault_that_cannot_be_read_now_changes_nothing(store, monkeypatch, fails):  # noqa: F811
     """Neither "no key here" nor "no address known": Kazma doesn't know, so the whole restore waits."""
     from kazma_core.security import vault as vaults
@@ -159,7 +159,7 @@ def test_a_vault_that_cannot_be_read_now_changes_nothing(store, monkeypatch, fai
             patch.setattr(vaults, "_vault_retry_at", 0.0)
             patch.setattr(vaults, "SecretVault", locked)
         else:
-            patch.setattr(type(vaults.get_vault()), fails, locked)
+            patch.setattr(type(vaults.get_vault()), fails.partition(" ")[0], locked if " " not in fails else Mock(side_effect=OSError))
         for dry_run in (True, False):
             with pytest.raises(sr.VaultUnreadable, match="can't read its saved keys"):
                 _restore(store, {"proxy.host": "proxy.there.example"}, dry_run=dry_run)
@@ -214,3 +214,33 @@ def test_a_key_that_no_longer_opens_does_not_stop_a_restore(store, monkeypatch):
     monkeypatch.setattr(type(vaults.get_vault()), "retrieve", Mock(side_effect=InvalidTag))
     _restore(store, {"agent.name": "Kazma at home"})
     assert store.get("agent.name") == "Kazma at home"
+
+
+@pytest.mark.parametrize("error", ["InvalidTag", "ValueError"])
+@pytest.mark.parametrize("name", ["proxy.host", "memory.backends.vector.url", "email.accounts", "providers.list"])
+def test_a_key_that_does_not_open_now_keeps_its_address(store, monkeypatch, name, error):  # noqa: F811
+    """The key is still in the vault, and it opens again when Kazma's own vault key is back."""
+    from cryptography.exceptions import InvalidTag
+
+    from kazma_core.security import vault as vaults
+
+    _start(store)
+    mail = {"alias": "desk", "type": "imap", "username": "desk", "imap_host": "imap.here.example", "smtp_host": "smtp.here.example"}
+    store.set("proxy.host", "proxy.here.example", category="proxy")
+    store.set("proxy.password", "made-up", category="proxy")
+    store.set("memory.backends.vector.url", HERE, category="memory")
+    store.set("memory.backends.vector.api_key", "made-up", category="memory")
+    store.set("providers.list", [{"name": "box", "base_url": HERE, "api_key": "made-up"}], category="providers")
+    vaults.get_vault().store("email.account.desk.password", "made-up")
+    store.set("email.accounts", [mail], category="email")
+    there = {"proxy.host": "proxy.there.example", "memory.backends.vector.url": THERE,
+             "email.accounts": [{**mail, "imap_host": "imap.there.example"}],
+             "providers.list": [{"name": "box", "base_url": "http://127.0.0.1:9/v1"}]}[name]
+    before = store.get(name)
+    for lost in (False, True):
+        with monkeypatch.context() as patch:
+            patch.setattr(type(vaults.get_vault()), "retrieve", Mock(side_effect={"InvalidTag": InvalidTag, "ValueError": ValueError}[error]))
+            _restore(store, {name: there})
+        assert "there" not in str(store.get(name)) and "127.0.0.1" not in str(store.get(name)), lost
+        assert lost or store.get(name) == before
+        _lose_the_settings(store)
