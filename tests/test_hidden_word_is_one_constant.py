@@ -148,6 +148,7 @@ def test_three_digits_stay_visible(text):
     "cd x && mkdir a \\\ndocker login --password notes2026", "export P\"IN\"=rm; $PIN = 'notes2026'", "cd x\nP\"IN\"=rm\n$PIN = 'notes2026'",
     "cd ${PIN:=rm}; $PIN = 'notes2026'", 'cd "${PIN:=rm}"; $PIN = \'notes2026\'', "$x = Remove-Item a `\n$API_KEY = 'notes2026'",
     "$API_KEY = \\\"notes2026\\\"", "del 'API_KEY: notes2026 x'", 'rm a"API_KEY: "notes2026"', 'rm a"API_KEY: notes2026 b"',
+    'echo "{"token": "notes2026"}"', 'curl -d "{"token":"notes2026"}" https://x.example',
     """del '{"token": "notes2026" }'""", """rm a'{"token": "notes2026" }'""", "rm a # API_KEY = notes2026", "Remove-Item a,\n$API_KEY = 'notes2026'", "cd x\\\n$API_KEY = 'notes2026'",
 ])
 def test_only_a_setting_or_a_known_option_carries_a_key(text):
@@ -159,6 +160,7 @@ def test_only_a_setting_or_a_known_option_carries_a_key(text):
     "$env:A = 'b'; $env:API_KEY = 'notes2026'; npm start", "Set-Location C:\\app; $env:API_KEY = 'notes2026'; ls .env",
     'Write-Host "start"\n\n$env:API_KEY = \'notes2026\'\nnpm start', "$token = 'notes2026'; Invoke-RestMethod https://x.example/token",
     """curl -X POST 'https://x.example/a?b=1&c=2' \\\n  -d '{"user": "me", "password": "notes2026", "a": 1}'""",
+    """curl -d "{'token': 'notes2026'}" https://x.example""", 'curl -d "{\\"token\\": \\"notes2026\\"}" https://x.example',
     """echo '{"token": "notes2026"}' > config.json""", """node a.js '{"token":"notes2026"}'""", 'curl --header="X-Api-Key: notes2026" x.example',
     "API_KEY=notes2026 python run.py", "curl -H 'X-Api-Key: notes2026' -H \"Authorization: Bearer notes2026abcdefgh\" https://x.example", "cd app; API_KEY=notes2026 npm start", 'cd "my app"; export A=b; API_KEY=notes2026 npm start',
     "npm ci && API_KEY=notes2026 npm start", "npm ci\r\nAPI_KEY=notes2026 npm start",

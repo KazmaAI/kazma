@@ -375,8 +375,9 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     elif re.fullmatch(_LABEL, word):
         plain = False  # the name of a column or a variable: ``api_key=api_key``
     elif quoted and (inside or code) and after(_MEMBER):
-        plain = not path and (mark != "'" and begins or begins and (
-            text[at - 1] in ":\\" or bool(_TAKES_JSON.search(text, max(0, opened - 2_000), opened))))
+        # a bare double quote ends the double quotes around it, and the value is a word of its own
+        plain = not path and begins and text[at] != (mark or " ") and (
+            mark != "'" or text[at - 1] in ":\\" or bool(_TAKES_JSON.search(text, max(0, opened - 2_000), opened)))
     elif inside:
         # cmd reads no single quotes: what they hold is words of its own, and the last one ends with the quote
         whole = not mark or text[at] != mark and (text[cut:cut + 1] == mark or mark == '"' and begins)
