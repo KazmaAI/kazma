@@ -116,7 +116,7 @@ def _others_refused(monkeypatch: Any, web: Any, road: str, thread: str, gate: st
                 got = web(road, thread, gate, action, **how)
                 assert got.status_code == 403, (who, got.text)
                 if (who, road) != ("an operator", "swarm"):  # the page's own role check refuses them first
-                    assert got.json()["error"] == t("chat.answer_in_chat_app", "en", app=PLATFORM_LABELS[app]), who
+                    assert got.json()["error"] == t("chat.answer_worker_card", "en", app=PLATFORM_LABELS[app]), who
     assert _fate(gate) == "pending"
 
 

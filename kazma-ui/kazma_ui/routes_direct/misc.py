@@ -546,6 +546,9 @@ def worker_may_use_yolo(row: Any, person: str | None = None) -> bool:
         return False
     if spaces_enforced() and not request.get("asker"):
         return False
+    card = row.payload()  # one that can't be read says no; where another chat asked, it is not this one's to answer
+    if card.get("yolo_allowed") is False or (card.get("thread") or row.thread_id) != row.thread_id:
+        return False
     if any(person and person != who for person in (row.asker, request.get("asker"))):
         return False
     return request.get("yolo_arguments") == bus.args_hash(row.tool, row.args_json)
