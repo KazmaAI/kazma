@@ -69,9 +69,10 @@ def refusal(request: Request, thread_id: str, app: str,
     except (*store_errors(), ThreadOwnerUnavailable, IdentityUnavailable):
         logger.warning("[HITL] whose %s card this is could not be read", app, exc_info=True)
     logger.warning("[HITL] a web answer to a %s card refused (thread=%s)", app, thread_id[:12])
+    said = "chat.answer_worker_card" if worker else "chat.answer_in_chat_app"  # no app shows each worker's card
     return JSONResponse({
         "ok": False, "status": "refused", "reason": "answer_in_chat_app", "running": False, "hitl_state": "pending",
-        "error": t("chat.answer_in_chat_app", current_language(), app=PLATFORM_LABELS.get(app, app)),
+        "error": t(said, current_language(), app=PLATFORM_LABELS.get(app, app)),
     }, status_code=403)
 
 
@@ -116,15 +117,18 @@ def worker_refused(request: Request, gate_id: str) -> JSONResponse | None:
                    worker=True)
 
 
-async def switching_refused(request: Request, thread_id: str, graph: Any, text: str = "/yolo") -> str:
-    """Why this caller may not switch asking off in *thread_id* with *text*, or "": it is a chat app's chat, whoever
-    wrote in it last. "" for a text that switches nothing off."""
+async def switching_refused(request: Request, thread_id: str, graph: Any, text: str = "") -> str:
+    """Why this caller may not switch asking off in *thread_id*, or "": it is a chat app's chat, whoever wrote in it
+    last, or a scheduled task's own thread. *text*: what they typed, "" for a card's button; one that switches
+    nothing off is not refused."""
     from kazma_core.agent.capacity_commands import capacity_command_enables_yolo
     from kazma_core.db.pg_helpers import store_errors
     from kazma_ui.i18n import current_language, t
 
-    if text.lower() not in ("/yolo", "/yolo on") and not capacity_command_enables_yolo(text):
+    if text and text.lower() not in ("/yolo", "/yolo on") and not capacity_command_enables_yolo(text):
         return ""
+    if text and thread_id.startswith("cron-"):  # cron.scheduler: each run of the task would stop asking, in no chat
+        return t("chat.command_scheduled_task", current_language())
     try:
         app = await _app_now(thread_id, graph)
     except store_errors():

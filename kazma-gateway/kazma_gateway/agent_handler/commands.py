@@ -454,7 +454,15 @@ def _register_clone(dir_name: str, repo_dir: Path, url: str, slug: str) -> None:
     _activate_workspace(record["id"])
 
 
-async def _try_ide_command(
+async def _try_ide_command(msg: IncomingMessage, store: SessionStore, manager: Any, thread_id: str) -> bool:
+    """:func:`_ide_command`, with its chat known to the approval card a subcommand asks for."""
+    from kazma_core.agent.tool_builtins.memory import helper_memory
+
+    with helper_memory(thread_id):
+        return await _ide_command(msg, store, manager, thread_id)
+
+
+async def _ide_command(
     msg: IncomingMessage,
     store: SessionStore,
     manager: Any,

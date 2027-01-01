@@ -12,13 +12,21 @@ MISC, PAGE = UI + "routes_direct/misc.py:", UI + "swarm_panel/routes_approvals.p
 #: What settles a card, outside the two stores that keep it.
 SETTLES = {"claim_gate", "claim_gate_async", "settle_gate", "settle_gate_async", "end_gate", "timeout_gate", "fail_gate",
            "supersede_gate", "decide_from_web", "decide_from_button", "resolve_from_callback",
-           "shared_approvals.resolve", "bus.resolve"}
+           "shared_approvals.resolve",
+           # These settle one on the way: who calls them asks first too.
+           "_answer_worker", "answer_yolo_workers", "intercept_capacity_fast_path"}
 STORES = (CORE + "safety/hitl_gates.py", CORE + "swarm/shared_approvals.py")
 #: Where a person's answer settles a worker's card -> where they are asked who they are: the question, and what it is
 #: asked before.
 ASKED = {
     MISC + "_decide_bridge_gate": [(MISC + "_decide_bridge_gate", "worker_refused", "claim_gate_async")],
     MISC + "_answer_worker": [(MISC + "approve_tool", "worker_refused", "_answer_worker")],
+    MISC + "approve_tool": [(MISC + "approve_tool", "worker_refused", "_answer_worker")],
+    MISC + "_apply_scope_grants": [(MISC + "approve_tool", "switching_refused", "_apply_scope_grants")],
+    UI + "sse_chat/_capacity.py:_yolo_confirmation": [
+        (UI + "sse_chat/__init__.py:chat_stream", "switching_refused", "intercept_capacity_fast_path")],
+    UI + "sse_chat/__init__.py:chat_stream": [
+        (UI + "sse_chat/__init__.py:chat_stream", "switching_refused", "intercept_capacity_fast_path")],
     MISC + "_yolo_worker": [
         (MISC + "approve_tool", "switching_refused", "_apply_scope_grants"),
         (UI + "sse_chat/__init__.py:chat_stream", "switching_refused", "intercept_capacity_fast_path")],
@@ -50,24 +58,40 @@ NO_ANSWER = {
 }
 
 
-def _names(function: ast.AST) -> dict[str, int]:
-    """Each name *function* uses, but not a function inside it, with its first line."""
+def _names(function: ast.AST, other: dict[str, str]) -> dict[str, int]:
+    """Each name *function* uses, but not a function inside it, with its first line. *other*: what a name stands for."""
     found: dict[str, int] = {}
     todo = list(ast.iter_child_nodes(function))
     while todo:
         node = todo.pop()
         if isinstance(node, (ast.Name, ast.Attribute)):
-            for name in {getattr(node, "attr", ""), ast.unparse(node)}:
+            whole = ast.unparse(node)
+            first, dot, rest = whole.partition(".")
+            for name in {getattr(node, "attr", ""), whole, other.get(first, first) + dot + rest}:
                 found[name] = min(node.lineno, found.get(name, node.lineno))
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             todo += ast.iter_child_nodes(node)
     return found
 
 
+def _other_names(tree: ast.AST) -> dict[str, str]:
+    """The store of the open questions, or a function of it, by the name a file gives it."""
+    return {alias.asname or alias.name: ("shared_approvals." if (node.module or "").endswith("shared_approvals") else "")
+            + alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for alias in node.names
+            if "shared_approvals" in (alias.name, (node.module or "").rpartition(".")[2])}
+
+
 def _unasked(sources: dict[str, str]) -> tuple[set[str], list[str]]:
     """Every function that settles a card, and those that are on no list or settle it before the question."""
-    uses = {f"{file}:{node.name}": _names(node) for file, text in sources.items() for node in ast.walk(ast.parse(text))
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    uses: dict[str, dict[str, int]] = {}
+    for file, text in sources.items():
+        tree = ast.parse(text)
+        other = _other_names(tree)
+        for node in [tree, *ast.walk(tree)]:
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+                mine = uses.setdefault(f"{file}:{getattr(node, 'name', '')}", {})  # two of one name count as one
+                for name, line in _names(node, other).items():
+                    mine[name] = min(line, mine.get(name, line))
     settling = {key for key, names in uses.items() if SETTLES & names.keys()}
     bad = settling - ASKED.keys() - set().union(*NO_ANSWER.values())
     for key in settling & ASKED.keys():
@@ -79,7 +103,7 @@ def _unasked(sources: dict[str, str]) -> tuple[set[str], list[str]]:
 
 
 def test_every_road_that_settles_a_workers_card_asks_who_answers() -> None:
-    words = {name.rpartition(".")[2] for name in SETTLES - {"shared_approvals.resolve", "bus.resolve"}} | {
+    words = SETTLES - {"shared_approvals.resolve"} | {
         "shared_approvals", "switching_refused", "route_swarm_bus"}
     repo, sources = Path(__file__).resolve().parents[1], {}
     for path in repo.glob("kazma-*/kazma_*/**/*.py"):
@@ -97,7 +121,15 @@ def test_every_road_that_settles_a_workers_card_asks_who_answers() -> None:
      "    await asyncio.to_thread(shared_approvals.resolve, gate, True)"),
     (PAGE, "def swarm_approval_decide(request, gate):\n"
      "    decide_from_web(gate, True)\n    return worker_refused(request, gate)"),
-], ids=["a new road", "the question after the answer"])
+    (UI + "new.py:imported", "from kazma_core.swarm.shared_approvals import resolve as yes\n"
+     "def imported(gate):\n    yes(gate, True)"),
+    (UI + "new.py:renamed", "from kazma_core.swarm import shared_approvals as store\n"
+     "def renamed(gate):\n    store.resolve(gate, True)"),
+    (UI + "new.py:by_switch", "def by_switch(thread):\n    misc.answer_yolo_workers(thread)"),
+    (UI + "new.py:twice", "def twice(gate):\n    claim_gate(gate)\ndef twice(gate):\n    return gate"),
+    (UI + "new.py:", "from kazma_core.swarm import shared_approvals\nshared_approvals.resolve('gate', True)"),
+], ids=["a new road", "the question after the answer", "imported by name", "under another name", "by the switch",
+        "two of one name", "outside every function"])
 def test_control_a_road_that_asks_nobody_is_named(road) -> None:
     key, text = road
     assert _unasked({key.partition(":")[0]: text}) == ({key}, [key])

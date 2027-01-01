@@ -66,6 +66,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Nothing was decided. Answer this in {app}. Here only Kazma's owner answers it, for their own {app} chat, "
               "or the person chosen to approve it, signed in (with the second step, if it is on).",
     },
+    "chat.answer_worker_card": {
+        "ar": "لم يُتخذ أي قرار. هذا طلب من عامل في السرب لمحادثة في {app}. لا يجيب عنه هنا إلا مالك كاظمه، "
+              "أو من اختير للموافقة عنه، بعد تسجيل الدخول (بالخطوة الثانية إن كانت مفعّلة).",
+        "en": "Nothing was decided. A swarm worker asks this for a chat in {app}. Here only Kazma's owner answers it, "
+              "or the person chosen to approve it, signed in (with the second step, if it is on).",
+    },
+    "chat.command_scheduled_task": {
+        "ar": "لم يتغيّر شيء. هذه محادثة مهمة مجدولة، والمهمة المجدولة تسأل دائمًا. أرسل هذا الأمر في محادثة أخرى.",
+        "en": "Nothing changed. This chat belongs to a scheduled task, and a scheduled task always asks. "
+              "Send this command in another chat.",
+    },
     "chat.command_in_chat_app": {
         "ar": "لم يتغيّر شيء. هذه محادثة في {app}، فأرسل هذا الأمر هناك. أما \u2068/yolo off\u2069 فيعمل هنا أيضًا.",
         "en": "Nothing changed. This chat is in {app}: send this command there. /yolo off works here too.",
