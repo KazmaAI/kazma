@@ -74,15 +74,18 @@ def test_a_key_comes_only_from_the_backup_or_from_its_own_place(store, monkeypat
 
 
 @pytest.mark.parametrize("change,kept", [
-    ({}, True), ({"enabled": False, "transport": "stdio"}, True), ({"command": ["npx", "other"]}, False), ({"args": ["--to", THERE]}, False),
+    ({}, True), ({"enabled": False, "transport": "stdio"}, True), ({"command": ["npx", "other"]}, True), ({"args": ["--to", THERE]}, True),
     ({"env": {"API_URL": THERE, "DOCS_KEY": DOCS + "env.DOCS_KEY"}}, False), ({"url": THERE, "transport": "http"}, False),
 ])
 def test_an_mcp_server_keeps_its_keys_only_as_it_is_started_now(store, change, kept):  # noqa: F811
     now = {"name": "docs", "command": ["npx", "docs"], "env": {"API_URL": HERE, "DOCS_KEY": DOCS + "env.DOCS_KEY"},
            "headers": {"Authorization": DOCS + "headers.Authorization"}, "auth": {"type": "bearer", "value": DOCS + "auth.value"}}
     _put(store, "mcp.servers", json.dumps([now]))  # a list held as JSON text
-    _restore(store, {"mcp.servers": json.dumps([{**now, **change}])})
+    plan = _restore(store, {"mcp.servers": json.dumps([{**now, **change}])})
     after = _entry(store, "mcp.servers")
+    if change.keys() & {"command", "args"}:
+        assert list(plan["refused"]) == ["mcp.servers:docs"] and after == now
+        return
     assert ("vault://" in json.dumps(after)) is kept
     assert {k: after[k] for k in change if k != "env"} == {k: v for k, v in change.items() if k != "env"}
 
@@ -106,7 +109,7 @@ def test_an_address_with_its_key_beside_it_stays(store, monkeypatch, parent):  #
         assert list(_restore(store, {key: "there.example"})["refused"]) == [key]
         _put(store, key, "there.example")
     else:
-        assert _restore(store, {key: "there.example"})["changed"] == [key]
+        assert _restore(store, {key: "there.example"}, opens=False)["changed"] == [key]
     _put(store, f"{parent}.{'password' if parent in ('proxy', 'memory.backends.graph') else 'api_key'}", "demo-key")
     assert set(_restore(store, {key: "here.example"})["refused"]) == {key} and store._stored_raw(key) == "there.example"
     if not variables:
@@ -141,7 +144,7 @@ def test_every_address_beside_a_key_is_named() -> None:
 ])
 def test_a_restore_lets_nobody_in(store, key, now, backup, left):  # noqa: F811
     _put(store, key, now)
-    assert _restore(store, {key: backup})["left_out"] == ({key: left} if left else {})
+    assert _restore(store, {key: backup}, opens=False)["left_out"] == ({key: left} if left else {})
     assert store._stored_raw(key) == (backup if left is None else now)
 
 
