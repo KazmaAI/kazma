@@ -91,8 +91,6 @@ class AgentConfig:
     # No vendor default. An unconfigured install must not silently mean
     # OpenAI -- that is how a stale pin outlives the provider it named.
     default_model: str = ""
-    storage_path: str = "data/kazma.db"
-    vector_dim: int = 384
     system_prompt: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
     _retry_identity: bool = field(default=False, init=False, repr=False)
@@ -132,7 +130,6 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
 
     agent_cfg = raw.get("agent", {})
     models_cfg = raw.get("models", {})
-    storage_cfg = raw.get("storage", {})
 
     # Display version is always base+gSHA (kazma_core.version). YAML holds
     # the public base only; never trust a stale static string for banners/API.
@@ -151,8 +148,6 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         language=agent_cfg.get("language", "en"),
         rtl=agent_cfg.get("rtl", False),
         default_model=models_cfg.get("default", ""),
-        storage_path=storage_cfg.get("path", "data/kazma.db"),
-        vector_dim=storage_cfg.get("vector_dim", 384),
         system_prompt=raw.get("system_prompt", ""),
         raw=raw,
     )
@@ -781,15 +776,14 @@ class KazmaAgent:
         return {"status": "ok", "tool_count": count}
 
     async def stop_mcp_server(self, name: str) -> dict[str, Any]:
-        """Disconnect *name* if it runs: its tools leave the agent now."""
-        if self.tools.is_server_connected(name):
-            try:
-                await self.tools.disconnect_server(name)
-            except Exception as exc:  # noqa: BLE001 -- reported to the page that asked
-                from kazma_core.errors import redact_secrets
-
-                logger.exception("[MCP] Failed to stop MCP server %s", name)
-                return {"status": "error", "error": f"Failed to stop server: {redact_secrets(str(exc))}"}
+        """Withdraw *name* from service, including retries and folder changes."""
+        try:
+            await self.tools.disconnect_server(name)
+        except Exception as exc:  # noqa: BLE001 -- reported to the page that asked
+            from kazma_core.errors import redact_secrets
+            from kazma_core.observability.log_words import words_for_log
+            logger.exception("[MCP] Failed to stop MCP server %s", words_for_log(name))
+            return {"status": "error", "error": f"Failed to stop server: {redact_secrets(str(exc))}"}
         return {"status": "ok"}
 
     def get_config_section(self, section: str) -> dict[str, Any]:

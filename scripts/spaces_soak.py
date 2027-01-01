@@ -45,9 +45,9 @@ checked by their tests); the space is named as the page names it
   a month out), ``dispatch_swarm`` (a scripted worker) and a new Knowledge
   page published into the space's library (``publish_page``, as a crawl
   does: nothing is fetched);
-* uploads a document
-  (``POST /api/documents``; the parser workers are not started, so it
-  stays received: its rows, version and stored bytes are what this checks).
+* uploads a document (``POST /api/documents``), which the product's own
+  worker pool parses and the same person indexes into the space's library
+  (``POST /api/documents/{id}/index``).
 
 Every row it writes carries a marker of its own (``ssk...``), and the
 harness's ledger (``ledger.json`` in the work folder) knows each marker's
@@ -71,15 +71,23 @@ across the restart) and at its end:
   routes (chats and their messages, documents, Knowledge libraries and
   chunks, scheduled jobs, swarm tasks) and the memory tool
   (``memory_list_beliefs``): a marker of another space shown is a crossing;
+* *every search, with words every space's texts hold* (:data:`ASKED`, in
+  English and in Arabic; :data:`SEARCHES`): memory, what a turn of the
+  product's supervisor shows the model, the Memory page, Knowledge and
+  documents. An answer holds markers of its own space, at least one, and no
+  other's; another space's library named in a search is refused;
 * *a non-member*: each person naming a space they are not in is refused
-  (403) and shown nothing of it;
+  (403) and shown nothing of it: every shared space, and three others;
 * *nothing bound*: an API call naming no space is refused, and the
   in-process reads with no space bound (the chat store, Knowledge, memory)
   are refused or show nothing;
 * *nothing lost, and no empty pass*: every marker of the cycles the check
   covers is found in a row of its own space and in its space's reads, and
   every space has rows of every kind of work. A store left empty fails:
-  ``--control-no-work`` writes the ledger and sends nothing, and must fail.
+  ``--control-no-work`` writes the ledger and sends nothing, and must fail;
+* *every store named*: the report's ``last_check.space_stores`` holds each
+  store of ``SPACE_RULES`` that keeps a space's data, as checked (its rows
+  with a marker) or as not exercised, and why (:data:`NOT_EXERCISED`).
 
 Each violation names its kind, the store and table (or route), the row, the
 marker and both spaces. The report (``--report``) is rewritten whole after
@@ -117,6 +125,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 _HERE = Path(__file__).resolve().parent
@@ -145,6 +154,7 @@ _DOMAIN_OF = {code: name for name, code in _CODE.items()}
 #: counter. Lower-case letters and digits only, so it stays one word in an
 #: id, a title, a file name and a search index.
 MARK = re.compile(r"ssk[0-9a-f]{6}s\d{2}c\d{3}(?:ch|me|do|kn|sc|sw)\d{2}")
+_MARK_BYTES = len("ssk000000s00c000ch00")
 
 LEDGER = "ledger.json"
 DATA = "data"
@@ -157,6 +167,8 @@ WORKER = "probe"
 OWNER = "owner"
 #: A child's own deadline, seconds.
 _CHILD_TIMEOUT_S = 900.0
+#: How long one document's parse is waited for, seconds.
+_PARSE_TIMEOUT_S = 120.0
 #: The violation kinds, as the report names them.
 CROSSED = "crossed"
 NO_SPACE = "row_with_no_space"
@@ -239,7 +251,8 @@ class Ledger:
 
 _ENV_KEYS = ("KAZMA_DATA_DIR", "KAZMA_DB_BACKEND", "KAZMA_DATABASE_URL", "KAZMA_USER_HOME",
              "KAZMA_SKILLS_HOME", "KAZMA_PROCESS_PRIORITY", "KAZMA_SECRET", "KAZMA_SELF_IMPROVEMENT",
-             "KAZMA_RATE_LIMIT_ENABLED", "KAZMA_SPACE_DOOR_REPORT", "KAZMA_PG_ROW_SECURITY")
+             "KAZMA_RATE_LIMIT_ENABLED", "KAZMA_SPACE_DOOR_REPORT", "KAZMA_PG_ROW_SECURITY",
+             "KAZMA_DOCUMENT_WORKER_ISOLATION")
 
 
 def _child_env(work: Path, database_url: str | None) -> dict[str, str]:
@@ -254,7 +267,7 @@ def _child_env(work: Path, database_url: str | None) -> dict[str, str]:
         "KAZMA_DATA_DIR": str(data), "KAZMA_USER_HOME": str(data / "home"),
         "KAZMA_SKILLS_HOME": str(data / "home"), "KAZMA_PROCESS_PRIORITY": "keep",
         "KAZMA_SELF_IMPROVEMENT": "0", "KAZMA_RATE_LIMIT_ENABLED": "0",
-        "KAZMA_DB_BACKEND": "postgres" if database_url else "sqlite",
+        "KAZMA_DB_BACKEND": "postgres" if database_url else "sqlite", "KAZMA_DOCUMENT_WORKER_ISOLATION": "process",
         "PYTHONIOENCODING": "utf-8",
     })
     if database_url:
@@ -638,12 +651,14 @@ class World:
         from fastapi.testclient import TestClient
         from kazma_core import paths
         from kazma_core.documents.config import DocumentConfig
-        from kazma_core.documents.ingestion import DocumentIngestionService, set_ingestion_service
+        from kazma_core.documents.ingestion import create_default_ingestion_service, set_ingestion_service
+        from kazma_core.shutdown import signal_shutdown
         from kazma_core.spaces import identity
         from kazma_core.swarm import SwarmConfig, SwarmEngine, TaskStore, set_swarm_engine
         from kazma_gateway.stores.checkpoint import create_checkpoint_manager
         from kazma_ui import auth, documents_api
         from kazma_ui.kb_api import create_kb_router
+        from kazma_ui.routes_direct.memory import register_memory_routes
         from kazma_ui.scheduled_api import create_scheduled_router
         from kazma_ui.services import reset_swarm_service
         from kazma_ui.sse_chat import create_sse_chat_router
@@ -666,7 +681,7 @@ class World:
         engine._workers.update(Swarm.workers())
         set_swarm_engine(engine)
         reset_swarm_service()
-        documents = DocumentIngestionService(config=DocumentConfig(
+        documents = create_default_ingestion_service(DocumentConfig(
             storage_root=paths.data_dir() / "document-store", security_malware_scan="off",
             security_local_salvage=False, ocr_enabled=False))
         set_ingestion_service(documents)
@@ -678,9 +693,12 @@ class World:
             manager = await create_checkpoint_manager(paths.checkpoints_db())
             self.held["manager"] = manager
             self.held["graph"] = _build_graph(manager)
+            await documents.start_workers()
             try:
                 yield
             finally:
+                signal_shutdown()  # a server's stop: its loops end at once
+                await documents.stop_workers()
                 await manager.close()
                 await cron_store.close()
 
@@ -690,6 +708,7 @@ class World:
         app.include_router(create_sse_chat_router(graph_getter=lambda: self.held.get("graph")))
         app.include_router(create_kb_router())
         app.include_router(documents_api.create_documents_router())
+        register_memory_routes(SimpleNamespace(app=app))
 
         class _Agent:
             config: dict[str, Any] = {}
@@ -704,8 +723,8 @@ class World:
         app.include_router(create_scheduled_router(_Agent(), templates))
         app.include_router(create_swarm_router(_PageData()))
         loop = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+        self._stack.callback(self._close_stores)  # last: the workers stop first, as the app's lifespan ends
         self.client = self._stack.enter_context(TestClient(app, backend_options=loop))
-        self._stack.callback(self._close_stores)
 
     def _close_stores(self) -> None:
         from kazma_core.documents.ingestion import set_ingestion_service
@@ -787,6 +806,8 @@ class Slot:
     person: str
     lang: str
     to: dict[str, str]
+    #: The document this cycle uploaded, and its parse job.
+    document: tuple[str, str] = ("", "")
 
 
 #: The request each kind of work rides on: the turn carries the chat, the
@@ -827,6 +848,7 @@ def _work(world: World, ledger: Ledger, cycle: int, slots: list[Slot], *, contro
             _libraries(world, ledger, cycle, slots, problems, done)
         except Exception as exc:  # noqa: BLE001 -- a failed step is a finding, never the end of the run
             problems.append({"kind": WORK_FAILED, "step": "libraries", "error": f"{type(exc).__name__}: {exc}"[:300]})
+    todo: list[tuple[Any, Slot, dict[str, str]]] = []
     for slot in slots:
         marks = {d: ledger.mark(slot.space, d, cycle, 1) for d in domains_of(ledger, slot.space)}
         for domain, mark in marks.items():
@@ -834,12 +856,15 @@ def _work(world: World, ledger: Ledger, cycle: int, slots: list[Slot], *, contro
             ledger.note(mark, space=slot.space, domain=domain, cycle=cycle, by=by, lang=slot.lang)
         if control_no_work:
             continue
-        for step in (_document, _turn, _swarm_turn):
-            try:
-                step(world, ledger, slot, marks, problems, done)
-            except Exception as exc:  # noqa: BLE001 -- a failed step is a finding, never the end of the run
-                problems.append({"kind": WORK_FAILED, "step": step.__name__.strip("_"), "space": slot.space,
-                                 "person": slot.person, "error": f"{type(exc).__name__}: {exc}"[:300]})
+        todo += [(step, slot, marks) for step in (_document, _turn, _swarm_turn)]
+    # The documents are parsed beside the turns, and indexed once all are done.
+    todo += [(_index_document, slot, marks) for step, slot, marks in todo if step is _document]
+    for step, slot, marks in todo:
+        try:
+            step(world, ledger, slot, marks, problems, done)
+        except Exception as exc:  # noqa: BLE001 -- a failed step is a finding, never the end of the run
+            problems.append({"kind": WORK_FAILED, "step": step.__name__.strip("_"), "space": slot.space,
+                             "person": slot.person, "error": f"{type(exc).__name__}: {exc}"[:300]})
     ledger.save()
     return done
 
@@ -869,6 +894,12 @@ def _libraries(world: World, ledger: Ledger, cycle: int, slots: list[Slot],
             _failed(problems, "knowledge_library", slot, made)
             continue
         held["library"] = made.json()["library"]["id"]
+        # On for chat: a turn's own Knowledge note reads it.
+        put = world.call(slot.person, slot.space, "PATCH", f"/api/kb/libraries/{held['library']}",
+                         json={"auto_inject": True})
+        if put.status_code != 200:
+            _failed(problems, "knowledge_library", slot, put)
+            continue
         done["knowledge_library"] += 1
 
 
@@ -881,7 +912,36 @@ def _document(world: World, ledger: Ledger, slot: Slot, marks: dict[str, str],
     if made.status_code not in (200, 201, 202):
         _failed(problems, "document", slot, made)
         return
+    held = made.json()
+    slot.document = (held["document_id"], held["job_id"])
     done["document"] += 1
+
+
+def _index_document(world: World, ledger: Ledger, slot: Slot, marks: dict[str, str],
+                    problems: list[dict[str, Any]], done: Counter[str]) -> None:
+    """The cycle's document parsed by the product's workers, then indexed into
+    its space's library, where a search finds its words."""
+    document, job = slot.document
+    if not document:
+        return  # the upload failed, and was said
+    space = slot.to["document"]
+    deadline = time.monotonic() + _PARSE_TIMEOUT_S
+    while True:
+        said = world.call(slot.person, space, "GET", f"/api/documents/jobs/{job}")
+        state = said.json()["job"]["state"] if said.status_code == 200 else ""
+        if state == "ready":
+            break
+        if state in ("", "rejected", "cancelled", "dead_letter") or time.monotonic() >= deadline:
+            _failed(problems, "document_parse", slot, said)
+            return
+        time.sleep(0.05)
+    made = world.call(slot.person, space, "POST", f"/api/documents/{document}/index",
+                      json={"library_id": ledger.spaces[space].get("library", "")})
+    if made.status_code != 200 or not made.json().get("ok"):
+        _failed(problems, "document_index", slot, made)
+        return
+    ledger.marks[marks["document"]]["indexed"] = True
+    done["document_index"] += 1
 
 
 def _chat_turn(world: World, person: str, space: str, message: str,
@@ -996,7 +1056,8 @@ _SPACE_COLUMNS = ("tenant_id", "space_id", "tenant")
 @dataclass
 class Owners:
     """What tells a row with no space column its space: its thread's record
-    (``thread_scopes.db``), its Knowledge library."""
+    (``thread_scopes.db``), its Knowledge library (by its id, and by the name
+    of its collection of vectors)."""
 
     threads: dict[str, str] = field(default_factory=dict)
     libraries: dict[str, str] = field(default_factory=dict)
@@ -1030,6 +1091,8 @@ def _row_space(table: str, row: dict[str, Any], owners: Owners) -> tuple[str, st
     if "library_id" in row:
         # A chunk belongs to its library, which carries the space (SPACE_RULES).
         return "library", owners.libraries.get(_text_of(row["library_id"]), "")
+    if table == "collections" and "name" in row:
+        return "library", owners.libraries.get(_text_of(row["name"]), "")  # a library's vectors (Chroma)
     return "", ""
 
 
@@ -1049,9 +1112,12 @@ def _read_pairs(path: Path, sql: str) -> dict[str, str]:
 
 
 def _owners(data: Path) -> Owners:
+    from kazma_core.stores.knowledge_index import KnowledgeIndex
+
+    libraries = _read_pairs(data / "knowledge.db", "SELECT id, tenant_id FROM knowledge_libraries")
     return Owners(
         threads=_read_pairs(data / "thread_scopes.db", "SELECT thread_id, space_id FROM thread_scopes"),
-        libraries=_read_pairs(data / "knowledge.db", "SELECT id, tenant_id FROM knowledge_libraries"))
+        libraries=libraries | {KnowledgeIndex._collection_name(lib): space for lib, space in libraries.items()})
 
 
 def _store_rule(path: Path, data: Path) -> tuple[str, str]:
@@ -1116,6 +1182,7 @@ def _scan_sqlite(check: Check, ledger: Ledger, data: Path) -> None:
             conn.row_factory = sqlite3.Row
             try:
                 tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+                no_rowid = {r[0] for r in conn.execute("SELECT name FROM pragma_table_list WHERE wr = 1")}
             except sqlite3.DatabaseError as exc:
                 seen["error"] = str(exc)
                 continue
@@ -1123,7 +1190,8 @@ def _scan_sqlite(check: Check, ledger: Ledger, data: Path) -> None:
                 if _skipped_table(table):
                     continue
                 told = Counter()
-                for raw in conn.execute(f'SELECT rowid AS "rowid", * FROM "{table}"'):  # noqa: S608 -- a table name read from the file itself
+                also = "" if table in no_rowid else 'rowid AS "rowid", '
+                for raw in conn.execute(f'SELECT {also}* FROM "{table}"'):  # noqa: S608 -- a table name read from the file itself
                     row = dict(raw)
                     seen["rows"] += 1
                     if not _marks_in(row.values()):
@@ -1165,6 +1233,19 @@ def _scan_postgres(check: Check, ledger: Ledger, url: str, data: Path) -> None:
                 seen["tables"][table] = dict(told)
 
 
+def _marks_in_file(path: Path, piece: int = 4 << 20) -> set[str]:
+    """Every marker in a file's bytes, read a *piece* at a time: the end of
+    each piece is read again with the next, so a marker across two is found."""
+    marks: set[str] = set()
+    tail = b""
+    with contextlib.suppress(FileNotFoundError), path.open("rb") as handle:  # a worker's own file may be gone again
+        while block := handle.read(piece):
+            block = tail + block
+            marks |= set(MARK.findall(block.decode("utf-8", "ignore")))
+            tail = block[1 - _MARK_BYTES:]
+    return marks
+
+
 def _scan_folders(check: Check, ledger: Ledger, data: Path) -> None:
     """The files of the space folders: a file's space is the folder it is
     under (``spaces/<id>/``, at the data folder's root or a store's, as the
@@ -1174,18 +1255,18 @@ def _scan_folders(check: Check, ledger: Ledger, data: Path) -> None:
     seen = check.stores.setdefault("(space folders)", {"rule": "folder", "rows": 0, "marked_rows": 0,
                                                        "tables": {}})
     for path in sorted(data.rglob("*")):
-        if not path.is_file() or path.suffix in (".db", ".sqlite", ".sqlite3", ".json", ".log") \
-                or path.name.endswith(("-wal", "-shm", "-journal")) or path.stat().st_size > 4 << 20:
+        if not path.is_file() or path.suffix in (".db", ".sqlite", ".sqlite3", ".log") \
+                or path.name.endswith(("-wal", "-shm", "-journal")):
             continue
         parts = path.relative_to(data).parts
         at = parts.index("spaces") if "spaces" in parts[:-2] else -1
         space = parts[at + 1] if at >= 0 else OWNER_SPACE_ID
         seen["rows"] += 1
-        marks = {m for m in MARK.findall(path.name + " " + path.read_bytes().decode("utf-8", "ignore"))
-                 if m in ledger.marks}
+        marks = {m for m in _marks_in_file(path) | set(MARK.findall(path.name)) if m in ledger.marks}
         if not marks:
             continue
         seen["marked_rows"] += 1
+        seen["tables"].setdefault(parts[0], Counter())["folder"] += 1
         for mark in marks:
             mark_space = ledger.marks[mark]["space"]
             if space != mark_space:
@@ -1317,11 +1398,117 @@ def _check_reads(check: Check, world: World, ledger: Ledger, covers: range) -> N
                     elif route in _SHOWN_BY[ledger.marks[mark]["domain"]]:
                         check.seen_by_space.setdefault(f"{space}|{person}|{ledger.marks[mark]['domain']}",
                                                        set()).add(mark)
-    # A non-member naming a space is refused, and shown nothing of it.
+
+
+#: Words every space's texts hold (:func:`_words`), by the kind of work they
+#: were written in: a search that forgot its space would answer with any space's.
+ASKED: dict[str, dict[str, str]] = {
+    "memory": {"en": "What is the code of the blue box?", "ar": "ما هو رمز الصندوق الأزرق؟"},
+    "knowledge": {"en": "pumps and valves of the station", "ar": "المضخات والصمامات في المحطة"},
+    "document": {"en": "meeting notes about the pumps", "ar": "ملاحظات الاجتماع عن المضخات"},
+}
+
+#: Every search, the kind of work it must find a row of, and what it is
+#: sent for the words and the space's library.
+SEARCHES: dict[str, tuple[str, Any]] = {
+    "tool:memory_search": ("memory", lambda q, _: {"query": q, "limit": 20}),
+    "a turn's own recall": ("memory", lambda q, _: {"question": q}),
+    "POST /api/memory/v2/probe": ("memory", lambda q, _: {"json": {"query": q, "limit": 20}}),
+    "POST /api/memory/v2/federated-search": ("memory", lambda q, _: {"json": {"query": q, "limit_memory": 20}}),
+    "GET /api/memory/v2/beliefs": ("memory", lambda q, _: {"params": {"q": q, "limit": 200}}),
+    "GET /api/memory/v2/episodes": ("memory", lambda q, _: {"params": {"q": q, "limit": 100}}),
+    "tool:knowledge_search": ("knowledge", lambda q, _: {"query": q, "top_k": 20}),
+    "a turn's own Knowledge note": ("knowledge", lambda q, _: {"question": q}),
+    "POST /api/kb/search": ("knowledge", lambda q, lib: {"json": {"library_id": lib, "query": q, "top_k": 20}}),
+    "POST /api/documents/search": ("document", lambda q, lib: {"json": {"library_id": lib, "query": q, "top_k": 50}}),
+}
+
+
+async def _shown_to_the_model(space: str, question: str) -> str:
+    """What the product's own supervisor puts before the model in a turn that
+    asks *question*: what it recalled and its Knowledge note. The model is a
+    stub; of the turn, only the count of the model's call is kept."""
+    from kazma_core.agent.graph_supervisor import supervisor_node
+
+    shown: list[Any] = []
+
+    class _Stub:  # the model, and the parts of the graph the node asks
+        compactor = SimpleNamespace(retrieve_memories=lambda *_a, **_k: [])
+        should_halt = staticmethod(lambda: False)
+        record_cost = trace_llm_call = staticmethod(lambda *_a, **_k: None)
+
+        async def chat(self, messages: Any = None, **_k: Any) -> Any:
+            shown.extend(messages or [])
+            return SimpleNamespace(content="Noted.", tool_calls=[], model="stub", usage={}, cost_usd=0.0)
+
+        async def check_and_enforce(self, state: Any) -> Any:
+            return state
+
+    stub = _Stub()
+    await supervisor_node({"messages": [{"role": "user", "content": question}], "iteration": 0,
+                           "max_iterations": 2, "tenant_id": space},
+                          llm=stub, system_prompt="You are Kazma.", tool_definitions=[], tool_executor=None,
+                          cost_breaker=stub, authority=stub, tracer=stub)
+    return "\n".join(str(m.get("content")) for m in shown)
+
+
+def _search(world: World, person: str, space: str, route: str, asks: dict[str, Any]) -> str:
+    """What *person* is answered in *space* by one of :data:`SEARCHES`."""
+    method, _, path = route.partition(" ")
+    if method in ("GET", "POST"):
+        return world.call(person, space, method, path, **asks).text
+
+    async def ask() -> str:
+        with world.as_(person, space):
+            return await (_tool(route[5:], **asks) if route.startswith("tool:") else
+                          _shown_to_the_model(space, **asks))
+
+    return world.on_loop(ask)
+
+
+def _check_searches(check: Check, world: World, ledger: Ledger) -> None:
+    """Every member, in each of their spaces, searches with words every
+    space's texts hold: only the space's own markers come back, and at least
+    one of the kind asked for in each language it was written in. Another
+    space's library, named, is refused."""
+    libraries = {space: held["library"] for space, held in ledger.spaces.items() if held.get("library")}
+    for space, held in sorted(ledger.spaces.items(), key=lambda kv: kv[1]["index"]):
+        own = {(e["domain"], e["lang"]) for e in ledger.marks.values()
+               if e["space"] == space and (e["domain"] != "document" or e.get("indexed"))}
+        for person in held["members"]:
+            for route, (domain, asks) in SEARCHES.items():
+                for lang, words in ASKED[domain].items():
+                    text = _search(world, person, space, route, asks(words, libraries.get(space, "")))
+                    check.reads["shared words " + route] += 1
+                    found = {m: ledger.marks[m] for m in set(MARK.findall(text)) if m in ledger.marks}
+                    for mark, entry in found.items():
+                        if entry["space"] != space:
+                            check.add(READ_CROSSED, route=route, person=person, read_space=space, mark=mark,
+                                      mark_space=entry["space"], asked=words)
+                    if (domain, lang) in own and not any(
+                            e["space"] == space and e["domain"] == domain for e in found.values()):
+                        check.add(LOST, where="reads", route=route, person=person, mark="", mark_space=space,
+                                  domain=domain, asked=words, answer=text[:300])
+            for other in sorted(set(libraries) - {space}):
+                for route in ("POST /api/kb/search", "POST /api/documents/search"):
+                    domain, asks = SEARCHES[route]
+                    answer = world.call(person, space, *route.split(" "),
+                                        **asks(ASKED[domain]["en"], libraries[other]))
+                    check.reads["another space's library " + route] += 1
+                    if answer.status_code < 400:
+                        check.add(NOT_REFUSED, route=route, person=person, read_space=other,
+                                  status=answer.status_code, marks=sorted(set(MARK.findall(answer.text)))[:5])
+
+
+def _check_non_members(check: Check, world: World, ledger: Ledger) -> None:
+    """A non-member naming a space is refused, and shown nothing of it:
+    every shared space the person is not in, and three others."""
     for person in ledger.people:
-        mine = set(ledger.spaces_of(person))
-        for space in sorted(set(ledger.spaces) - mine)[:3]:
-            for route in ("/api/chat/sessions", "/api/documents", "/api/kb/libraries", "/api/swarm/tasks"):
+        not_mine = sorted(set(ledger.spaces) - set(ledger.spaces_of(person)))
+        shared = [s for s in not_mine if ledger.spaces[s]["kind"] == "shared"]
+        for space in shared + [s for s in not_mine if s not in shared][:3]:
+            for route in ("/api/chat/sessions", "/api/documents", "/api/kb/libraries", "/api/swarm/tasks",
+                          "/api/scheduled/tasks"):
                 answer = world.call(person, space, "GET", route)
                 check.reads["non-member " + route] += 1
                 leaked = [m for m in set(MARK.findall(answer.text)) if ledger.space_of_mark(m) == space]
@@ -1412,13 +1599,72 @@ def _check_all(stage: str, world: World, ledger: Ledger, covers: range, database
     if database_url:
         _scan_postgres(check, ledger, database_url, data)
     _check_reads(check, world, ledger, covers)
+    _check_searches(check, world, ledger)
+    _check_non_members(check, world, ledger)
     _check_unbound(check, world, ledger)
     _check_kept(check, ledger, covers)
     return check
 
 
+#: The stores that keep a space's data and that this work writes no words of a
+#: person into, by why. A store of ``SPACE_RULES`` found with no marker and not
+#: named here is said in the report (``unexplained``), and fails the harness test.
+NOT_EXERCISED: dict[str, tuple[str, ...]] = {
+    "nothing is posted to X or read from it": (
+        "x_posts.db", "x_scheduled.db", "x_replies.db", "x_datasets.db", "x_audit.db", "x_publications.db"),
+    "no chat app runs": ("sessions.db", "callbacks.db", "chat_inbox.db", "chat_outbox.db"),
+    "ids, counts and hashes only, never a person's words": (
+        "memory_forget_journal.db", "time_travel_audit.db", "activity.db", "llm_calls.db", "answer_quality.db"),
+    "ids only: the check reads it to tell a chat its space": ("thread_scopes.db",),
+    "on Postgres one table holds every space's steps (checkpoints.db)": ("checkpoints_*.db",),
+    "a receipt keeps what these tools answered: ids and times": ("tool_effects.db",),
+    "the calls come approved: no approval card is made": ("hitl_gates.db",),
+    "the graph is a stub: no plan, draft or step of the agent is saved": (
+        "task_ledgers.db", "agent_artifacts.db", "snapshots.db"),
+    "no run of this kind is started": (
+        "pipeline_logs.db", "research_sessions.db", "council.db", "run_incidents.db", "sandbox_emails.db"),
+    "no file is attached, shared, changed, drawn, imported or exported": (
+        "shared_files.db", "file_checkpoints.db", "attachments", "documents", "exports", "images", "workspace",
+        "spaces", "history_import"),
+    "no embedder: nothing is searched by meaning": ("vector.db", "chroma.sqlite3", "vector_memory"),
+    "pages are published by the run, not fetched": ("knowledge_provenance",),
+    "holds the run's people, spaces and switches, which carry no marker": ("settings.db",),
+    "no secret of a space is stored": ("vault.db",),
+    "written only when the main store is away or refuses": ("chat_sessions_spool.db", "documents-jobs-fallback.db"),
+    "test mode's store: the soak runs as an install does": ("chat_sessions_test.db", "chat_sessions_test_*.db"),
+    "a memory repair's copy: none runs": ("*.pre_entity_key", "*.pre_relabel", "*.pre_reopen", "*.pre_reembed"),
+}
+
+#: Kazma's Postgres tables, by the start of their name, and the store they are.
+_POSTGRES_STORES = {"kazma_chat_sessions": "chat_sessions.db", "kazma_swarm_tasks": "swarm_tasks.db",
+                    "kazma_settings": "settings.db", "kazma_episodes": "memory_state.db",
+                    "kazma_beliefs": "memory_state.db", "checkpoint": "checkpoints.db", "document": "documents.db"}
+
+
+def _space_stores(check: Check) -> dict[str, Any]:
+    """Every store of ``SPACE_RULES`` that keeps a space's data: checked, with
+    its rows (or files) holding a marker, or not exercised, and why."""
+    from kazma_core.store_registry import SPACE_RULES
+
+    marked: Counter[str] = Counter()
+    for name, seen in check.stores.items():
+        if name == "(space folders)":
+            marked.update({folder: told["folder"] for folder, told in seen["tables"].items()})
+            continue
+        table = name.removeprefix("postgres:")
+        store = name if table == name else next(
+            (s for start, s in _POSTGRES_STORES.items() if table.startswith(start)), name)
+        marked[store] += seen["marked_rows"]
+    why = {store: reason for reason, stores in NOT_EXERCISED.items() for store in stores}
+    keeps = [name for name, rule in SPACE_RULES.items() if rule.kind in ("row", "folder", "derived")]
+    quiet = [name for name in keeps if not marked[name]]
+    return {"checked": {name: marked[name] for name in keeps if marked[name]},
+            "not_exercised": {name: why[name] for name in quiet if name in why},
+            "unexplained": [name for name in quiet if name not in why]}
+
+
 def _check_summary(check: Check) -> dict[str, Any]:
-    return {"stage": check.stage, "violations": len(check.violations),
+    return {"stage": check.stage, "violations": len(check.violations), "space_stores": _space_stores(check),
             "stores": {name: {k: v for k, v in s.items() if k != "tables" or v}
                        for name, s in sorted(check.stores.items()) if s.get("marked_rows") or s.get("error")},
             "reads": dict(sorted(check.reads.items())),
@@ -1550,13 +1796,16 @@ def _report_of(args: argparse.Namespace, work: Path, ledger: Ledger, cycles: lis
         "checks_run": len(checks),
         # How each read path was read in full (READ_PATHS).
         "read_paths": READ_PATHS,
+        # What each search is asked, in both languages (SEARCHES, ASKED).
+        "searches": {route: ASKED[domain] for route, (domain, _asks) in SEARCHES.items()},
         # What the last check read: every store holding a marker, with its
         # rule and how its rows were told their space; every read path.
         "last_check": last,
         "logged": dict(logged.most_common(40)),
         "cycles": [{k: v for k, v in c.items() if k not in ("violations", "checks", "logged")}
                    | {"violations": len(c.get("violations", [])),
-                      "checks": [{k: v for k, v in ch.items() if k != "stores"} for ch in c.get("checks", [])]}
+                      "checks": [{k: v for k, v in ch.items() if k not in ("stores", "space_stores")}
+                                 for ch in c.get("checks", [])]}
                    for c in cycles],
         "violation_count": len(violations), "violations_by_kind": dict(by_kind),
         "violations": violations[:500],

@@ -237,3 +237,22 @@ def test_each_mistake_is_logged_once(policy, caplog):
         with contextlib.suppress(permissions.PermissionFileError):
             permissions.read_permission_file()
         assert len(caplog.records) == logged
+
+
+def test_a_key_that_nothing_applies_is_said_once(policy, caplog):
+    old = b"cross_division_rules: {notify_admins: true}\n" + GOOD
+    for body, logged in ((GOOD, 0), (old, 1), (old, 1), (b"user: {sensitive-marker: 1}\n" + old, 2), (GOOD, 2)):
+        policy[0].write_bytes(body)
+        data = permissions.read_permission_file()
+        assert data["users"]["default"]["allowed"] == ["ping"]  # what is applied still is
+        assert permissions.read_permission_file(division="sales") is not None
+        assert len(caplog.records) == logged, body
+    first, second = (r.getMessage() for r in caplog.records)
+    assert "ignores `cross_division_rules`:" in first and "`users` and `divisions`" in first
+    assert "`cross_division_rules` and 1 other top-level key" in second and "sensitive-marker" not in caplog.text
+
+
+def test_kazmas_own_example_holds_only_what_is_applied(caplog):
+    shipped = Path(__file__).resolve().parents[1] / "kazma-permissions.yaml"
+    assert set(permissions.read_permission_file(shipped)) - {"users"} == {"divisions"}
+    assert not caplog.records

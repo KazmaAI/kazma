@@ -176,15 +176,18 @@ def test_negative_control_the_old_relative_rewrite():
 
 # ── SCH-E09 / S06: one typed validator, both paths ──────────────────────
 
+#: Always the 1st two months ahead (day 01, 29-62 days out); _parse_when takes no clock.
+_FUTURE_DAY = (datetime.now(UTC).replace(day=1) + timedelta(days=62)).replace(day=1).date().isoformat()
+
 #: (timing, accepted by cron?, accepted by X?)
 _TABLE = [
     ("30m", True, True),
     ("2h", True, True),
     ("3d", True, True),
-    ("2027-12-01T09:00:00Z", True, True),
-    ("2027-12-01T09:00:00+03:00", True, True),
-    ("2027-12-01T09:00", True, True),
-    ("2027-12-01 09:00", True, True),
+    (f"{_FUTURE_DAY}T09:00:00Z", True, True),
+    (f"{_FUTURE_DAY}T09:00:00+03:00", True, True),
+    (f"{_FUTURE_DAY}T09:00", True, True),
+    (f"{_FUTURE_DAY} 09:00", True, True),
     ("daily at 9:30am", True, False),
     ("RRULE:FREQ=WEEKLY;BYDAY=MO,FR;BYHOUR=9;BYMINUTE=15;COUNT=3", True, False),
     ("0m", False, False),
@@ -324,7 +327,7 @@ def test_every_timing_example_is_accepted_by_its_validator(monkeypatch):
         if ex == "Z":
             continue
         try:
-            _parse_when(ex.replace("2026-12-01", "2027-12-01"))
+            _parse_when(ex.replace("2026-12-01", _FUTURE_DAY))
         except ValueError as exc:
             pytest.fail(f"x_schedule_post advertises {ex!r}, which booking refuses: {exc}")
     for key in ("scheduled.x_timing_hint", "scheduled.x_timing_ph"):

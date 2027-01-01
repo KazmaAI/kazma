@@ -170,12 +170,12 @@ def credentials_problem(registry: Any, entry: dict[str, Any], key: str = "") -> 
     import os
 
     from kazma_core.providers import PROVIDER_PRESETS, is_local_preset
-    from kazma_core.runtime.live_llm import coerce_api_key, key_is_usable, url_is_local
+    from kazma_core.runtime.live_llm import coerce_api_key, key_is_usable, url_needs_no_key
 
     name = str(entry.get("name") or "")
     preset_id = str(entry.get("preset") or "").strip().lower() or name.lower()
     preset = PROVIDER_PRESETS.get(preset_id) or {}
-    if is_local_preset(preset_id) or name.lower() in LOCAL_NAMES or url_is_local(str(entry.get("base_url") or "")):
+    if is_local_preset(preset_id) or name.lower() in LOCAL_NAMES or url_needs_no_key(str(entry.get("base_url") or "")):
         return None
     auth = str(preset.get("auth") or "bearer")
     if auth == "aws":
