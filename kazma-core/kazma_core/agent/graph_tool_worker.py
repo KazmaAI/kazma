@@ -2222,6 +2222,7 @@ async def tool_worker_node(
                 # a forget by text approves.
                 **({"forget_fp": _forget_fps} if _forget_fps else {}),
                 **({"file_marks": _file_marks} if _file_marks else {}),
+                "asked_from": str((state.get("_gateway") or {}).get("platform") or ""),
                 "tool": primary_tool,
                 "args": primary_args,
                 "tools": tools_payload,
