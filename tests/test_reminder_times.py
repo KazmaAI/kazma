@@ -143,6 +143,7 @@ def test_second_time(minutes, en, ar):
     (30, "remind me in half an hour to cut half 8 cakes", "ذكرني بعد نص ساعة أقص 8 كيكات"),
     (1305, "tomorrow at quarter to 9 remind me to be there at half 8", "ذكرني باجر الساعة 9 إلا ربع أكون هناك"),
     (1320, "remind me to be there at half 8 tomorrow at 9am", "ذكرني باجر الساعة 9 و 5 أشخاص يوصلون"),
+    (1320, "remind me tomorrow at 9am to buy 5 games for the kids", "ذكرني باجر الساعة 9 و 5 ألعاب حق العيال"),
     (1335, "remind me tomorrow at quarter past 9 to call Ali", "ذكرني باجر الساعة 9 وربع و 5 أشخاص معاي"),
     # back from the event that was told
     (1260, "we have a meeting tomorrow at 9am, remind me an hour before it", "باجر الساعة 9 الصبح عندنا اجتماع، ذكرني قبله بساعة"),

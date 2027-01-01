@@ -1252,9 +1252,9 @@ _RE_CLOCK_MINUTES_AR = re.compile(
     r"ال(?:ساعة|ساعه)\s*+(\d{1,2})\s*+(و|إلا|الا)\s*+(\d++|[\u0621-\u0652]++)(?:\s*+([\u0621-\u0652]++))?")
 _FRACTIONS_AR = ("نص", "نصف", "ربع", "ثلث")
 #: After «الساعة 9 و 5» (folded): people or things, so the number counts them.
-_RE_COUNTED_AR = re.compile(r"(?!و|ال)(?:ا\w\wا\w|\w\w[او]\w|\w{2,}(?:ات|ين|ون))\b")
+_RE_COUNTED_AR = re.compile(r"(?:(?!و|ال)(?:ا\w\wا\w|\w\w[او]\w|\w{2,}(?:ات|ين|ون))|العاب|الوان)\b")
 _RE_FIVE_MORE = re.compile(r"\s*+(?:و|إلا|الا)\s*+(?:خمس|عشر|\d++)\w*+")
-_RE_ERRAND_AR = re.compile(r"\s*+(?:[,،]|" + _MY_ERRAND + ")")
+_RE_ERRAND_AR = re.compile(r"\s*+(?:[,،]|(?!أل(?:عاب|وان)\b)" + _MY_ERRAND + ")")
 _RE_MORE_CLOCK = re.compile(r"[:.]\d|(?:or|او|الا|past|fifteen|thirty|forty)\b|(?:to |and |و ?)\d")
 
 
