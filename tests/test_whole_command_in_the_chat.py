@@ -7,18 +7,21 @@ from __future__ import annotations
 
 import asyncio
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
+from kazma_gateway.adapters.slack_commands import keeping_an_answer
 from kazma_gateway.adapters.whatsapp_api import WhatsAppError
 from kazma_gateway.agent_handler import whole_command
 from kazma_gateway.agent_handler.store import _build_target_id
 from kazma_gateway.approval_words import say_key
 from kazma_gateway.chat_outbox import ChatOutbox
+from kazma_gateway.gateway import OutboundMessage
 from tests import test_chat_app_cards_arrive as arrive
-from tests.test_chat_approval_card_shows_the_call import APPS, HEAD, apps, chat, read, whole  # noqa: F401 -- the fixtures
+from tests.test_chat_approval_card_shows_the_call import (  # noqa: F401 -- the fixtures
+    APPS, HEAD, ODD, ODD_SHOWN, apps, chat, read, whole)
 
 
 def _command(length: int, name: str = "خطوة") -> str:
@@ -46,15 +49,45 @@ def _send(chat, app: str, payload: dict, **place: str) -> list[dict]:  # noqa: F
 @pytest.mark.parametrize("app", APPS)
 def test_every_call_the_card_cuts_arrives_whole_above_it(chat, app):  # noqa: F811
     calls = [("shell_exec", {"command": _command(4400)}), ("file_write", {"path": "a.md", "content": "x"}),
-             ("http_request", {"url": "https://example.test/", "body": _command(1100, "b")})]
+             ("http\u202erequest", {"url": "https://example.test/", "body": _command(1100, "b")})]
     bodies, _ident, pressed = chat.card(app, {**_card(""), "tools": [{"name": name, "args": args} for name, args in calls]})
     texts, before = {}, {}
     for head, text in [(HEAD.search(seen)[0], whole(app, [b])) for b in bodies if HEAD.search(seen := read(app, [b])[0])]:
         call = head.split(" · ")[0]
         assert call.endswith("(te-1)") and ("تتمة" in head) == (not before.get(call, "\n").endswith("\n")), head
         texts[call], before[call] = texts.get(call, "") + text, text
-    assert {call.split()[1]: json.JSONDecoder().raw_decode(text)[0] for call, text in texts.items()} == dict(calls[::2])
+    shown = {call.split()[1]: json.JSONDecoder().raw_decode(text)[0] for call, text in texts.items()}
+    assert shown == {"shell_exec": calls[0][1], "http⟨U+202E⟩request": calls[2][1]}
     assert _says(app, bodies, "whole_above") and [b.split(":")[1] for b in pressed] == ["deny"]
+
+
+def test_a_file_beside_a_cut_command_is_shown_to_its_end_too(chat):  # noqa: F811
+    """The card shows the first 15 lines of a file, and says that the whole text stands above."""
+    script = {"path": "run.sh", "content": "ls\n" * 15 + "\n".join(ODD)}
+    tools = [{"name": "file_write", "args": script}, {"name": "shell_exec", "args": {"command": _command(4000)}}]
+    bodies, _ident, _pressed = chat.card("telegram", {**_card(""), "tools": tools})
+    assert [line for line in ODD_SHOWN if line not in whole("telegram", bodies)] == []
+    assert _says("telegram", bodies, "whole_above")
+
+
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_login_list_its_card_cuts_arrives_whole_above_it(chat, beside):  # noqa: F811
+    follow = {"args": {"usernames": ["u"]}, "login_lines": "\n".join(f"- @user{i}" for i in range(400))}
+    tools = [{"name": "github_follow", **follow}, {"name": "shell_exec", "args": {"command": "ls"}}] if beside else []
+    bodies, _ident, _pressed = chat.card("telegram", {**_card(""), "tool": "github_follow", **follow, "tools": tools})
+    assert follow["login_lines"] in whole("telegram", bodies) and _says("telegram", bodies, "whole_above")
+
+
+def test_a_cut_call_that_is_approved_on_its_card_comes_without_its_text(chat):  # noqa: F811
+    mail = {"tool": "email_send", "args": {"body": _command(6000)}, "card_lang": "ar"}
+    bodies, _ident, pressed = chat.card("telegram", mail)
+    assert whole("telegram", bodies) == "" and "approve" in [b.split(":")[1] for b in pressed]
+
+
+def test_the_voice_reply_and_the_reaction_come_with_the_card_alone():
+    asked = {"chat_id": "7", "message_id": "5", "voice_transcribed": True}
+    parts = whole_command._parts("telegram", "telegram:7", _card(_command(6000)), asked, 4, "te-1")
+    assert [part.context_metadata.keys() & asked.keys() for part in parts] == [{"chat_id"}, {"chat_id"}]
 
 
 @pytest.mark.parametrize("app, how", [*((a, h) for a in APPS for h in ("refused", "unknown")), ("whatsapp", "failed a moment later")])
@@ -130,6 +163,23 @@ def test_a_private_slack_answer_keeps_room_for_its_card(chat, used, size, texts)
     assert [_offers("slack", body) for body in bodies] == [[]] * texts + [["deny"]]
 
 
+def test_the_last_private_slack_answer_is_the_cards(chat, monkeypatch):  # noqa: F811
+    """Another message of Kazma answers the same command before each part, as long as Slack takes one."""
+    slack, place, usual = chat.manager.adapter_named("slack"), {**chat.place("slack"), "native_reply_id": "k"}, whole_command._arrived
+    slack._http = httpx.AsyncClient()
+    slack._native_replies.put("k", "https://hooks.slack.com/x", "", place["user_id"], place["channel_id"])
+
+    async def arrived(manager: object, part: OutboundMessage) -> bool:
+        await slack.send(OutboundMessage(part.target_id, "يعمل", context_metadata=dict(place)))
+        return await usual(manager, part)
+
+    monkeypatch.setattr(whole_command, "_arrived", arrived)
+    bodies = _send(chat, "slack", _card(_command(100_000, "s")), native_reply_id="k")
+    assert [_offers("slack", body) for body in bodies] == [[]] * 4 + [["deny"]] and _says("slack", bodies, "whole_not_confirmed")
+    with keeping_an_answer(slack, {"native_reply_id": "ended"}) as left:
+        assert left == 0
+
+
 @pytest.mark.parametrize("app", APPS)
 def test_an_app_that_says_wait_or_says_nothing_does_not_hold_the_card_back(chat, apps, monkeypatch, app):  # noqa: F811
     usual, apps.answers[app] = asyncio.sleep, ["limited for long"]
@@ -140,8 +190,10 @@ def test_an_app_that_says_wait_or_says_nothing_does_not_hold_the_card_back(chat,
     assert _says(app, bodies, "whole_not_confirmed") and _offers(app, bodies[-1]) == ["deny"]
 
 
+@pytest.mark.parametrize("step", [{"_cut_texts": Mock(side_effect=KeyError("x"))}, {"_arrived": AsyncMock(side_effect=Exception("x"))}])
 @pytest.mark.parametrize("app", APPS)
-def test_the_card_comes_when_its_text_could_not_be_prepared(chat, monkeypatch, app):  # noqa: F811
-    monkeypatch.setattr(whole_command, "_cut_texts", lambda *_a: {}["x"])
+def test_the_card_comes_when_its_text_could_not_be_prepared_or_sent(chat, monkeypatch, app, step):  # noqa: F811
+    for name, fails in step.items():
+        monkeypatch.setattr(whole_command, name, fails)
     bodies, _ident, pressed = chat.card(app, _card(_command(6000)))
     assert _says(app, bodies, "whole_not_confirmed") and [b.split(":")[1] for b in pressed] == ["deny"]

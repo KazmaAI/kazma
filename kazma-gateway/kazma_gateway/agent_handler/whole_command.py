@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from bisect import bisect_right
+from contextlib import ExitStack
 from dataclasses import replace
 from typing import Any
 
@@ -18,7 +19,7 @@ from kazma_core.tools.send_message import SendResult
 
 from kazma_gateway.adapters.discord_send import DISCORD_MAX_MESSAGE_LEN
 from kazma_gateway.adapters.markup import card_message, drawn
-from kazma_gateway.adapters.slack_commands import answers_left
+from kazma_gateway.adapters.slack_commands import keeping_an_answer
 from kazma_gateway.adapters.slack_send import SLACK_MAX_MESSAGE_LEN
 from kazma_gateway.adapters.telegram_send import TELEGRAM_MAX_MESSAGE_LEN, _telegram_units
 from kazma_gateway.adapters.whatsapp_format import MAX_TEXT
@@ -88,13 +89,6 @@ def _messages(platform: str, found: list[tuple[str, str]], lang: str, most: int,
     return [head(what, n, len(pieces), goes_on) + as_written(piece) for n, (what, piece, goes_on) in enumerate(pieces, 1)]
 
 
-def _room(manager: Any, platform: str, ctx: dict[str, Any]) -> int:
-    """How many messages may stand above the card. Slack gives a private answer five in all and no file: one is the card's."""
-    if platform != "slack" or not ctx.get("native_reply_id"):
-        return _MAX_PARTS
-    return max(0, min(_MAX_PARTS, answers_left(manager.adapter_named("slack"), ctx)) - 1)
-
-
 def _parts(platform: str, target_id: str, payload: dict[str, Any], ctx: dict[str, Any], most: int, mark: str) -> list[OutboundMessage]:
     """What to send above the card: nothing when it cuts nothing, or more than fits. Blocking."""
     lang = lang_of(payload)
@@ -126,18 +120,20 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
                     ctx: dict[str, Any]) -> bool:
     """Send the approval card of *payload*, after the whole text of what it cuts; whether the card was sent."""
     lang, mark = lang_of(payload), str(payload.get("interrupt_id") or "")[-4:]  # the end of the id its answers carry
-    why = say_key("gateway.hitl.whole_not_confirmed", lang)
-    try:
-        parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, _room(manager, platform, ctx), mark)
-        why = why if parts else ""
-        async with asyncio.timeout(_PARTS_S):
-            # Another message may take one of Slack's private answers meanwhile: asked again before each part.
-            while parts and _room(manager, platform, ctx) and await _arrived(manager, parts[0]):
-                parts.pop(0)
-        if why and not parts:
-            why = say_key("gateway.hitl.whole_above", lang, mark=mark)
-    except Exception as exc:  # noqa: BLE001 -- a card that does not come cannot be answered
-        logger.warning("[HITL] the whole text of a long command was not sent: %s", type(exc).__name__)
-    # The card reads the HITL settings and the gate registry (AUD-111): off the loop.
-    prompt = await asyncio.to_thread(hitl._build_approval_prompt, payload, thread_id, platform=platform, cut_why=why)
+    why, most = say_key("gateway.hitl.whole_not_confirmed", lang), _MAX_PARTS
+    with ExitStack() as kept:
+        try:
+            if platform == "slack" and ctx.get("native_reply_id"):  # a private answer: no file, and one is the card's
+                most = min(_MAX_PARTS - 1, kept.enter_context(keeping_an_answer(manager.adapter_named("slack"), ctx)))
+            parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, most, mark)
+            why = why if parts else ""
+            async with asyncio.timeout(_PARTS_S):
+                while parts and await _arrived(manager, parts[0]):
+                    parts.pop(0)
+            if why and not parts:
+                why = say_key("gateway.hitl.whole_above", lang, mark=mark)
+        except Exception as exc:  # noqa: BLE001 -- a card that does not come cannot be answered
+            logger.warning("[HITL] the whole text of a long command was not sent: %s", type(exc).__name__)
+        # The card reads the HITL settings and the gate registry (AUD-111): off the loop.
+        prompt = await asyncio.to_thread(hitl._build_approval_prompt, payload, thread_id, platform=platform, cut_why=why)
     return await manager.send(card_message(platform, target_id, prompt, ctx))

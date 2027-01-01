@@ -1,4 +1,4 @@
-## A long command can be read whole in the chat app that asks (2027-01-01)
+## A long command is shown whole above its approval card (2027-01-01)
 
 **Chat apps** · Kazma sends the whole text of a long command above its approval card.
 
