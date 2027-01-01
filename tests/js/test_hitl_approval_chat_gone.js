@@ -167,7 +167,7 @@ for (const [lang, text] of [["en", LEFT_EN], ["ar", LEFT_AR]]) {
 
 test("negative control: read as chat_gone alone, the departed card's words were never shown", async () => {
   const old = revert(read("hitl_approval.js"),
-    "(body.reason === 'chat_gone' || body.reason === 'asker_left')", "body.reason === 'chat_gone'");
+    "['chat_gone', 'asker_left', 'not_run'].indexOf(body.reason) >= 0", "body.reason === 'chat_gone'");
   const seen = await pressCard(old, SECURITY, asker(LEFT_EN));
   assert.equal(seen.status.innerHTML.indexOf("can no longer act"), -1);
   assert.deepEqual(seen.toasts, []);
