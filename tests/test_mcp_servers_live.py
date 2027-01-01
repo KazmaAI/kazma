@@ -535,6 +535,10 @@ async def test_folder_processes_end_only_with_stop_and_save(action, live, tmp_pa
     await child.wait()
     assert await sweep() == 1 and live.mcp._servers["notes"].trust == "trusted"
     assert "first" in (await call("notes", "read_note", {}))["content"] and clone.returncode is None
+    clone.terminate()
+    await clone.wait()
+    assert "first" in (await call("notes", "read_note", {}))["content"]
+    (clone,) = (h.process for h in live.mcp._scoped.values())
     child = live.mcp._servers["notes"].process
     await live.mcp.disconnect_server("notes", edited=action == "save")
     assert child.returncode is not None and clone.returncode is not None
@@ -607,6 +611,34 @@ async def test_a_stop_while_the_switch_is_saved_holds(live, agent, store, tmp_pa
         await agent.stop_mcp_server("notes")
         release.set()
         assert (await switch).json() == {"status": "ok", "enabled": True, "running": False} and not live.mcp._servers
+
+
+async def test_a_stop_while_a_save_is_written_holds(live, agent, store, tmp_path, monkeypatch):
+    import httpx
+    from kazma_core.settings_manager import SettingsManager
+    writing, release, add = threading.Event(), threading.Event(), SettingsManager.add_mcp_server
+    await asyncio.to_thread(_seed, store, _NOTES)
+    assert (await agent.start_mcp_server("notes"))["status"] == "ok"
+    monkeypatch.setattr(SettingsManager, "add_mcp_server", lambda *a: writing.set() or release.wait(10) and add(*a))
+    app = (await asyncio.to_thread(_settings_client, tmp_path, agent)).app
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        save = asyncio.create_task(client.post("/api/settings/mcp", json=dict(_NOTES, env={"TEST_KEY": "fixture-two"})))
+        assert await asyncio.to_thread(writing.wait, 10)
+        await agent.stop_mcp_server("notes")
+        release.set()
+        assert not (await save).json().get("error") and not live.mcp._servers
+
+
+async def test_a_calls_limit_counts_from_its_turn(live):
+    await live.connect_server(_NOTES)
+    handle = live.mcp._servers["notes"]
+    handle.called_at = 0.0
+    async with handle.read_lock:
+        call = asyncio.create_task(live.mcp.execute_mcp_tool("notes", "read_note", {}))
+        while not handle.called_at:
+            await asyncio.sleep(0.01)
+        handle.called_at = 0.0
+    assert "first" in (await call)["content"] and handle.called_at > 0
 
 
 @pytest.mark.parametrize("step", ["initialize", "tools/list"])

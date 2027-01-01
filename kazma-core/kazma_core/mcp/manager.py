@@ -2217,6 +2217,7 @@ class AsyncMCPManager:
         # cannot consume one another's responses.
         read_timeout = timeout or handle.timeout
         async with handle.read_lock:
+            handle.called_at = time.monotonic()  # The limit counts from this call's turn.
             try:
                 # Bounded write (audit L-30): a hung server that stops
                 # reading stdin must not park the call forever.
