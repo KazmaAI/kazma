@@ -28,6 +28,8 @@ nothing (``workspace.path_grants.grant_refusal``, live 2026-12-06).
 from __future__ import annotations
 
 import asyncio
+import logging
+import sqlite3
 from typing import Any
 
 from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS, GIT_CHANGES
@@ -51,6 +53,8 @@ X_PUBLISH_TOOLS = frozenset({
 
 __all__ = ["ALWAYS_ASK_TOOLS", "BROWSER_TOOLS", "INSTALL_PREFLIGHT_TOOLS", "OWN_MEMORY_ASKS", "PREFLIGHT_TOOLS",
            "X_PUBLISH_TOOLS", "call_refusal", "browser_refusal"]
+
+logger = logging.getLogger(__name__)
 
 #: The doors that would change Kazma's own install, asked before their card
 #: (``safety/install_edits``): the owner is never asked to approve a change
@@ -110,6 +114,31 @@ async def call_refusal(name: str, arguments: Any, *, user_text: Any = _ASKED_BY_
     return await _policy_refusal(name, args, said, chat=chat) or await _argument_refusal(name, args, chat=chat)
 
 
+#: The mail and calendar tools that change something, checked before their card.
+_MAIL_TOOLS = frozenset({"email_send", "email_delete", "email_categorize"})
+_CALENDAR_TOOLS = frozenset({"create_event", "update_event", "delete_event"})
+
+
+def _connection_refusal(name: str, args: dict[str, Any]) -> str | None:
+    """Why the mailbox or calendar *name* would change is not connected, or None."""
+    try:
+        if name in _MAIL_TOOLS:
+            from kazma_skills.native.email_manager import router
+            missing = router.EmailNotConnectedError
+        else:
+            from kazma_skills.native.calendar import router
+            missing = router.CalendarNotConnectedError
+    except ImportError:
+        return None
+    try:
+        router.get_backend(str(args.get("provider") or "auto"), str(args.get("account") or "").strip() or None)
+    except missing as exc:
+        return exc.hint
+    except (ValueError, TypeError, OSError, RuntimeError, sqlite3.Error):  # a setting that can't be read: the tool says which
+        logger.debug("[preflight] %s: the connection could not be looked up", name, exc_info=True)
+    return None
+
+
 async def _argument_refusal(name: str, args: dict[str, Any], *, chat: bool) -> ArgumentRefusal | None:
     why = address_refusal(name, args)
     if name in FILE_PATHS:
@@ -118,6 +147,8 @@ async def _argument_refusal(name: str, args: dict[str, Any], *, chat: bool) -> A
     elif name == "computer_use":
         from kazma_core.tools.computer_use import computer_use_enabled
         why = why if computer_use_enabled() else "computer_use is disabled (KAZMA_COMPUTER_USE=0)."
+    elif name in _MAIL_TOOLS or name in _CALENDAR_TOOLS:
+        why = why or await asyncio.to_thread(_connection_refusal, name, args)
     elif chat:  # the graph's worker asks this one, the registry does not
         from kazma_core.agent.raw_document_guard import raw_document_refusal
         why = why or raw_document_refusal(name, args)
@@ -272,5 +303,5 @@ def needs_preflight(name: str) -> bool:
 PREFLIGHT_TOOLS = frozenset({
     "shell_exec", *BROWSER_TOOLS, *INSTALL_PAID_TOOLS, *OUTBOUND_CHECKED, *X_PUBLISH_TOOLS,
     "github_follow", "github_unfollow", *INSTALL_PREFLIGHT_TOOLS, "request_path_access",
-    "file_restore", *FILE_CHECKS, *FILE_PATHS, *FETCH_URL_FIELDS,
+    "file_restore", *FILE_CHECKS, *FILE_PATHS, *FETCH_URL_FIELDS, *_MAIL_TOOLS, *_CALENDAR_TOOLS,
 })

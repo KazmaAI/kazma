@@ -1,16 +1,17 @@
 """Resolve email provider → backend (auto / sandbox / gmail / microsoft / imap / pop).
 
-The sandbox mailbox answers only when nothing was named and nothing is
-connected, or when the sandbox itself was asked for. A provider or account
-named explicitly -- in the call, by ``EMAIL_DEFAULT_PROVIDER``, or as an
-account alias -- that is not connected raises :class:`EmailNotConnectedError`
-instead: "Sandbox sent to …" after asking for Gmail is a send that did not
-happen, reported as one that did (the AGENTS.md §34 rule, already Calendar's).
+The sandbox mailbox answers only when asked for by name: ``provider=sandbox``,
+``EMAIL_DEFAULT_PROVIDER=sandbox``, or an account whose ``TYPE`` is ``sandbox``.
+With nothing connected, ``auto`` raises :class:`EmailNotConnectedError` instead.
+A provider or account named explicitly -- in the call, by
+``EMAIL_DEFAULT_PROVIDER``, or as an account alias -- that is not connected
+raises :class:`EmailNotConnectedError` too: "Sandbox sent to …" after asking
+for Gmail is a send that did not happen, reported as one that did
+(the AGENTS.md §34 rule, already Calendar's).
 """
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from kazma_skills.native.email_manager.backends.sandbox import SandboxBackend
@@ -24,8 +25,12 @@ from kazma_skills.native.email_manager.credentials import (
 )
 from kazma_skills.native.email_manager.presets import get_preset
 
-logger = logging.getLogger(__name__)
-
+EMAIL_NOT_CONNECTED = (
+    "No mailbox is connected, so nothing was read or sent. Tell the person: "
+    "Settings → Email → Connect with Google or Microsoft, or set an address "
+    "and password for IMAP/POP. The practice mailbox (provider=sandbox) "
+    "reaches nobody: use it only when the person asks for it."
+)
 GMAIL_NOT_CONNECTED = (
     "Gmail is not connected. Settings → Email → Connect with Google, or set an "
     "app password for IMAP/POP."
@@ -48,7 +53,7 @@ _KNOWN_PROVIDERS = (
 
 
 class EmailNotConnectedError(RuntimeError):
-    """An email provider or account was named explicitly and is not connected."""
+    """No mailbox is connected, or the one named is not connected."""
 
     def __init__(self, target: str, hint: str) -> None:
         super().__init__(hint)
@@ -126,7 +131,7 @@ def generic_mailbox() -> tuple[str, str] | None:
 
 
 def detect_available_provider() -> str:
-    """Return first real provider with credentials, else sandbox."""
+    """Return first real provider with credentials, else empty string."""
     mode = gmail_auth_mode()
     if mode == "oauth" and _gmail_oauth_ready():
         return "gmail"
@@ -166,7 +171,7 @@ def detect_available_provider() -> str:
             cfg.get("pop_host") or cfg.get("imap_host")
         ):
             return f"account:{alias}"
-    return "sandbox"
+    return ""
 
 
 def resolve_provider(provider: str | None = None, account: str | None = None) -> str:
@@ -180,7 +185,10 @@ def resolve_provider(provider: str | None = None, account: str | None = None) ->
             raise EmailNotConnectedError(str(account).strip(), str(exc)) from None
     p = _requested_provider(provider)
     if p in ("", "auto"):
-        return detect_available_provider()
+        found = detect_available_provider()
+        if not found:
+            raise EmailNotConnectedError("email", EMAIL_NOT_CONNECTED)
+        return found
     if p.startswith("account:"):
         return p
     aliases = list_account_aliases()
@@ -266,15 +274,12 @@ def _gmail_oauth_backend(name: str = "gmail_oauth") -> Any:
     )
 
 
-def _unconnected(target: str, hint: str, explicit: bool) -> Any:
-    """The sandbox for an auto choice; a refusal for an explicit one."""
-    if explicit:
-        raise EmailNotConnectedError(target, hint)
-    logger.info("[email] %s not connected → sandbox (nothing was named)", target)
-    return SandboxBackend()
+def _unconnected(target: str, hint: str) -> Any:
+    """Raise :class:`EmailNotConnectedError` for *target* with *hint*."""
+    raise EmailNotConnectedError(target, hint)
 
 
-def _gmail_backend(explicit: bool = True) -> Any:
+def _gmail_backend() -> Any:
     mode = gmail_auth_mode()
     # Explicit IMAP/POP wins over OAuth when user chose protocol
     if mode in ("imap", "pop") and _gmail_password_ready():
@@ -323,10 +328,10 @@ def _gmail_backend(explicit: bool = True) -> Any:
         )
     if oauth_b is not None:
         return oauth_b
-    return _unconnected("gmail", GMAIL_NOT_CONNECTED, explicit)
+    return _unconnected("gmail", GMAIL_NOT_CONNECTED)
 
 
-def _microsoft_backend(explicit: bool = True) -> Any:
+def _microsoft_backend() -> Any:
     mode = microsoft_auth_mode()
     if mode in ("imap", "pop") and _ms_password_ready():
         address = cred("EMAIL_MS_ADDRESS", "email.microsoft.address")
@@ -402,7 +407,7 @@ def _microsoft_backend(explicit: bool = True) -> Any:
             smtp_port=int(preset.get("smtp_port") or 587),
         )
 
-    return _unconnected("microsoft", MICROSOFT_NOT_CONNECTED, explicit)
+    return _unconnected("microsoft", MICROSOFT_NOT_CONNECTED)
 
 
 def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
@@ -549,14 +554,12 @@ def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
 
 
 def get_backend(provider: str | None = None, account: str | None = None) -> Any:
-    """Return the backend for *provider* / *account*. Explicit choices fail closed.
+    """Return the backend for *provider* / *account*; fail closed when unconnected.
 
-    Explicit = an account alias, or a provider other than ``auto`` named in the
-    call or by ``EMAIL_DEFAULT_PROVIDER``. Only ``auto`` with nothing connected,
-    or ``sandbox`` itself, answers from the sandbox mailbox.
+    The sandbox mailbox answers only for ``provider=sandbox``,
+    ``EMAIL_DEFAULT_PROVIDER=sandbox``, or an account whose ``TYPE`` is
+    ``sandbox``.
     """
-    requested = _requested_provider(provider)
-    explicit = bool(account and str(account).strip()) or requested not in ("", "auto")
     name = resolve_provider(provider, account)
 
     if name == "sandbox":
@@ -567,14 +570,14 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
         return backend_for_account(alias, account_config(alias))
 
     if name == "gmail":
-        return _gmail_backend(explicit)
+        return _gmail_backend()
 
     if name == "imap":
         address = cred("EMAIL_ADDRESS") or vault_retrieve("email.generic.address")
         password = cred("EMAIL_PASSWORD", "email.imap.password")
         host = _env("EMAIL_IMAP_HOST")
         if not address or not password or not host:
-            return _unconnected("imap", IMAP_NOT_CONNECTED, explicit)
+            return _unconnected("imap", IMAP_NOT_CONNECTED)
         return _imap_backend(
             name="imap",
             address=address,
@@ -591,7 +594,7 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
         password = cred("EMAIL_PASSWORD", "email.imap.password")
         host = _env("EMAIL_POP_HOST")
         if not address or not password or not host:
-            return _unconnected("pop", POP_NOT_CONNECTED, explicit)
+            return _unconnected("pop", POP_NOT_CONNECTED)
         return _pop_backend(
             name="pop",
             address=address,
@@ -604,7 +607,7 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
         )
 
     if name == "microsoft":
-        return _microsoft_backend(explicit)
+        return _microsoft_backend()
 
     raise EmailNotConnectedError(name, f"Unknown email provider '{name}'.")
 

@@ -83,15 +83,20 @@ def test_explicit_google_without_token_raises(monkeypatch: pytest.MonkeyPatch) -
     assert "Connect" in str(exc.value)
 
 
-def test_auto_without_token_uses_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_auto_without_an_account_refuses_and_the_sandbox_answers_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
     from kazma_skills.native.calendar import credentials as creds
     from kazma_skills.native.calendar import router as cal_router
 
+    monkeypatch.delenv("KAZMA_CALENDAR_PROVIDER", raising=False)
     monkeypatch.setattr(creds, "google_connected", lambda: False)
     monkeypatch.setattr(creds, "microsoft_connected", lambda: False)
     monkeypatch.setattr(cal_router, "_sandbox_instances", {})
-    backend = cal_router.get_backend("auto")
-    assert backend.name == "sandbox"
+    assert cal_router.detect_available_provider() == ""
+    with pytest.raises(cal_router.CalendarNotConnectedError) as exc:
+        cal_router.get_backend("auto")
+    assert exc.value.provider == "calendar"
+    assert exc.value.hint == cal_router.CALENDAR_NOT_CONNECTED
+    assert cal_router.get_backend("sandbox").name == "sandbox"
 
 
 @pytest.mark.parametrize(
@@ -119,9 +124,13 @@ def test_a_provider_forced_by_the_environment_fails_closed(
         cal_router.get_backend()
     assert exc.value.provider == provider
 
-    # Negative control: the same call with nothing forced still falls back.
+    # Negative control: with nothing forced, auto fails closed too; only named sandbox answers.
     monkeypatch.delenv("KAZMA_CALENDAR_PROVIDER")
-    assert cal_router.get_backend().name == "sandbox"
+    with pytest.raises(cal_router.CalendarNotConnectedError) as exc:
+        cal_router.get_backend()
+    assert exc.value.provider == "calendar"
+    assert exc.value.hint == cal_router.CALENDAR_NOT_CONNECTED
+    assert cal_router.get_backend("sandbox").name == "sandbox"
 
 
 def test_vault_google_token_selects_google(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -428,3 +437,43 @@ def test_other_space_does_not_inherit_owners_calendar_default(monkeypatch: pytes
         assert cal_router.resolve_provider("auto") == "google"
         space_vault["space:s111111111111:env.KAZMA_CALENDAR_PROVIDER"] = "sandbox"
         assert cal_router.resolve_provider("auto") == "sandbox"
+
+
+_CAL_ARGS = {
+    "create_event": {"summary": "S", "start": "2027-01-05T15:00:00Z", "end": "2027-01-05T15:30:00Z"},
+    "update_event": {"event_id": "ev1", "fields": {"summary": "Moved"}},
+    "delete_event": {"event_id": "ev1"},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ("create_event", "update_event", "delete_event"))
+async def test_calendar_mutators_refuse_before_card_when_unconnected(monkeypatch: pytest.MonkeyPatch, name) -> None:
+    from kazma_core.safety.call_preflight import call_refusal, needs_preflight
+    from kazma_skills.native.calendar import credentials as creds, router as cal_router
+
+    monkeypatch.delenv("KAZMA_CALENDAR_PROVIDER", raising=False)
+    for fn in ("google_access_token", "google_refresh_token", "microsoft_access_token", "microsoft_refresh_token"):
+        monkeypatch.setattr(creds, fn, lambda: "")
+    monkeypatch.setattr(creds, "google_connected", lambda: False)
+    monkeypatch.setattr(creds, "microsoft_connected", lambda: False)
+    monkeypatch.setattr(cal_router, "_sandbox_instances", {})
+    assert needs_preflight(name)
+    args = dict(_CAL_ARGS[name])
+    assert await call_refusal(name, args) == cal_router.CALENDAR_NOT_CONNECTED
+    assert await call_refusal(name, {**args, "provider": "google"}) == cal_router.GOOGLE_NOT_CONNECTED
+    assert await call_refusal(name, {**args, "provider": "sandbox"}) is None
+    monkeypatch.setenv("KAZMA_CALENDAR_PROVIDER", "sandbox")
+    assert await call_refusal(name, args) is None
+
+
+@pytest.mark.asyncio
+async def test_calendar_readers_say_hint_when_unconnected(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kazma_skills.native.calendar import credentials as creds, router as cal_router, tools
+
+    monkeypatch.delenv("KAZMA_CALENDAR_PROVIDER", raising=False)
+    monkeypatch.setattr(creds, "google_connected", lambda: False)
+    monkeypatch.setattr(creds, "microsoft_connected", lambda: False)
+    monkeypatch.setattr(cal_router, "_sandbox_instances", {})
+    assert await answer(tools.list_events()) == f"Error: {cal_router.CALENDAR_NOT_CONNECTED}"
+    assert await answer(tools.find_free_slots("2027-01-05")) == f"Error: {cal_router.CALENDAR_NOT_CONNECTED}"

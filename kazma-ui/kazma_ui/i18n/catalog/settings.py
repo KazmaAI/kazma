@@ -1831,8 +1831,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Always available",
     },
     "settings.email_auto_hint": {
-        "ar": "الدردشة تستخدم صندوق البريد الافتراضي إن حددته، وإن لم يكن متصلًا فستخبرك. وإن لم تحدد صندوقًا فأول حساب متصل، وإلا sandbox. تظهر بادئة الوضع في الرد.",
-        "en": "Chat uses your default mailbox if you set one, and says so if it isn't connected. Without a default it uses the first connected account, otherwise sandbox. Banner shows [sandbox|gmail|gmail_pop|microsoft_graph|microsoft_imap|imap|pop] mode.",
+        "ar": "تستخدم الدردشة صندوق بريدك الافتراضي إن حدّدته، وتخبرك إن لم يكن متصلًا. ودون افتراضي تستخدم أول حساب متصل، وإن لم يتصل أي حساب فستخبرك كاظمه بذلك. تظهر بادئة الوضع في الرد.",
+        "en": "Chat uses your default mailbox if you set one, and says so if it isn't connected. Without a default it uses the first connected account; with none connected Kazma says so. Banner shows [sandbox|gmail|gmail_pop|microsoft_graph|microsoft_imap|imap|pop] mode.",
     },
     "settings.calendar_active": {
         "ar": "المزوّد النشط",
@@ -1843,8 +1843,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Connect Google Calendar",
     },
     "settings.calendar_desc": {
-        "ar": "يستخدم المهارة الأصلية list_events / create_event تقويم Google الحقيقي عند الاتصال. بدون رمز تقويم كانت الأداة تسقط بصمت إلى sandbox وتبدو كتقويم فارغ.",
-        "en": "The calendar skill (list_events / create_event) uses your real Google Calendar when connected. Without a calendar token it used to fall back silently to an empty sandbox.",
+        "ar": "تستخدم مهارة التقويم (list_events / create_event) تقويمك الحقيقي عند الاتصال؛ وإن لم يتصل أي تقويم فستخبرك كاظمه بذلك.",
+        "en": "The calendar skill (list_events / create_event) uses your real calendar when connected; with none connected Kazma says so.",
     },
     "settings.calendar_disconnect_confirm": {
         "ar": "فصل تقويم Google؟ تتوقف كاظمه عن قراءته وتعديله حتى تربطه من هنا مرة أخرى. يبقى Gmail مربوطًا.",
@@ -2059,12 +2059,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Sandbox",
     },
     "settings.email_sandbox_desc": {
-        "ar": "صندوق بريد تجريبي محلي — بلا بيانات اعتماد. آمن لاختبار القائمة والتحليل والمسودات.",
-        "en": "Local SQLite demo mailbox — no credentials. Safe for testing list/analyze/send drafts.",
+        "ar": "صندوق بريد تجريبي على هذا الجهاز لا يصل إلى أحد. تستخدمه كاظمه فقط عندما تطلبه بالاسم.",
+        "en": "A practice mailbox on this computer that reaches nobody. Kazma uses it only when you ask for it by name.",
     },
     "settings.email_sandbox_try": {
-        "ar": "جرّب في الدردشة: «اعرض بريدي» أو «حلّل رسالة اليانصيب».",
-        "en": "Try in chat: “List my inbox” or “Analyze the lottery email”.",
+        "ar": "جرّب في الدردشة: «اعرض بريدي التجريبي».",
+        "en": "Try in chat: “List my practice mailbox”.",
     },
     "settings.email_save_gmail": {
         "ar": "حفظ Gmail",
