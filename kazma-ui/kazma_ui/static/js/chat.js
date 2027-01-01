@@ -4771,6 +4771,10 @@
     text_missing: function () {
       return ti('hitl_note_text_missing', "Part of this request's text is missing here, so it can only be denied.");
     },
+    hidden_with_key: function () {
+      return ti('hitl_note_hidden_with_key', 'A secret in this command is hidden together with more than the secret itself, so this ca' +
+        'rd does not show all that would run. Ask for the command again with the secret written on its own.');
+    },
     repeat_unread: function () {
       return ti('hitl_note_repeat_unread', 'Kazma could not check whether this repeats something done earlier ' +
         'in this chat, so it will not run it now; it asks again once it can check.');
