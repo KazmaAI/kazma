@@ -21,6 +21,7 @@ from typing import Annotated, TypedDict
 from kazma_core.tools.text_newlines import in_newline_style, newline_of, read_exact, write_new_text
 from kazma_core.workspace.binding import resolve_tool_path
 from kazma_core.workspace.path_policy import check_path_access, denied_message
+from kazma_core.agent.made_files import note_made
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect, effect_unknown
 
 __all__ = [
@@ -248,6 +249,7 @@ def _file_apply_patch_sync(
         _touch_index(p)
         return f"Created {path} ({len(new.encode('utf-8'))} bytes) via file_apply_patch"
 
+    note_made(p, "before")
     try:
         # Exact text: newline translation on read is what kept the CRLF
         # handling in apply_search_replace from ever seeing a CRLF file.
@@ -499,6 +501,7 @@ async def _roll_back(checkpoint_id: str, before: dict[str, str | None], failure:
 
 
 def _touch_index(path: Path) -> None:
+    note_made(path, "edited")
     try:
         from kazma_core.code_index.indexer import notify_file_changed
 

@@ -42,6 +42,7 @@ MAX_HEIGHT = 1536
 MIN_DIMENSION = 64
 DEFAULT_WIDTH = 1024
 DEFAULT_HEIGHT = 1024
+from kazma_core.agent.made_files import note_made
 from kazma_core.paths import data_dir as _data_dir
 
 #: Resolved via paths so KAZMA_DATA_DIR is honoured.
@@ -267,6 +268,7 @@ async def generate_image(
     except OSError as exc:
         return f"Error: Could not save image to {filepath} — {exc}"
 
+    await asyncio.to_thread(note_made, filepath, "finished")
     size_kb = len(image_bytes) / 1024
     if measured is not None:
         made_w, made_h = measured

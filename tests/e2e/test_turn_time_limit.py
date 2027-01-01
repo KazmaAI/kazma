@@ -228,7 +228,7 @@ def test_waiting_for_an_approval_longer_than_the_limit_is_not_counted(monkeypatc
             assert ack.get("_status") == 200 and ack.get("ok") is True, ack
             with attach_stream(harness.base, session_id, last_seq, client) as resp:
                 frames = _read_until_terminal(resp, limit_s=60)
-            assert _done(frames)["content"] == "Wrote note.md."
+            assert _done(frames)["content"].startswith("Wrote note.md.")  # its link follows
             assert "turn.timed_out" not in alerts
             assert os.path.exists(os.path.join(harness.workspace, "note.md"))
 
