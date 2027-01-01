@@ -202,8 +202,13 @@ _ONE_VALUE = re.compile(
 _SIGN_IN = re.compile(r"://(?:[^\s/]*:)?\Z")
 _QUERY = re.compile(r"[?&][\w.-]*=\Z")
 _MEMBER = re.compile(r"""[{,]\s*\\?["'][^"'\\\n]+\\?["']\s*[:\uFF1A]\s*\\?\Z""")
+#: Where a command begins whichever shell reads it. cmd gives the command before it what follows ``;`` and ``^&``, so a
+#: ``;`` counts only after words that use no file (``cd app; API_KEY=...``).
+_QUIET = r"[ \t]*+(?:cd|echo|export|set)\s"
+_PIECE = r"""(?:"[^"\n&|;]*+"|[^"\n&|;])*+;"""
+_BEGINS = rf"(?:\A|(?<![\^\r])(?:[|&]|\r?\n))(?:{_QUIET}{_PIECE}(?:{_PIECE})*+)?"
 _SETTING = re.compile(
-    r"""(?:\A|[;|&\n])[ \t]*+(?:(?:export|set|env|echo)[ \t]++|mysql[ \t]++--(?=password=))?"""
+    _BEGINS + r"""[ \t]*+(?:(?:export|set|env|echo)[ \t]++|mysql[ \t]++--(?=password=))?"""
     r"""(?:\w++=[\w./+-]++[ \t]++)*+["']?[^\W\d]\w*+=\Z""")
 _CONNECTION = re.compile(r"""["'](?:\w++=[\w./+-]++[ \t]++)*+[\w-]++=\Z""")
 _CALL_AFTER = re.compile(r"(?:\s|\\\r?\n)*+\(")
@@ -220,9 +225,16 @@ _PHRASE = re.compile(r"(?:[\w-]{1,60}:|[\w-]{0,60}" + _LABEL_AND_SEPARATOR + r"(
 _CURL_HEADER = re.compile(r"(?:\A|[;&|\n])[^\S\n]*+curl\s(?:[^\n;|&]*\s)?(?:-H|--header)[\s=]*[\"'][\w-]+:\Z")
 _SQL = re.compile(r'(?i:(?:alter|create) (?:user|role) ["\w]{1,60} with password) ')
 #: In a command outside quotes also after PowerShell's ``$name =``, and after the option that takes docker's password.
-_VARIABLE = re.compile(r"(?:\A|(?<![`\\])[{;]|[^\s`\\,|&(][ \t]*+\r?\n)\s*+\$(?P<name>\w+)[\w.:]*\s*=\s*\Z")
-_ADDRESS = re.compile(r"""://[^\s'"`;|<>]*+\Z""")
-_LOGIN = re.compile(r"(?:\A|[;&|\n])[^\S\n]*+(?:docker|podman)\s+login\s[^\n;|&<>()`'\"]*(?<=\s)(?:-p|--password)[ \t]+\Z")
+#: Another shell, or a program started without one, reads both as words of the command before them: there only ``cd``,
+#: PowerShell's own commands and its variables may stand before ``$name``, and nothing that sets a variable elsewhere.
+_VARIABLE = re.compile(r"""\A(?:\s*+(?:cd\s|\$[A-Za-z]|[A-Z][a-z]+-[A-Z])(?:"[^"\n`$]*+(?<!\\)"|'[^'\n]*+'|[^"'\n;|&{}`(),])*+"""
+                       r"""(?<!\\)[;\n])*+\s*+\$[A-Za-z][\w.:]*+\s*=\s*\Z""")
+_IN_ADDRESS = re.compile(r"""://[^\s'"`;|<>]*+\Z""")
+#: and what takes JSON with a blank in it between single quotes, which cmd and a program without a shell don't read.
+_TAKES_JSON = re.compile(r"""(?:\A|(?<!\^)[;&|\n])\s*+(?:curl|wget|https?|echo|printf|jq|gh|aws)\s"""
+                         r"""(?:"[^"]*+"|'[^']*+'|\\\r?\n|[^"'\n;&|])*+\Z""")
+_LOGIN = re.compile(rf"(?:\A|&&|\A{_QUIET}[^^]*(?<![\\`^,\r])(?:[&|]|\r?\n))(?:{_QUIET}{_PIECE}(?:{_PIECE})*+)?"
+                    r"[^\S\n]*+(?:docker|podman)\s+login\s[^\n;|&<>()`'\"]*(?<=\s)(?:-p|--password)[ \t]+\Z")
 #: What a label is followed by that is surely no secret, so the card shows it: a value read from the environment by
 #: its name, and the first word of a block (``if not password:`` and ``raise`` on the next line).
 _NO_SECRET = re.compile(
@@ -347,32 +359,36 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
         at, quoted = at - 1, True  # a token in quotes of its own
         opened = -1 if opened == at else opened
 
-    def after(place: re.Pattern[str]) -> re.Match[str] | None:
-        return place.search(text, max(0, at - 200), at)
+    def after(place: re.Pattern[str], reach: int = 200) -> re.Match[str] | None:
+        return place.search(text, max(0, at - reach), at)
 
     path, inside = "/" in word, opened >= 0 and (code or text[opened] != "#")  # in code the words of a string or comment
+    mark = text[opened] if inside and not code else ""
+    begins = not mark or not opened or text[opened - 1].isspace()  # without a shell a quote counts at a word's start alone
     name = after(_NAME)
     named = bool(found["head"] and not found["member"] or name and _names_a_key(name["member"] or name["name"]))
     if after(_SIGN_IN) and text[cut:cut + 1] == "@" and (inside or not code):
         return cut
-    if after(_QUERY) and (inside if code else after(_ADDRESS)):
-        plain = _query_value(word, named, bool(after(_ASKED_FOR)))
+    if after(_QUERY) and (inside or not code):  # in a command ``x?token=...`` may be a file
+        plain = bool(code or after(_IN_ADDRESS, 2_000)) and _query_value(word, named, bool(after(_ASKED_FOR)))
     elif not named:
         plain = bool(after(_LOGIN))
     elif re.fullmatch(_LABEL, word):
         plain = False  # the name of a column or a variable: ``api_key=api_key``
     elif quoted and (inside or code) and after(_MEMBER):
-        plain = not path
+        # a bare double quote ends the double quotes around it, and the value is a word of its own
+        plain = not path and begins and text[at] != (mark or " ") and (
+            mark != "'" or text[at - 1] in ":\\" or bool(_TAKES_JSON.search(text, max(0, opened - 2_000), opened)))
     elif inside:
-        plain = bool(after(_AUTHORIZATION) or not path and (
+        # cmd reads no single quotes: what they hold is words of its own, and the last one ends with the quote
+        whole = not mark or text[at] != mark and (text[cut:cut + 1] == mark or mark == '"' and begins)
+        plain = whole and bool(after(_AUTHORIZATION) or not path and (
             (after(_CONNECTION) if code else after(_SETTING)) or after(_CURL_HEADER) or after(_IN_CODE) and text[opened] == "#"
             or _PHRASE.fullmatch(text, opened + 1, at) or _SQL.fullmatch(text, opened + 1, at)))
     elif code:
         plain = quoted and bool(after(_IN_CODE))
     else:
-        # a shell that is not PowerShell runs what the variable holds
-        variable = after(_VARIABLE) if quoted else None
-        plain = bool(after(_SETTING) or after(_LOGIN) or variable and not re.search(rf"(?<![$\w]){variable['name']}\b", text))
+        plain = bool(after(_SETTING) or after(_LOGIN) or quoted and text[at] in "'\"" and after(_VARIABLE, 2_000))
     return cut if plain else 0
 
 

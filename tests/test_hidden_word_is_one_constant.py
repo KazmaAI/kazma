@@ -138,13 +138,35 @@ def test_three_digits_stay_visible(text):
     "password=evilpkg1 ()", "export secret=remove_everything \\\n ()", "env secret=evilpkg1()",
     "rm -f $PIN = 'notes2026'", "rm ($PIN = 'notes2026')", "rm `\n$PIN = 'notes2026'", "PIN=rm; $PIN = 'notes2026'",
     "env='rm -f x'; $env:PIN = 'notes2026'", "cat x?token=notes2026", "echo https://x.example; cat x?token=notes2026",
+    'cat "x?token=notes2026"', "cat 'x?a=1&token=notes2026'",
+    # cmd gives what follows ``;``, ``^&`` and ``^`` at a line's end to the command before it, a program without a shell
+    # every word, and a shell's own variable may have been set in another spelling.
+    'del a;$API_KEY = "notes2026"', 'del {$API_KEY = "notes2026"', 'del ^\n$API_KEY = "notes2026"', "rm foo{$API_KEY = 'notes2026'",
+    "rm a\n$API_KEY = 'notes2026'", "git add a & $API_KEY = 'notes2026'", "del a;API_KEY=notes2026", "del ^\nAPI_KEY=notes2026",
+    "del ^\r\nAPI_KEY=notes2026", "del a^&API_KEY=notes2026", "npm i a;API_KEY=evilpkg1", 'del "x&cd ";API_KEY=notes2026',
+    'cmd /c "del a;API_KEY=notes2026"', "cd x & del a;docker login -u x --password notes2026", "mkdir a\ndocker login -u x --password notes2026",
+    "cd x && mkdir a \\\ndocker login --password notes2026", "export P\"IN\"=rm; $PIN = 'notes2026'", "cd x\nP\"IN\"=rm\n$PIN = 'notes2026'",
+    "cd ${PIN:=rm}; $PIN = 'notes2026'", 'cd "${PIN:=rm}"; $PIN = \'notes2026\'', "$x = Remove-Item a `\n$API_KEY = 'notes2026'",
+    "$API_KEY = \\\"notes2026\\\"", "del 'API_KEY: notes2026 x'", 'rm a"API_KEY: "notes2026"', 'rm a"API_KEY: notes2026 b"',
+    'echo "{"token": "notes2026"}"', 'curl -d "{"token":"notes2026"}" https://x.example',
+    """del '{"token": "notes2026" }'""", """rm a'{"token": "notes2026" }'""", "rm a # API_KEY = notes2026", "Remove-Item a,\n$API_KEY = 'notes2026'", "cd x\\\n$API_KEY = 'notes2026'",
 ])
 def test_only_a_setting_or_a_known_option_carries_a_key(text):
     assert covered_notes({"tool": "shell_exec", "args": {"command": text}}) == DENY
 
 
-@pytest.mark.parametrize("text", ["cd app\n$password = 'Xy12Zz34Qq56'", "if (1) { $env:PIN = 'Xy12Zz34Qq56' }; npm start",
-                                  "curl 'https://x.example/a?page=2&token=a1b2c3d4e5f6a7b8'"])
+@pytest.mark.parametrize("text", [
+    "cd app\n$password = 'Xy12Zz34Qq56'", "curl 'https://x.example/a?page=2&token=a1b2c3d4e5f6a7b8'",
+    "$env:A = 'b'; $env:API_KEY = 'notes2026'; npm start", "Set-Location C:\\app; $env:API_KEY = 'notes2026'; ls .env",
+    'Write-Host "start"\n\n$env:API_KEY = \'notes2026\'\nnpm start', "$token = 'notes2026'; Invoke-RestMethod https://x.example/token",
+    """curl -X POST 'https://x.example/a?b=1&c=2' \\\n  -d '{"user": "me", "password": "notes2026", "a": 1}'""",
+    """curl -d "{'token': 'notes2026'}" https://x.example""", 'curl -d "{\\"token\\": \\"notes2026\\"}" https://x.example',
+    """echo '{"token": "notes2026"}' > config.json""", """node a.js '{"token":"notes2026"}'""", 'curl --header="X-Api-Key: notes2026" x.example',
+    "API_KEY=notes2026 python run.py", "curl -H 'X-Api-Key: notes2026' -H \"Authorization: Bearer notes2026abcdefgh\" https://x.example", "cd app; API_KEY=notes2026 npm start", 'cd "my app"; export A=b; API_KEY=notes2026 npm start',
+    "npm ci && API_KEY=notes2026 npm start", "npm ci\r\nAPI_KEY=notes2026 npm start",
+    "docker build -t x . && docker login -u me --password notes2026 && docker push x", "cd app\ndocker login -u me --password notes2026",
+    f"curl 'https://x.example/{'a/' * 120}x?token=a1b2c3d4e5f6a7b8'",
+])
 def test_a_variable_or_an_address_of_its_own_keeps_approve(text):
     assert not covered_notes({"tool": "shell_exec", "args": {"command": text}})
 
