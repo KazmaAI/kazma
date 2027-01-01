@@ -1252,9 +1252,10 @@ _RE_CLOCK_MINUTES_AR = re.compile(
     r"ال(?:ساعة|ساعه)\s*+(\d{1,2})\s*+(و|إلا|الا)\s*+(\d++|[\u0621-\u0652]++)(?:\s*+([\u0621-\u0652]++))?")
 _FRACTIONS_AR = ("نص", "نصف", "ربع", "ثلث")
 #: After «الساعة 9 و 5» (folded): people or things, so the number counts them.
-_RE_COUNTED_AR = re.compile(r"(?:(?!و|ال)(?:ا\w\wا\w|\w\w[او]\w|\w{2,}(?:ات|ين|ون))|العاب|الوان)\b")
+_RE_COUNTED_AR = re.compile(r"(?!و|ال)(?:ا\w\wا\w|\w\w[او]\w|\w{2,}(?:ات|ين|ون))\b")
+_RE_GAMES_AR = re.compile(r"\s*+(?:العاب|الوان)\b")  # Things that look like a verb of mine («ألبس»).
 _RE_FIVE_MORE = re.compile(r"\s*+(?:و|إلا|الا)\s*+(?:خمس|عشر|\d++)\w*+")
-_RE_ERRAND_AR = re.compile(r"\s*+(?:[,،]|(?!أل(?:عاب|وان)\b)" + _MY_ERRAND + ")")
+_RE_ERRAND_AR = re.compile(r"\s*+(?:[,،]|" + _MY_ERRAND + ")")
 _RE_MORE_CLOCK = re.compile(r"[:.]\d|(?:or|او|الا|past|fifteen|thirty|forty)\b|(?:to |and |و ?)\d")
 
 
@@ -1266,6 +1267,8 @@ def _bare_minutes(said: str, after: str) -> int | None:
     minutes = int(raw) if raw.isdecimal() and len(raw) < 3 else _COUNTS_AR.get(raw, 0)
     if said in _FRACTIONS_AR and not more:
         return 0  # The ordinary clock reads it.
+    if _RE_GAMES_AR.match(follows):
+        return 0
     if _RE_CLOCK_AR.match("الساعه 9 " + follows)[3] or _RE_DELAY_ENDS_BEFORE.match(follows) or _RE_ERRAND_AR.match(after) or _RE_CALENDAR_AR.match(after.lstrip()):
         return minutes if minutes in (0, 5, 10, 20, 25) else None  # "Half and five" is asked too.
     return 0 if minutes not in (5, 10, 20, 25) or _RE_COUNTED_AR.match(follows) else None
