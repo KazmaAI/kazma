@@ -54,8 +54,7 @@ def pytest_collection_modifyitems(config: Any, items: list) -> None:
     if part is None:
         return
     names = [item.nodeid for item in items]
-    weights = {n: postgres_suite.CELL_SECONDS.get(n.rpartition("[")[2].removesuffix("]"), 12) for n in names}
-    selected = set(postgres_suite.partition(names, part["of"], weights)[part["index"]])
+    selected = set(postgres_suite.deal(names, part["of"])[part["index"]])
     mine = [item for item in items if item.nodeid in selected]
     Path(part["record"]).write_text(json.dumps({"all": names, "mine": [item.nodeid for item in mine]}), encoding="utf-8")
     config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in selected])

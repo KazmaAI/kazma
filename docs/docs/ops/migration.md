@@ -42,7 +42,7 @@ A `.zip` archive with:
 | File | Contents |
 |------|----------|
 | `manifest.json` | Version, source OS/host, per-file sha256, vault-key fingerprint, table counts |
-| `meta.env` | `KAZMA_VAULT_KEY` + `KAZMA_PUBLIC_URL` (needed for vault decryption + OAuth). Set the public URL separately on the target. |
+| `meta.env` | `KAZMA_VAULT_KEY` to decrypt the vault and `KAZMA_DB_BACKEND_SOURCE` to identify the source database backend. |
 | `config.yaml` | Saved settings merged with the YAML defaults (secrets kept in the vault are `vault://` refs, not plaintext). Import reads this file only from an older bundle, one without a Postgres dump and without `settings_rows.json` |
 | `settings_rows.json` | Every settings row as stored. Without a Postgres dump, import restores them from here; runtime state and browser sessions stay behind. So does a folder setting (`workspace.home`, `backups.folder.path`, `documents.storage_root`) that names a folder of the other system, and the container engine you chose when this computer doesn't have it: a warning names each one and says what to do. Any other value Settings refuses stops the import. With a Postgres dump the settings come whole, such a folder too; only `documents.storage_root` is then removed |
 | `data/vault.db` | Encrypted secrets store — travels WITH the vault key |
@@ -53,6 +53,8 @@ A `.zip` archive with:
 | `data/workspaces.db` | Workspace table (root paths rewritten on import) |
 | `assets/` | Everything else in the data dir that travels: the swarm's worker registry and templates, chat attachments, documents, exports, images, the default workspace, and any file you (or the agent) keep there. Not carried: the install's identity (`install_id`), its backups, logs, and what is rebuilt (vectors, code indexes) |
 | `pathmap.json` | An empty path map. Import reads the source workspace root and data dir from `manifest.json` |
+
+Set `KAZMA_PUBLIC_URL` separately on the target. Import ignores the source address in older bundles.
 
 **Document store notes:** `documents.db` has **no embedded absolute paths** that need rewrite (content is content-addressed). Export snapshots the DB first, then copies the blobs and manifests it references; a referenced blob that is missing marks the bundle incomplete, and `verify` (and so `import`) refuses it. Import copies the target's existing `documents.db` into the pre-import backup (required before replacement), installs the staged one, and adds the staged content files the target lacks (files already there are kept), into the document-store root resolved after config import, so a custom `documents.storage_root` is honored (one that names a folder of the other system isn't: the files go to `document-store` under this computer's data folder); `documents.db` is installed only when the target's catalog is on SQLite. A document store that fails to restore **fails the import** (`ok: false`; since 2026-10-13 -- it was a warning beside a successful import). See [Document processing ops](./document-processing.md#migration).
 
@@ -220,7 +222,7 @@ An export that cannot read a file names it in the manifest, and `verify` (and so
 For Postgres bundles, import first saves the target database as
 `postgres.dump` in that same backup folder. Allow disk space for both dumps.
 Import stops before loading the bundle if the backup cannot be written or
-fails its header and size checks. When a later step fails after the load,
+fails its header and size checks. After the load, browser sessions, approvals and folder grants are taken out of the settings. When a later step fails after the load,
 import tries to put the saved database back together with the SQLite files. If
 that fails, keep the recovery file and check the reported error before
 proceeding. If the load itself fails, it normally changed nothing (one

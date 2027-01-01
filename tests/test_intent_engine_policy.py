@@ -13,7 +13,7 @@ from kazma_core.agent.intent.entities import resolve_entities
 from kazma_core.agent.intent.heuristics import detect_acts
 from kazma_core.agent.intent.policy import decide
 from kazma_core.agent.intent.registry import IntentHandler, IntentRegistry
-from kazma_core.agent.intent.types import ActKind, EntitySet, IntentAct, RouteKind
+from kazma_core.agent.intent.types import ActKind, EntitySet, IntentAct, ResolvedFile, RouteKind
 
 
 def _decide(text, *, attachments=None, focus="normal", registry=None):
@@ -115,3 +115,14 @@ class TestHandsCodingNote:
         note = _plan_note_for(ActKind.CODE_EXEC, {}, EntitySet())
         assert "file_apply_patch" in note
         assert "HITL" in note
+
+
+@pytest.mark.parametrize("files", [(), ("notes.txt",)])
+def test_a_document_note_gives_the_text_to_the_tool_itself(files):
+    from kazma_core.agent.intent.policy import _plan_note_for
+
+    found = EntitySet(files=tuple(ResolvedFile(path=f"/w/{f}", filename=f) for f in files))
+    for fmt, place in (("pdf", "`sections`"), ("docx", "`sections`"), ("xlsx", "in the call itself"), ("pptx", "in the call itself")):
+        note = _plan_note_for(ActKind.DOCUMENT_GENERATE, {"format": fmt}, found)
+        assert f"to `generate_{fmt}` in" in note and place in note
+        assert ("`file_write`" in note) == ("over 2000 words" in note) == (fmt in ("pdf", "docx"))

@@ -513,6 +513,8 @@ def _import_bundle(
             report.error(described_error(operator_message("settings.restore.failed"), exc))
             return report
         rollback.callback(_rollback_postgres, saved, target_dsn, report)
+        if not _drop_uncarried_rows(target_dsn, report, _log):
+            return report
         if lines:
             report.warn(operator_message("settings.restore.diagnostics", count=lines))
 
@@ -690,6 +692,20 @@ def _carried_in_migration(key: str) -> bool:
     if base_key(key).startswith(_NEVER_CARRIED):
         return False
     return classify(key) != RUNTIME
+
+
+def _drop_uncarried_rows(dsn: str, report: ImportReport, log: Callable[[str], object]) -> bool:
+    """Leave behind the rows of a restored dump that never travel (:func:`_carried_in_migration`)."""
+    from kazma_core.config_store import keep_rows_of_a_dump
+    from kazma_core.db.pg_helpers import store_errors
+
+    try:
+        left = keep_rows_of_a_dump(dsn, _carried_in_migration)
+    except (*store_errors(), ImportError) as exc:
+        report.error(described_error(operator_message("settings.migrate.state_failed"), exc))
+        return False
+    log(f"  {left} row(s) of runtime state and sessions stayed behind")
+    return True
 
 
 def _protect_settings(staged_data: Path, backup: Path, report: ImportReport) -> bool:

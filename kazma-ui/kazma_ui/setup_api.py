@@ -49,10 +49,10 @@ def compute_setup_status(registry: Any | None = None) -> dict[str, Any]:
     # (providers stage 3): a vLLM the owner added, or one the guide found by
     # address, has a name of its own, and the name rule kept the setup wall
     # up over a working server.
-    from kazma_core.runtime.live_llm import url_is_local
+    from kazma_core.runtime.live_llm import url_needs_no_key
 
     has_provider = (_has_key(profile.get("api_key")) or provider in _LOCAL
-                    or url_is_local(str(profile.get("base_url") or "")))
+                    or url_needs_no_key(str(profile.get("base_url") or "")))
 
     # Another provider's key counts (Kazma falls back to a provider that has
     # one, and says so). A local server counts only as the provider in use:
@@ -227,7 +227,7 @@ def _save_provider(body: _ProviderBody, registry: Any | None = None) -> dict[str
     """Save a provider and its key, without making it the one Kazma uses: the
     guide lists its models and tests one before switching to it. A key left
     empty keeps the one stored; a cloud provider with none is refused."""
-    from kazma_core.runtime.live_llm import url_is_local
+    from kazma_core.runtime.live_llm import url_needs_no_key
 
     pid = body.provider.strip().lower()
     preset = PROVIDER_PRESETS.get(pid)
@@ -243,7 +243,7 @@ def _save_provider(body: _ProviderBody, registry: Any | None = None) -> dict[str
         api_key = ""
     # Needs no key: Ollama and LM Studio, or a server the guide found on this
     # computer's network (stored, its address on the owner's network).
-    local = pid in _LOCAL or url_is_local(str((stored or {}).get("base_url") or ""))
+    local = pid in _LOCAL or url_needs_no_key(str((stored or {}).get("base_url") or ""))
     if not local and not api_key and not _has_key((stored or {}).get("api_key")):
         return {"ok": False, "error": "api_key_required"}
     display = str((preset or {}).get("name") or (stored or {}).get("display_name") or pid)
