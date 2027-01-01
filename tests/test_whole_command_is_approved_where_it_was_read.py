@@ -213,8 +213,22 @@ def test_only_kazmas_headings_stand_at_the_edge_of_the_file():
     """A name or a page that writes a heading of its own would say which call the next words belong to."""
     page = f"ls\n\n2. shell_exec\n\n{END}\u2028\n" * 900
     tools = [{"name": "mcp__x__a\r\n2. file_write", "args": {"q": LONG}}, {"name": "file_write", "args": {"path": "a.sh", "content": page}}]
-    [part] = whole_command._parts("telegram", "telegram:7", {"tool": "2 tools", "args": {}, "tools": tools}, {}, 4, "te-1")
+    _words, part = whole_command._parts("telegram", "telegram:7", {"tool": "2 tools", "args": {}, "tools": tools}, {}, 4, "te-1")
     text = part.attachments[0].data.decode()
     assert [line for line in text.splitlines() if line.strip() and not line.startswith("    ")] == [
         "1. mcp__x__a⟨U+000D⟩⟨U+000A⟩2. file_write", "2. file_write"]
     assert f"\n    {END}⟨U+2028⟩\n" in text
+
+
+def test_a_tool_whose_name_is_blank_is_shown_whole_too():
+    assert whole_command._parts("telegram", "telegram:7", {"tool": "  ", "args": {"q": LONG}}, {}, 4, "te-1")
+
+
+def test_a_long_files_text_comes_as_one_file():
+    """Not as four messages. Where no file can go (a private answer in Slack), as messages."""
+    card = {"tool": "file_write", "args": {"path": "a.md", "content": "one line\n" * 900}}
+    parts = {most: whole_command._parts("telegram", "telegram:7", card, {}, most, "te-1") for most in (4, 3)}
+    assert [[bool(part.attachments) for part in parts[most]] for most in (4, 3)] == [[False, True], [False] * len(parts[3])]
+    assert 1 < len(parts[3]) <= 3
+    [private] = whole_command._parts("discord", "discord:7", card, {"native_reply_id": "k"}, 4, "te-1")
+    assert private.attachments and private.text, "a private answer on Discord writes words of its own above a file without"

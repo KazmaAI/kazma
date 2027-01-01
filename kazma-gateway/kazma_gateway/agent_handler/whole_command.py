@@ -96,21 +96,28 @@ def _messages(platform: str, found: list[tuple[str, str]], lang: str, most: int,
     return [head(what, n, len(pieces), goes_on) + as_written(piece) for n, (what, piece, goes_on) in enumerate(pieces, 1)]
 
 
-def _parts(platform: str, target_id: str, payload: dict[str, Any], ctx: dict[str, Any], most: int, mark: str) -> list[OutboundMessage]:
+def _parts(platform: str, target_id: str, payload: dict[str, Any], ctx: dict[str, Any], most: int, mark: str,
+           *, file: bool = True) -> list[OutboundMessage]:
     """What to send above the card: nothing when it cuts nothing, or more than fits. Blocking."""
     lang = lang_of(payload)
     found = _cut_texts(payload, lang)
     # Neither the voice reply nor the reaction to the person's message is asked for once per part.
     ctx = {k: v for k, v in ctx.items() if k not in ("voice_transcribed", "message_id")}
-    texts = _messages(platform, found, lang, most, mark)
-    if texts or not found:
+    file = file and most == _MAX_PARTS
+    is_file = any(what.split(" ")[-1] in hitl._CONTENT_TOOLS for what, _ in found)  # its text comes as one file
+    texts = _messages(platform, found, lang, 1 if is_file and file else most, mark)
+    if texts or not found or not file:
         return [card_message(platform, target_id, {"card": text}, ctx) for text in texts]
     # Each line of a text is indented: a line at the edge is a heading of Kazma's.
     data = "\n\n".join(f"{what}\n\n{indent(text, '    ')}" for what, text in found).encode("utf-8", "backslashreplace")
-    if most < _MAX_PARTS or len(data) > _MAX_FILE_BYTES:
+    if len(data) > _MAX_FILE_BYTES:
         return []
     named = card_message(platform, target_id, {"card": say_key("gateway.hitl.whole_file", lang, mark=mark)}, ctx)
-    return [replace(named, attachments=[Attachment("file", "text/plain", f"approval-{mark}.txt", data)])]
+    files = [Attachment("file", "text/plain", f"approval-{mark}.txt", data)]
+    if ctx.get("native_reply_id"):  # a private answer on Discord puts English words above a file that has none
+        return [replace(named, attachments=files)]
+    # The file is a message of its own: what the app says of it is not said of the words above it.
+    return [named, replace(named, text="", attachments=files)]
 
 
 async def _arrived(manager: Any, part: OutboundMessage) -> str:
@@ -182,6 +189,11 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
             why = why if parts else ""
             async with asyncio.timeout(_PARTS_S):
                 outcome = await _all_arrived(manager, parts)
+                if outcome == "not_sent" and parts[-1].attachments:  # refused: as messages, when they are enough
+                    ids.clear()  # the file is no part of it any more
+                    parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, most, mark, file=False)
+                    why = why if parts else say_key("gateway.hitl.whole_file_refused", lang)
+                    outcome = await _all_arrived(manager, parts) if parts else outcome
             if parts and outcome == "sent":
                 _keep(_PART_IDS, gate, ids)  # with the note: of the last time the chat was shown all of it
                 if not part_was_lost(manager, payload) and await asyncio.to_thread(
