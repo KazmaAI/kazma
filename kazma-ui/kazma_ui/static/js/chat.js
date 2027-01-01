@@ -4830,6 +4830,10 @@
     var reason = Object.prototype.hasOwnProperty.call(_HITL_REASONS, note.code) ? _HITL_REASONS[note.code] : null;
     // A reason with no value is its code: drawn from it, kept or not.
     if (reason) return _hitlNoteLine(escapeHtml(reason()), note);
+    if (note.code === 'hidden_parts') {
+      return _hitlNoteLine(escapeHtml(tiCount('hitl_note_hidden_parts', Number(note.count) || 0,
+        '1 part is hidden on this card.', '{n} parts are hidden on this card.')), note);
+    }
     // A note as the chat keeps it (card_notes.card_for_storage): its code
     // alone, drawn when the card is shown, from the pending list
     // (_hitlFillForgetExamples) -- a forget's forms and a repository's
@@ -5004,7 +5008,7 @@
     var notes = Array.isArray(data && data.card_notes) ? data.card_notes : [];
     // A reason with no value is drawn from its reference (_HITL_REASONS).
     return notes.some(function (n) {
-      return n && n.ref && !Object.prototype.hasOwnProperty.call(_HITL_REASONS, n.code);
+      return n && n.ref && n.code !== 'hidden_parts' && !Object.prototype.hasOwnProperty.call(_HITL_REASONS, n.code);
     });
   }
 

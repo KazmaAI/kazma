@@ -335,7 +335,8 @@ function setupWall() {
       session_msgs: {{ plural_forms('chat.session_msgs') | tojson }},
       move_size: {{ plural_forms('chat.move_size') | tojson }},
       count_tokens: {{ plural_forms('common.ui.tokens') | tojson }},
-      hitl_wants_to_run_n: {{ plural_forms('chat.hitl_wants_to_run_n') | tojson }}
+      hitl_wants_to_run_n: {{ plural_forms('chat.hitl_wants_to_run_n') | tojson }},
+      hitl_note_hidden_parts: {{ plural_forms('chat.hitl_note_hidden_parts') | tojson }}
     },
     // The turn's memory row, and keys chat.js used with no entry here (they
     // showed in English in every language; tests/test_chat_i18n_bridge.py).

@@ -545,7 +545,8 @@ class KazmaTUI(App[None]):
             return True
         plain = set(hitl.FLOOR_REASONS) - {"always_ask"}
         return isinstance(notes, list) and all(
-            isinstance(note, dict) and set(note) == {"code"} and note.get("code") in plain for note in notes
+            isinstance(note, dict) and (note.get("code") == "hidden_parts" or set(note) == {"code"} and note.get("code") in plain)
+            for note in notes
         )
 
     @staticmethod

@@ -43,6 +43,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections.abc import Iterator
 from contextlib import suppress
 from typing import Any
 
@@ -58,6 +59,7 @@ __all__ = [
     "covered_notes",
     "deny_only_when_cut",
     "fence_safe",
+    "mask_notes",
     "plain_card",
     "redact_arguments",
     "redact_text",
@@ -443,6 +445,37 @@ def _runs(tool: Any) -> str:
     return "command" if profile.effect is EffectKind.EXEC or not profile.registered or is_proposal_tool(tool) else ""
 
 
+def _calls(card: Any) -> Iterator[tuple[dict[str, Any], str, Any, list[str]]]:
+    """Each call of an approval *card* (its payload): itself, its tool, its arguments and the drafts it publishes."""
+    for call in (card, *(card.get("tools") or ())) if isinstance(card, dict) else ():
+        call = call if isinstance(call, dict) else {}
+        args = call.get("args") or call.get("arguments")
+        if isinstance(args, str):  # a worker's call is the JSON text
+            with suppress(ValueError):
+                args = json.loads(args)
+        proposal = call.get("proposal")
+        drafts = (proposal.get("items") or ()) if isinstance(proposal, dict) else ()
+        yield (call, str(call.get("name") or call.get("tool") or ""), args,
+               [str(draft.get("text") if isinstance(draft, dict) else draft) for draft in drafts])
+
+
+def _parts(shown: Any, given: Any) -> int:
+    """How many parts of *given* a card shows as a mark."""
+    if isinstance(shown, dict) and isinstance(given, dict):
+        return sum(_parts(value, given.get(key)) for key, value in shown.items())
+    if isinstance(shown, list) and isinstance(given, (list, tuple)):
+        return sum(map(_parts, shown, given))
+    marks = [str(text).count("****") + str(text).count(HIDDEN) for text in (shown, given)]
+    return 0 if str(shown) == str(given) else max(1, marks[0] - marks[1])
+
+
+def mask_notes(card: Any) -> list[dict[str, Any]]:
+    """What a new *card*, which names each call once, says of what it hides: how many parts, and :func:`covered_notes`."""
+    hidden = sum(_parts(redact_arguments(tool, args), args) + sum(_parts(redact_arguments(tool, text), text) for text in drafts)
+                 for _call, tool, args, drafts in _calls(card))
+    return ([{"code": "hidden_parts", "count": hidden}] if hidden else []) + covered_notes(card)
+
+
 def covered_notes(card: Any) -> list[dict[str, Any]]:
     """The notes (``safety.card_notes``) of an approval *card* (its payload) where a mask hides more than a secret in
     any of its calls, or in a draft it publishes, or where it names a draft by its number alone: it can only be denied,
@@ -450,19 +483,13 @@ def covered_notes(card: Any) -> list[dict[str, Any]]:
     from kazma_core.safety.commitment.proposals import is_proposal_tool
 
     covered: list[str] = []
-    for call in (card, *(card.get("tools") or ())) if isinstance(card, dict) else ():
-        call = call if isinstance(call, dict) else {}
-        args = call.get("args") or call.get("arguments")
-        if isinstance(args, str):  # a worker's call is the JSON text
-            with suppress(ValueError):
-                args = json.loads(args)
-        _walk(args, 0, covered, _runs(call.get("name") or call.get("tool")))
-        if (is_proposal_tool(call.get("name") or call.get("tool")) and isinstance(args, dict)
+    for call, tool, args, drafts in _calls(card):
+        _walk(args, 0, covered, _runs(tool))
+        if (is_proposal_tool(tool) and isinstance(args, dict)
                 and (args.get("proposal_id") or args.get("proposal_ref")) and not (args.get("text") or call.get("proposal") or call.get("tools"))):
             covered.append(HIDDEN)
-        proposal = call.get("proposal")
-        for draft in (proposal.get("items") or ()) if isinstance(proposal, dict) else ():
-            _shown(str(draft.get("text") if isinstance(draft, dict) else draft), False, covered)
+        for draft in drafts:
+            _shown(draft, False, covered)
     return [{"code": "text_missing"}, {"code": "hidden_with_key"}] if covered else []
 
 

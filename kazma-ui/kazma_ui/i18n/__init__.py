@@ -42,33 +42,13 @@ __all__ = [
 # English key is also missing the dotted key itself is returned.
 # ---------------------------------------------------------------------------
 
+from kazma_core.arabic.plural import get_arabic_plural_form
 from kazma_ui.i18n.catalog import merged as _merged
 
 # The 1,979-entry literal that used to live here now lives in
 # ``kazma_ui/i18n/catalog/`` as one module per UI section (audit O5).
 # Merged at import so ``TRANSLATIONS`` keeps its exact previous shape.
 TRANSLATIONS: dict[str, dict[str, str]] = _merged()
-
-def get_arabic_plural_form(count: int | float) -> str:
-    """Return the CLDR plural category for Arabic based on count.
-
-    Categories: 'zero', 'one', 'two', 'few', 'many', 'other'
-    """
-    n = abs(float(count))
-    if n == 0:
-        return "zero"
-    if n == 1:
-        return "one"
-    if n == 2:
-        return "two"
-
-    mod100 = int(n) % 100
-    if 3 <= mod100 <= 10:
-        return "few"
-    if 11 <= mod100 <= 99:
-        return "many"
-    return "other"
-
 
 def t(key: str, lang: str = "en", **kwargs: Any) -> str:
     """Translate *key* into *lang*.
