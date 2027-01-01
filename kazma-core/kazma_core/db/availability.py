@@ -176,14 +176,20 @@ def renew_witness(row: Any = ..., *, accept: bool = False, dsn: str = "") -> boo
             if lsn <= old["lsn"] and system == old["system_id"] and current.get("where") == where:
                 return True
             lsn = max(lsn, old["lsn"])
+        kept = list(others.items())[-8:]  # most recently used addresses last
+        dropped = len(others) - len(kept)
         try:
             record = dict(system_id=system, name=name, timeline=timeline or "", lsn=lsn, where=where, at=_wall(),
-                          others=dict(list(others.items())[-8:]))  # most recently used addresses last
+                          others=dict(kept))
             atomic_files.atomic_write_text(path, json.dumps(record))
         except OSError as exc:
             if accept:
                 raise
             logger.warning("[database] witness write failed (%s)", type(exc).__name__)
+            return True
+        if dropped:
+            logger.info("[database] the witness record dropped %s %s", dropped,
+                        "address" if dropped == 1 else "addresses")
         return True
 
 def needs_check(conn: Any, dsn: str = "") -> bool:

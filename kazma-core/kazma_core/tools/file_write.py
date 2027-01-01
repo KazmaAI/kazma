@@ -23,7 +23,9 @@ from kazma_core.workspace.binding import (
     configure_workspace,
     resolve_active_root,
 )
-from kazma_core.tools.text_newlines import existing_newline, in_newline_style, save_refusal, write_new_text
+from kazma_core.tools.text_newlines import (
+    encoding_refusal, existing_newline, in_newline_style, save_refusal, text_codec, write_new_text,
+)
 from kazma_core.workspace.path_policy import check_path_access, denied_message, resolve_and_check
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect, effect_unknown
 
@@ -116,7 +118,7 @@ def _friendly_error(exc: Exception, path: str) -> str:
     return f"Error: Write failed for {path} — {exc}"
 
 
-async def file_write(path: str, content: str) -> str:
+async def file_write(path: str, content: str, *, encoding: str = "utf-8") -> str:
     """Write content to a file.
 
     Args:
@@ -138,7 +140,10 @@ async def file_write(path: str, content: str) -> str:
         # The refusal names the grants: settings reads (audit 2026-10-26 AUD-111).
         raise RefusedBeforeEffect(await asyncio.to_thread(denied_message, path, "write", result=access))
 
-    encoded_bytes = content.encode("utf-8")
+    if why := encoding_refusal(encoding, content):
+        raise RefusedBeforeEffect(why)
+    encoding = text_codec(encoding)
+    encoded_bytes = content.encode(encoding)
     byte_count = len(encoded_bytes)
     if byte_count > _MAX_BYTES:
         raise RefusedBeforeEffect(f"Error: Content exceeds maximum write limit of 8 MB (received {byte_count} bytes).")
@@ -171,16 +176,16 @@ async def file_write(path: str, content: str) -> str:
             raise RefusedBeforeEffect(reason)
         # Overwriting keeps the file's own line endings (text mode turned an
         # LF file into CRLF on Windows); a new file takes the platform's.
-        nl = existing_newline(p)
+        nl = existing_newline(p, encoding)
         if nl is None:
-            write_new_text(p, content)
+            write_new_text(p, content, encoding)
         else:
             rendered = in_newline_style(content, nl)
-            p.write_text(rendered, encoding="utf-8", newline="")
+            p.write_text(rendered, encoding=encoding, newline="")
         if (receipt := editor_receipt.get()) is not None:
             if nl is None:  # write_new_text translates bare LF only for text without CRLF
                 rendered = content if "\r\n" in content else content.replace("\n", os.linesep)
-            receipt["mark"] = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
+            receipt["mark"] = hashlib.sha256(rendered.encode(encoding)).hexdigest()
 
     try:
         await asyncio.to_thread(_write_sync)

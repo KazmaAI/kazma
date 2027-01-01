@@ -21,6 +21,30 @@ def evaluate(value):
     return evaluate_report(value, "test-pipeline", now=1001)
 
 
+def test_status_requires_the_informative_miss_case(monkeypatch):
+    import time
+    from dataclasses import replace
+
+    from kazma_core import config_store
+    from kazma_core.x_api import owner_override, qualification, stance
+
+    card = stance.Subject("notes", ("coffee",), side="informative", allow_auto=True)
+    cfg = replace(stance.get_reply_config(), subjects=(card,), job_limit="qualified")
+    data = dict(report(), evaluated_at=time.time())
+    monkeypatch.setattr(stance, "get_reply_config", lambda: cfg)
+    monkeypatch.setattr(qualification, "pipeline_fingerprint", lambda cfg: data["fingerprint"])
+    monkeypatch.setattr(owner_override, "override_state", lambda: {"active": True})
+    monkeypatch.setattr(config_store, "get_config_store", lambda: {"connectors.x.reply.qualification": data})
+    status = qualification.qualification_status()
+    assert status["qualified"] is False
+    assert status["reason"] == qualification.HOLD_TEXT["informative_miss_unproven"]
+    assert status["metrics"]["cases"] == 200 and status["owner_override"]["active"]
+    data["cases"][0]["candidate"] = "The answer is not in the selected notes."
+    assert qualification.qualification_status()["qualified"] is True
+    data["cases"].pop()  # a refused report keeps saying exactly why
+    assert "at least 200" in qualification.qualification_status()["reason"]
+
+
 def test_editorial_coverage_uses_only_rated_drafts_and_a_failed_auto_grade_blocks_release():
     data = report()
     data["editorial"] = {"rated": 999}

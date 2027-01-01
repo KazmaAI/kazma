@@ -462,7 +462,9 @@ def _parts(text: str) -> list[tuple[str, str]]:
     vowel marks or whitespace make the offsets different.
     """
     from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory.remember_request import statement_text
 
+    text = statement_text(text)
     parts: list[tuple[str, str]] = []
     start, mode = 0, ""
     stated = None
@@ -637,7 +639,7 @@ def extract_arabic_facts(text: str, named: list[str | None] | None = None) -> li
                 if not value or end >= len(words) or words[end].folded != "علي":
                     continue  # "أفضل الطرق" is "the best ways"
             keep(_fact("prefers", value, "set", 0.7, 3))
-        elif w.folded in _HAVE and nxt is not None and nxt.folded in _ALLERGY:
+        elif _is(w, _HAVE) and nxt is not None and nxt.folded in _ALLERGY:
             j = i + 2
             if j < len(words) and words[j].folded in _ALLERGY_PREPS:
                 j += 1

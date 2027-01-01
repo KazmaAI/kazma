@@ -518,9 +518,13 @@ class LocalToolRegistry:
                 "is_error": True,
                 "refused": True,
             }
-        from kazma_core.skills.switches import switched_off_reason
+        from kazma_core.skills.switches import switched_off_reason, switches_due
 
-        if (refusal := switched_off_reason(tool_name, tool.skill_id)) is not None:
+        if switches_due(tool_name, tool.skill_id):
+            refusal = await asyncio.to_thread(switched_off_reason, tool_name, tool.skill_id, calling=True)
+        else:
+            refusal = switched_off_reason(tool_name, tool.skill_id, calling=True)
+        if refusal is not None:
             return {"content": refusal, "is_error": True, "refused": True}
         # A host tool does not exist in a space that may not have it (Spaces
         # S1-20), nor a tool of a feature that is off for the person (S2-11):

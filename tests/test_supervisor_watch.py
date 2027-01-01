@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from types import SimpleNamespace
 
 import pytest
 from kazma_core.observability import supervisor_watch as sw
@@ -52,7 +53,12 @@ def test_a_live_guard_is_quiet_and_said_once(tmp_path, monkeypatch, _fresh, capl
 
 
 def test_a_dead_guard_pages(tmp_path, monkeypatch, _fresh):
-    _state(tmp_path, monkeypatch, guard_pid=7, heartbeat=time.time() - 3600)
+    now = time.time()
+    _state(tmp_path, monkeypatch, guard_pid=7, heartbeat=now - 3600)
+    monkeypatch.setattr(sw, "time", SimpleNamespace(time=lambda: now - 900))
+    sw.check_supervisor()
+    assert _fresh == []
+    monkeypatch.setattr(sw, "time", SimpleNamespace(time=lambda: now))
     sw.check_supervisor()
     assert len(_fresh) == 1
     (key, title, detail), kw = _fresh[0]
@@ -63,6 +69,11 @@ def test_a_dead_guard_pages(tmp_path, monkeypatch, _fresh):
 
 def test_a_missing_heartbeat_pages(tmp_path, monkeypatch, _fresh):
     monkeypatch.setenv(sw.STATE_ENV, str(tmp_path / "nothing-here.json"))
+    now = time.time()
+    monkeypatch.setattr(sw, "time", SimpleNamespace(time=lambda: now))
+    sw.check_supervisor()
+    assert _fresh == []
+    now += 900
     sw.check_supervisor()
     assert [a[0] for a, _ in _fresh] == ["guard.gone"]
 

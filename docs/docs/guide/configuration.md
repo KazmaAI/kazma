@@ -259,7 +259,7 @@ that asks nothing keeps Standard).
 | `gateway.rate_limits.slack` | int | `30` | The same for Slack. Shipped as `1` until 2026-10-01, which allowed one Slack message a minute; an install still holding `1` moves to `30` at its next start. |
 | `gateway.suggestions.enabled` | bool | `true` | Telegram, Discord and Slack: after a turn in which the agent used no tool, up to two "💡" hints when your message looks like a job for a tool (a link to read, something to search). `false` sends none. Read at startup. |
 | `voice.enabled` | bool | `false` | Voice (STT inbound + TTS outbound) across **all platforms** (Telegram, Discord, Slack) + Web. Also settable at runtime via Settings → Voice. |
-| `safety.cloud_when_local_unavailable` | bool | `false` | **Settings → Voice**. Allow cloud transcription if the speech service on this computer or its network is unavailable. |
+| `safety.cloud_when_local_unavailable` | bool | `false` | **Settings → Voice**. Allow cloud transcription if the speech service on this computer or its network is unavailable. It also lets a cloud embedder read what you say in chats with a local model, earlier chats included; while it is off, Kazma finds those memories by their words. |
 | `voice.stt_provider` | string | `openai` | Speech-to-text **name**: `openai`, `groq`, `cohere`, `nvidia`, or `faster-whisper`. API keys come from Settings → Providers, not this block. Whisper is not a chat model. |
 | `voice.stt_language` | string | `auto` | STT language (`auto`, `ar`, `en`, …). Settings uses the same `form-select` as the other Voice fields. |
 | `voice.stt_model` | string | `default` | Transcription model id for the chosen STT provider (`default`: OpenAI's `gpt-transcribe`). |
@@ -341,7 +341,7 @@ The page direction follows the language. Kazma listens on `KAZMA_PORT` (default 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `time_travel.enabled` | bool | `true` | Enable `/replay`. |
-| `time_travel.max_snapshots` | int | `50` | Snapshot cap (per thread). ConfigStore override `time_travel.max_snapshots` (Settings → Memory → Time travel) takes precedence over this value; effective resolution is store > yaml > default. Applies at server startup. |
+| `time_travel.max_snapshots` | int | `50` | Steps kept per conversation. At startup, Settings → Memory → Time travel takes precedence over YAML, then the default. If the store is unavailable, Kazma waits for a successful read before applying this cap. |
 | `time_travel.retention_days` | int | `30` | Prune snapshots older than this many days (1–3650). ConfigStore override `time_travel.retention_days` (Settings → Memory → Time travel) is read LIVE by the daily maintenance loop — no restart needed. |
 | `time_travel.auto_maintain` | bool | `true` | Enable the daily snapshot prune + VACUUM loop. ConfigStore override `time_travel.auto_maintain` is read live, same as `retention_days`. |
 | `time_travel.db_path` | string | `kazma-data/snapshots.db` | Snapshot DB. |

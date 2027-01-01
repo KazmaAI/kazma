@@ -175,7 +175,7 @@ WRITERS = {
     ("kazma-ui/kazma_ui/hitl_gate_bridge.py", "gate_pending_from_payload"): "graph",
     ("kazma-ui/kazma_ui/hitl_gate_bridge.py", "gate_claimed"): "claim_create",
     ("kazma-core/kazma_core/swarm/safety.py", "_ask_the_bus"): "swarm_bus",
-    ("kazma-core/kazma_core/safety/bus_bridge.py", "request_approval_via_registry"): "bus_bridge",
+    ("kazma-core/kazma_core/safety/bus_bridge.py", "_ask_and_wait"): "bus_bridge",
     ("kazma-core/kazma_core/swarm/checkpoint_manager.py", "_gate_register_pipeline"): "pipeline",
     ("kazma-core/kazma_core/spaces/space_move.py", "_expire_waiting_cards"): "space_move",
 }

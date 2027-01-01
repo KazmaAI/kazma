@@ -73,6 +73,29 @@ def _compare(scores: dict[str, float], floor: dict[str, float]) -> tuple[list[st
     return dropped, rose
 
 
+@pytest.mark.parametrize("question, opening", [
+    ("Ember server port", "First instruction."), ("منفذ خادم جمرة", "التعليمات الأولى."),
+])
+def test_visible_lines(question, opening):
+    lib = bench.load_dataset()["libraries"][0]
+    page = lib["pages"][0]
+    section = page["sections"][0]
+    line = question + " 4601"
+    section["body"] = opening + "\n" + "Other instructions.\n" * 120 + line
+    page["sections"], lib["pages"] = [section], [page]
+    q = dict(id="tail", text=question, category="exact", gold=[section["ref"]])
+    report = bench.run_benchmark(dict(version=1, libraries=[lib], heldout=[q], questions=[
+        dict(q, required_lines=[line]), dict(q, id="both", required_lines=[line, opening]),
+        dict(q, id="none", category="abstain", gold=[]),
+    ]), keep_results=True)
+    for path, expected in (("explicit", [True, True]), ("inject", [True, False])):
+        results = report[path]["results"][:2]
+        assert all(r["hit"] for r in results)
+        assert [r["lines_shown"] for r in results] == expected
+        assert report[path]["overall"]["line_rate"] == sum(expected) / 2
+        assert report["heldout"][path]["overall"]["line_rate"] == int(expected[1])
+
+
 def test_the_dataset_is_what_the_builder_builds():
     """Nobody edits the JSON by hand: the builder is the source."""
     built = _script().build()
