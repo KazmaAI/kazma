@@ -55,15 +55,24 @@ def main() -> int:
     for python in pythons:
         report = asyncio.run(scanner._audit_packages(_installed(python)))
         for v in report.vulnerabilities:
+            # Older scanners cannot distinguish an empty record from a
+            # missed lookup. Keep that unknown unless a detail proves it.
+            read = getattr(v, "details_read", None)
+            if read is None and (v.fixed_version or v.summary):
+                read = True
+            key = (v.package, v.vuln_id, v.version)
             row = {"package": v.package, "version": v.version, "vuln_id": v.vuln_id,
-                   "fixed_version": v.fixed_version}
-            found[(v.package, v.vuln_id, v.version)] = row
+                   "fixed_version": v.fixed_version, "details_read": read}
+            if read or key not in found:
+                found[key] = row
     # Rows only accumulate: an advisory recorded once keeps holding its
     # floor after the environments moved past it (a floor that nothing
     # held could be lowered with the gate green).
     if FIXTURE.is_file():
         for row in json.loads(FIXTURE.read_text(encoding="utf-8")).get("advisories", []):
-            found.setdefault((row["package"], row["vuln_id"], row["version"]), row)
+            current = found.setdefault((row["package"], row["vuln_id"], row["version"]), row)
+            if not current.get("details_read") and row.get("fixed_version"):
+                current["fixed_version"] = row["fixed_version"]
     rows = sorted(found.values(), key=lambda r: (r["package"], r["vuln_id"], r["version"]))
     record = {"recorded": date.today().isoformat(),
               "source": "OSV, for the versions installed in " + ", ".join(pythons)

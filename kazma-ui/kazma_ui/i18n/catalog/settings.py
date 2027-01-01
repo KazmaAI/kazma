@@ -926,6 +926,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
     },
+    "settings.restore_key_address": {
+        "en": "The key set here may be for another address. Both stay as they are now; to change them, use Settings.",
+        "ar": "قد يكون المفتاح المضبوط هنا لعنوان آخر. يبقى الاثنان كما هما الآن، ولتغييرهما استخدم الإعدادات.",
+    },
+    "settings.migrate.state_failed": {
+        "ar": "تعذّر حذف جلسات التثبيت السابق وموافقاته من الإعدادات المستوردة، فتوقف الاستيراد",
+        "en": "Could not take the earlier install's sessions and approvals out of the imported settings. Import stopped",
+    },
     "settings.migrate.failed": {
         "ar": "فشل الاستيراد",
         "en": "Import failed",
@@ -5445,8 +5453,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Keys brought back from this install's vault (nothing to enter): {count}",
     },
     "settings.restore_keys_reenter": {
-        "ar": "مفاتيح لم تعد في هذه الخزنة، أدخلها مجددًا من الإعدادات: {count}",
-        "en": "Keys this vault no longer has, to enter again in Settings: {count}",
+        "ar": "مفاتيح تُدخلها مجددًا من الإعدادات (لم تعد في هذه الخزنة، أو محفوظة لعنوان آخر): {count}",
+        "en": "Keys to enter again in Settings (no longer in this vault, or saved for another address): {count}",
     },
     "settings.restore_keys_kept": {
         "ar": "المفاتيح التي لديك الآن تبقى كما هي: {count}",
@@ -5467,6 +5475,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.restore_refused": {
         "ar": "لم تُستعد لأن القيمة غير مسموح بها: {count}",
         "en": "Not restored, the value is not allowed: {count}",
+    },
+    "settings.restore_left_out": {
+        "ar": "لم يُستعد في {list}: {names}. أضفهم بنفسك إن كان مسموحًا لهم باستخدام كاظمه.",
+        "en": "Not brought back in {list}: {names}. Add them yourself if they may still use Kazma.",
     },
     "settings.restore_unchanged": {
         "ar": "مطابقة للنسخة أصلًا: {count}",

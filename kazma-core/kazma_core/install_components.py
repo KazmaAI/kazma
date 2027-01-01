@@ -107,8 +107,8 @@ COMPONENTS: tuple[Component, ...] = (
         express=True, extras=("push",)),
     Component(
         "metrics", "Metrics for Prometheus",
-        "a /metrics endpoint for Prometheus and Grafana",
-        "no Prometheus metrics (the Dashboard still shows Kazma's state)",
+        "/metrics holds all of Kazma's counters, for Prometheus and Grafana",
+        "/metrics holds only the basic numbers (the Dashboard still shows Kazma's state)",
         express=True, extras=("observability",)),
     Component(
         "ocr", "OCR with Arabic and English (Tesseract)",
@@ -173,8 +173,8 @@ COMPONENTS: tuple[Component, ...] = (
         needs=("docker",), size="about 2 GB"),
     Component(
         "private_search", "Private web search (SearXNG)",
-        "web search runs on this machine",
-        "web search uses public engines' pages directly (or Tavily with your key)",
+        "web search asks a search engine on this machine first",
+        "web search asks public search engines itself (or Tavily, with your key)",
         express=True, express_on=("windows", "linux"), best_effort=True, needs=("docker",)),
     Component(
         "cloud_sandbox", "E2B cloud sandbox",

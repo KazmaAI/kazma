@@ -741,10 +741,12 @@ before.
 It builds a throwaway install, never one you use, with Spaces on, its owner, several
 people and shared spaces. Each cycle does work through Kazma's own routes:
 a chat turn that stores and recalls, a reminder, a swarm task, a library
-page and a document. Each cycle is a real restart. After every cycle it
+page and a document that is parsed and indexed. Each cycle is a real restart. After every cycle it
 reads every store and every person's pages and checks that nothing of one
 space shows in another, that a row never loses its space, and that nothing
-written in the last three cycles is missing. The model is a stub. Nothing is fetched. It never
+written in the last three cycles is missing. It also searches memory, Knowledge and documents
+with words that every space holds, in English and Arabic. The report names each store that keeps a
+space's data, as checked or as not exercised, with the reason. The model is a stub. Nothing is fetched. It never
 calls a real provider or the real embedder.
 
 The long runs of December 4, 2026, on SQLite and on Postgres, restarted it
