@@ -444,6 +444,34 @@ def test_an_older_collection_is_rebuilt_from_its_own_vectors(real):
     assert _folders_no_collection_owns(real.root) == []
 
 
+@pytest.mark.parametrize("how", ["stops half way", "a page is added meanwhile"])
+def test_a_rebuild_that_does_not_finish_keeps_every_vector(real, monkeypatch, how):
+    """The old collection is deleted only for a copy that holds as much."""
+    _library(real, "api", TEXTS)
+    ki.run_repair_sweep(time_budget_s=60)
+    vs = real.index._vector_store_for("api")
+    held, reads, read = vs._collection.get()["ids"], [], vs._hnsw_read
+
+    def disturbed(ask):
+        reads.append(ask)
+        if len(reads) == 2 and how == "stops half way":
+            raise RuntimeError("the disk is full")
+        page = read(ask)
+        if len(reads) == 2:
+            vs._collection.upsert(ids=["new"], embeddings=[[1.0] + [0.0] * 31], metadatas=[{"source": "memory"}])
+            held.append("new")
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vsg, "_COPY_PAGE", 2)
+        patch.setattr(vs, "_hnsw_read", disturbed)
+        with pytest.raises(RuntimeError, match="the disk is full" if how == "stops half way" else "changed while"):
+            vs.rebuild_collection()
+    assert len(reads) == 2 and len(held) >= len(TEXTS)
+    assert [c.name for c in vs._client.list_collections()] == ["kazma_kb_api"], "the unfinished copy stays"
+    assert sorted(vs._client.get_collection("kazma_kb_api", embedding_function=None).get()["ids"]) == sorted(held)
+
+
 def test_an_older_collection_searches_wider(real):
     """The search breadth is changed in place (Chroma applies it at the
     index's next load)."""

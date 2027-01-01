@@ -128,13 +128,13 @@ def _takes_own_key(entry: dict[str, Any] | None) -> bool:
     bring their own of: its preset's sign-in is a key in a header, and it is
     not a server on this network."""
     from kazma_core.providers import PROVIDER_PRESETS, is_local_preset
-    from kazma_core.runtime.live_llm import url_is_local
+    from kazma_core.runtime.live_llm import url_needs_no_key
 
     if not entry:
         return False
     name = str(entry.get("name") or "").strip().lower()
     preset = str(entry.get("preset") or "").strip().lower() or name
-    if is_local_preset(preset) or url_is_local(str(entry.get("base_url") or "")):
+    if is_local_preset(preset) or url_needs_no_key(str(entry.get("base_url") or "")):
         return False
     auth = str((PROVIDER_PRESETS.get(preset) or {}).get("auth") or "bearer")
     return auth in _KEYED_AUTH

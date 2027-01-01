@@ -91,11 +91,13 @@ def _open() -> sqlite3.Connection:
 
 
 def preview_episode(episode_id: str, *, tenant_id: str | None, conn: sqlite3.Connection | None = None,
-                    asker: str | None = None) -> tuple[str, int] | None:
+                    asker: str | None = None, terms: frozenset[str] = frozenset(),
+                    forms: tuple[tuple[str, str], ...] = (), room: int = MEMORY_SHOW_MAX) -> tuple[str, int] | None:
     """``(what a list shows of the memory, characters it leaves out)``, or
     None when the caller has no such memory. *asker*: who reads it (the
     bound asker for ``memory_search``; None, the operator, names every
-    member's turn)."""
+    member's turn). Search passes the question's words and the space
+    available for this conversation. The probe keeps the opening."""
     from kazma_core.memory.episode_text import display_parts
 
     own = conn is None
@@ -107,9 +109,11 @@ def preview_episode(episode_id: str, *, tenant_id: str | None, conn: sqlite3.Con
             conn.close()
     if row is None:
         return None
+    room = min(room, MEMORY_SHOW_MAX)
     return display_parts(row["user_text"], row["assistant_text"], row["summary_text"],
-                         question_max=MEMORY_SHOW_QUESTION, answer_max=MEMORY_SHOW_ANSWER,
-                         one_max=MEMORY_SHOW_MAX, who=_who(row, asker))
+                         question_max=room * MEMORY_SHOW_QUESTION // MEMORY_SHOW_MAX,
+                         answer_max=room * MEMORY_SHOW_ANSWER // MEMORY_SHOW_MAX,
+                         one_max=room, who=_who(row, asker), terms=terms, forms=forms)
 
 
 def read_episode(episode_id: str, *, tenant_id: str | None, offset: int = 0,

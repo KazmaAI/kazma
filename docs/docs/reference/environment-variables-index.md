@@ -20,7 +20,7 @@ the undocumented count is on a ratchet that may only go down.
 | `KAZMA_ACQUISITION_MODE` | `"local_only"` | `kazma_core.web_acquire.policy` | yes |
 | `KAZMA_ACQUISITION_REMOTE_PROVIDERS` | `""` | `kazma_core.web_acquire.policy` | yes |
 | `KAZMA_ALLOW_YOLO` | (none) | `kazma_core.safety.yolo` | yes |
-| `KAZMA_API_KEY` | `""` | `kazma_core.llm_provider`, `kazma_core.model_registry`, `kazma_ui.app` | yes |
+| `KAZMA_API_KEY` | `""` | `kazma_core.llm_provider`, `kazma_core.model_registry`, `kazma_core.settings_restore` +1 | yes |
 | `KAZMA_ARTIFACTS_DB` | (none) | `kazma_core.agent.artifacts` | yes |
 | `KAZMA_AUTH_DISABLED` | (none) | `kazma_core.config_store`, `kazma_core.security.boot_guard`, `kazma_core.security.hardening` +1 | yes |
 | `KAZMA_AUTOLOGIN_HOSTS` | (none) | `kazma_ui.auth` | yes |
@@ -86,7 +86,7 @@ the undocumented count is on a ratchet that may only go down.
 | `KAZMA_E2B_API_KEY` | (none) | `kazma_core.sandbox.e2b` | yes |
 | `KAZMA_EMBEDDER_PREWARM` | `""` | `kazma_ui.app` | yes |
 | `KAZMA_EMBED_ALLOW_DOWNLOAD` | `""` | `kazma_core.memory.embedder` | yes |
-| `KAZMA_EMBED_API_KEY` | (none) | `kazma_core.memory.embedder`, `kazma_core.memory.embedding_profiles`, `kazma_core.memory.health` +1 | yes |
+| `KAZMA_EMBED_API_KEY` | (none) | `kazma_core.memory.embedder`, `kazma_core.memory.embedding_profiles`, `kazma_core.memory.health` +2 | yes |
 | `KAZMA_EMBED_BASE_URL` | `""` | `kazma_core.memory.embedder`, `kazma_core.memory.embedding_profiles`, `kazma_core.memory.health` | yes |
 | `KAZMA_EMBED_DIM` | `""` | `kazma_core.memory.embedder`, `kazma_core.memory.embedding_profiles` | yes |
 | `KAZMA_EMBED_FLEET` | `""` | `kazma_core.memory.embedder`, `kazma_core.memory.embedding_profiles` | yes |
@@ -148,7 +148,7 @@ the undocumented count is on a ratchet that may only go down.
 | `KAZMA_LANGFUSE` | `""` | `kazma_core.tracing.langfuse_enable` | yes |
 | `KAZMA_LITELLM` | (none) | `kazma_core.llm_gateway`, `kazma_core.web_acquire.research_pipeline_job` | yes |
 | `KAZMA_LITELLM_FALLBACK_DIRECT` | (none) | `kazma_core.llm_gateway`, `kazma_core.web_acquire.research_pipeline_job` | yes |
-| `KAZMA_LITELLM_KEY` | (none) | `kazma_core.llm_gateway`, `kazma_core.web_acquire.research_pipeline_job` | yes |
+| `KAZMA_LITELLM_KEY` | (none) | `kazma_core.llm_gateway`, `kazma_core.settings_restore`, `kazma_core.web_acquire.research_pipeline_job` | yes |
 | `KAZMA_LITELLM_LOCAL` | (none) | `kazma_core.llm_gateway`, `kazma_core.web_acquire.research_pipeline_job` | yes |
 | `KAZMA_LITELLM_URL` | (none) | `kazma_core.llm_gateway`, `kazma_core.web_acquire.research_pipeline_job` | yes |
 | `KAZMA_LLM_STREAM` | (none) | `kazma_core.llm_stream` | yes |
@@ -180,7 +180,7 @@ the undocumented count is on a ratchet that may only go down.
 | `KAZMA_MODEL` | `""` | `kazma_core.model_registry`, `kazma_core.web_acquire.research_pipeline_job`, `kazma_ui.app` | yes |
 | `KAZMA_MULTI_USER` | (none) | `kazma_core.security.platform_rbac`, `kazma_ui.auth` | yes |
 | `KAZMA_NEO4J_DEFAULT` | (none) | `kazma_core.container_services`, `kazma_core.guard_dependencies`, `kazma_core.memory.backends` | yes |
-| `KAZMA_NEO4J_PASSWORD` | (none) | `kazma_core.container_services`, `kazma_core.memory.backends` | yes |
+| `KAZMA_NEO4J_PASSWORD` | (none) | `kazma_core.container_services`, `kazma_core.memory.backends`, `kazma_core.settings_restore` | yes |
 | `KAZMA_NEO4J_URL` | (none) | `kazma_core.container_services`, `kazma_core.guard_dependencies`, `kazma_core.memory.backends` | yes |
 | `KAZMA_NEO4J_USER` | (none) | `kazma_core.memory.backends` | yes |
 | `KAZMA_NO_TRUNCATE` | (none) | `kazma_core.agent.graph_helpers` | yes |
