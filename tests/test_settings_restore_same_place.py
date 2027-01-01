@@ -293,14 +293,11 @@ def test_chat_people_stay(store, monkeypatch, app, held):  # noqa: F811
 def test_a_slack_app_token_alone_keeps_people_out_and_the_bot_token_comes_back(store, monkeypatch, held):  # noqa: F811
     users, token = "connectors.slack.allowed_users", "connectors.slack.token"
     store.set(token, "made-up")
-    if held == "vault":
-        store.set("connectors.slack.app_token", "made-up-app")
-    else:
-        monkeypatch.setenv("SLACK_APP_TOKEN", "made-up-app")
+    name, put = ("connectors.slack.app_token", store.set) if held == "vault" else ("SLACK_APP_TOKEN", monkeypatch.setenv)
+    put(name, "made-up-app")
     text = sr.backup_text(store)
     _lose_the_settings(store)
-    sr.restore(text, store)
-    assert store.get(token) == "made-up"
+    assert sr.restore(text, store)["plan"] and store.get(token) == "made-up"
     store.vault.delete("cfg:" + token)
     _lose_the_settings(store)
     assert _restore(store, {users: "U99"})["left_out"] == {users: ["U99"]} and not store.get(users)
