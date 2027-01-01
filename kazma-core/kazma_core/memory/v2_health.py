@@ -423,7 +423,8 @@ def build_v2_health(
             failed = [(tid, job) for tid, (job, done) in queue_failures(ops_conn).items() if not done]
             out["queue"]["failed"] = len(failed)
             if failed:
-                out["queue"]["failed_id"], out["queue"]["failed_job"] = failed[0]
+                out["queue"]["failed_job"] = failed[0][1]
+                out["queue"]["failed_id"] = None if scoped else failed[0][0]  # it can name another space's turn
             for st in ("pending", "processing"):
                 out["queue"][st] = _safe_count(
                     ops_conn, "SELECT COUNT(*) FROM memory_task_queue WHERE status=?", (st,)

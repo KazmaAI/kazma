@@ -799,7 +799,7 @@
       }
     }
     const top = document.getElementById('memory-status-desc');
-    if (top) top.textContent = reason ? '' : line;
+    if (top) top.textContent = state === 'working' ? line : '';
     const desc = document.getElementById('v2-status-desc');
     if (desc) desc.textContent = line;
     const banner = document.getElementById('v2-alert-banner');
@@ -809,7 +809,7 @@
       document.getElementById('v2-alert-banner-text').textContent = line;
       document.getElementById('memory-issue-link').href = job && h.queue.failed_id
         ? '#queue-' + encodeURIComponent(h.queue.failed_id)
-        : reason === 'post_turn_errors' ? '#v2-queue-table' : '#memory-health';
+        : job || reason === 'post_turn_errors' ? '#v2-queue-table' : '#memory-health';
     }
   }
 

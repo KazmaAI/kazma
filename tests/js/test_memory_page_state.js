@@ -21,6 +21,8 @@ ctx.renderMemoryState({page_state: "attention", page_reason: "dead_letters",
   queue: {failed_id: "task1", failed_job: "native_pg_offsite"}});
 assert.equal(nodes["v2-alert-banner-text"].textContent, "memory.page.job.native_pg_offsite");
 assert.equal(nodes["memory-issue-link"].href, "#queue-task1");
+ctx.renderMemoryState({page_state: "working", page_reason: "not_started"});
+assert.equal(nodes["memory-status-desc"].textContent, "memory.console.v2_no_db");
 require("node:test").test("only unresolved failures offer a retry", async () => {
   const tasks = [false, true].map(done_since => ({id: done_since ? "old" : "task1",
     status: "failed", task_type: "native_pg_offsite", done_since}));
