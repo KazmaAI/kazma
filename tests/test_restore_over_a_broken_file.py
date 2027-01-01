@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import sqlite3
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from kazma_core import data_folder
+from kazma_core.backup import data_files
 from kazma_core.db import sqlite_snapshot
 from kazma_core.memory import forget, rehydrate
 from kazma_core.security.file_access import readable_by_others
@@ -144,16 +146,38 @@ def test_nothing_is_kept_or_replaced(live, monkeypatch, what):
     assert live.path.is_dir() or (live.seen() == SINCE if what == "locked" else live.path.read_bytes() == broken)
 
 
-@pytest.mark.parametrize("why", ["no space", "no place"])
-def test_a_file_that_can_not_be_kept_is_replaced_and_said(live, monkeypatch, why):
-    broken = _break(live.path)
+@pytest.mark.parametrize("why", ["no space", "the copy breaks off"])
+def test_a_file_that_can_not_be_kept_is_left_alone(live, monkeypatch, why):
+    """It may be the last thing to rescue rows from. The one kept earlier stays too."""
+    broken = _break(live.path, "header" if why == "no space" else "half")
+    live.kept.write_bytes(b"an earlier one")
     if why == "no space":  # enough for the restore, a byte too little for both
         room, private = 2 * live.copy.stat().st_size + len(broken) - 1, live.path.with_name(".memory_state.db.restore")
         monkeypatch.setattr(data_folder, "_free_bytes", lambda _path: room - sum(p.stat().st_size for p in private.glob("*")))
     else:
-        live.kept.mkdir()
-    answer = live.restore()
-    if not CAN:
-        return _refused(answer, live, broken)
-    assert answer.status_code == 200 and live.seen() == COPIED
-    assert answer.json()["note"] in live.said("restore_broken_lost") and not any(p.is_file() for p in live.copy.parent.glob("*broken*"))
+        monkeypatch.setattr(data_files, "_raw", lambda _src, dest: os.truncate(dest, 4096) or os.listdir(dest))  # an OSError
+    _refused(live.restore(), live, broken)
+    assert {p.name: p.read_bytes() for p in live.copy.parent.glob("*broken*")} == {live.kept.name: b"an earlier one"}
+
+
+@pytest.mark.parametrize("state", ["healthy", "broken"])
+def test_a_private_copy_that_fails_on_the_way_changes_nothing(live, monkeypatch, state):
+    """SQLite calls the private copy malformed after 20 pages. That says nothing about the live file."""
+    connect, steps = sqlite3.connect, []
+
+    class Fails(sqlite3.Connection):
+        def backup(self, target, **how):
+            if ".memory_state.db.restore" not in (path := self.execute("PRAGMA database_list").fetchone()[2]):
+                return super().backup(target, **how)
+            reset = CAN and target.getconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE)
+            try:
+                super().backup(target, pages=20, progress=lambda *_: os.truncate(path, 40960))
+            except sqlite3.DatabaseError as exc:
+                steps.append((reset, exc.sqlite_errorname))
+                raise
+
+    before = _break(live.path) if state == "broken" else live.path.read_bytes()
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **how: connect(*args, **{"factory": Fails, **how}))
+    assert live.restore().status_code == (500 if CAN or state == "healthy" else 409)
+    assert live.path.read_bytes() == before and live.kept.exists() == (CAN and state == "broken")
+    assert steps == ([(False, "SQLITE_CORRUPT")] if state == "healthy" else [(False, "SQLITE_NOTADB"), (True, "SQLITE_CORRUPT")][:1 + CAN])

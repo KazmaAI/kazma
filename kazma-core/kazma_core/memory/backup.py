@@ -20,7 +20,7 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
@@ -314,7 +314,7 @@ class RestoreNeedsSpace(OSError):
 
 
 class BrokenMemoryHeld(RuntimeError):
-    """SQLite can't open memory's file, and it can't be replaced while Kazma runs: nothing was restored."""
+    """SQLite can't open memory's file, and it can't be kept or replaced now: nothing was restored."""
 
 
 #: One restore at a time: they share the private copy's folder.
@@ -381,31 +381,42 @@ def _keep_broken(live: Path, stage: Path) -> bool:
     return True
 
 
-def _put_in_place(stage: Path, live: Path) -> bool | None:
-    """The one step. None over a file SQLite opens; over a broken one, whether that was kept."""
+def _is_broken(live: Path) -> bool:
+    """Whether SQLite itself can't read the live file: one that is locked, out of reach or without rights isn't broken."""
+    from kazma_core.db.sqlite_session import connect_read_only
+
+    try:
+        with closing(connect_read_only(live)) as conn:
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    except sqlite3.DatabaseError as exc:
+        return getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    return False
+
+
+def _put_in_place(stage: Path, live: Path) -> bool:
+    """The one step. True when it replaced a broken file, which is kept."""
     from kazma_core.db.sqlite_snapshot import snapshot_copy
 
     try:
         snapshot_copy(stage, live)
-        return None
+        return False
     except sqlite3.DatabaseError as exc:
-        # A file that is locked, out of reach or without rights is not broken.
-        if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        # The error may come from the private copy: only the live file's own answer allows a reset.
+        if not _is_broken(live):
             raise
-        if not hasattr(sqlite3, "SQLITE_DBCONFIG_RESET_DATABASE"):  # Python 3.11
+        # Python 3.11 has no reset. A file that can't be kept stays: a rescue tool may still find rows in it.
+        if not (hasattr(sqlite3, "SQLITE_DBCONFIG_RESET_DATABASE") and _keep_broken(live, stage)):
             raise BrokenMemoryHeld from exc
-    # Kept or not, go on: SQLite reads nothing in this file, so memory can't get worse.
-    kept = _keep_broken(live, stage)
     try:
         snapshot_copy(stage, live, broken=True)
     except sqlite3.OperationalError as exc:
         if getattr(exc, "sqlite_errorcode", sqlite3.SQLITE_BUSY) & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
         raise BrokenMemoryHeld from exc
-    return kept
+    return True
 
 
-def _prepare_and_copy(src: Path, live: Path, needed: int) -> tuple[int, bool | None]:
+def _prepare_and_copy(src: Path, live: Path, needed: int) -> tuple[int, bool]:
     """Bring *src* up to date in a private copy, forgets first, then put it over *live*
     in one step. Raises :class:`ForgetsPending`, *live* untouched, while one still waits.
     The copy has a folder of its own, so that SQLite's side files are private too."""

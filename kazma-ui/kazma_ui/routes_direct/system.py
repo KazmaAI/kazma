@@ -883,9 +883,8 @@ def register_system_routes(self: Any) -> None:
             except BrokenMemoryHeld:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=409, detail=i18n.t("memory.page.restore_held", i18n.current_language(), file=dest.name)) from None
-            if (kept := caught_up.pop("broken_file_kept")) is not None:
-                caught_up["note"] = i18n.t("memory.page.restore_broken_kept" if kept else "memory.page.restore_broken_lost",
-                                           i18n.current_language(), file=f"{dest.name}.broken")
+            if caught_up.pop("broken_file_kept"):
+                caught_up["note"] = i18n.t("memory.page.restore_broken_kept", i18n.current_language(), file=f"{dest.name}.broken")
             # Count active beliefs in the restored DB for confirmation.
             conn = sqlite3.connect(str(dest))
             conn.row_factory = sqlite3.Row
