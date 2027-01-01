@@ -1034,16 +1034,16 @@ def purge_completed_tasks(retention_days: int = 7) -> int:
     conn = sqlite3.connect(memory_ops_db(), check_same_thread=False)
     try:
         apply_sqlite_pragmas(conn)
-        # Keep the evidence on the failure when the successful row ages out.
-        conn.execute("BEGIN IMMEDIATE")
-        conn.executemany("UPDATE memory_task_queue SET done_since=1 WHERE id=? AND done_since IS NULL",
-                         [(tid,) for tid, (_, done) in queue_failures(conn).items() if done])
-        cur = conn.execute(
-            """DELETE FROM memory_task_queue
-               WHERE status IN ('completed', 'skipped', 'incomplete') AND updated_at < ?""",
-            (cutoff,),
-        )
-        conn.commit()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            # Keep the evidence on the failure when the successful row ages out.
+            conn.executemany("UPDATE memory_task_queue SET done_since=1 WHERE id=? AND done_since IS NULL",
+                             [(tid,) for tid, (_, done) in queue_failures(conn).items() if done])
+            cur = conn.execute(
+                """DELETE FROM memory_task_queue
+                   WHERE status IN ('completed', 'skipped', 'incomplete') AND updated_at < ?""",
+                (cutoff,),
+            )
         deleted = cur.rowcount
         if deleted:
             logger.info("[task_queue] purged %d completed tasks (>%dd old)", deleted, retention_days)
