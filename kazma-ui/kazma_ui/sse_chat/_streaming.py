@@ -1988,7 +1988,11 @@ async def _stream_langgraph_events(
                     logger.debug("[SSE] add_usage skipped for %s", session_id, exc_info=True)
             if stream_error and not interrupted:
                 content_acc = stream_error
-            notice = _durable.unshown(content_acc, content_acc) if failed and not interrupted else ""
+            notice = ""
+            if failed and not interrupted:
+                # A timed-out check may include the still-open streamed answer.
+                fallback = content_acc.removeprefix(partial.strip() + "\n\n") if _timed_out_reply else content_acc
+                notice = _durable.unshown(content_acc, fallback)
             _done_payload = {
                 "notice": notice,
                 "tokens": total_tokens,

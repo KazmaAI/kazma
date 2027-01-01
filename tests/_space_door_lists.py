@@ -42,6 +42,8 @@ MADE: dict[str, str] = {
         "own sign-in: the document backup reads every space's promoted versions, as the owner",
     "kazma-core/kazma_core/documents/backup.py::_ready_versions_from_postgres":
         "own sign-in: the document backup reads every space's ready versions and their records, as the owner",
+    "kazma-core/kazma_core/documents/backup.py::_source_documents":
+        "own sign-in: the install's backup identifies documents whose originals failed verification",
     "kazma-core/kazma_core/documents/backup_pg.py::perform_pg_document_backup":
         "own sign-in: the document backup copies every space's document rows, as the owner",
     "kazma-core/kazma_core/documents/backup_pg.py::_restore_owned":

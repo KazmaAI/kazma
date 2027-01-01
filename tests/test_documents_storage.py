@@ -4,12 +4,16 @@ import hashlib
 import io
 import json
 import os
+import stat
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 from kazma_core.documents.models import DocumentId, VersionId
 from kazma_core.documents.repository import DocumentRepository
 from kazma_core.documents.storage import (
     BlobChecksumError,
+    BlobLengthError,
     BlobTooLargeError,
     ContentAddressedStorage,
     StorageQuotaExceeded,
@@ -87,6 +91,69 @@ def test_existing_corrupt_blob_is_never_overwritten(tmp_path) -> None:
         storage.put_stream([payload], kind="artifacts", max_bytes=100)
 
     assert target.read_bytes() == b"corrupt"
+
+
+def test_reupload_repairs_both_copies_for_backup(tmp_path, monkeypatch, caplog):
+    from kazma_core.documents.backup import perform_document_backup
+
+    from tests._documents_seed import seed_document, seeded_service
+
+    svc = seeded_service(tmp_path / "store")
+    monkeypatch.setattr(svc.service, "inspect_path",
+                        lambda _: SimpleNamespace(mime_type="text/plain", extension=".txt"))
+    try:
+        sha = seed_document(svc, tenant_id="default", owner="owner", marker="text").sha256
+        space = svc.storage.for_space("default")
+        paths = [space.blob_path(kind=k, sha256=sha) for k in ("quarantine", "originals")]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"lost")
+            path.chmod(stat.S_IREAD)
+        assert not perform_document_backup(storage_root=space.root, dest_dir=tmp_path / "bad")["ok"]
+        caplog.clear()
+        svc.ingest_stream(io.BytesIO(b"text"), filename="n.txt", tenant_id="default",
+                          actor_id="owner", workspace_id="w")
+        assert all(p.read_bytes() == b"text" and not p.stat().st_mode & stat.S_IWRITE for p in paths)
+        assert sum(sha in m and str(space.root) not in m for m in caplog.messages) == 2
+        assert perform_document_backup(storage_root=space.root, dest_dir=tmp_path / "good")["ok"]
+    finally:
+        svc.close()
+
+
+def test_repair_is_atomic_and_local(tmp_path, monkeypatch):
+    monkeypatch.setattr("kazma_core.spaces.scope._enforced", True)
+    store = ContentAddressedStorage(tmp_path)
+    space = store.for_space("other")
+
+    def upload(s=space, **kwargs):
+        return s.put_stream([b"abc"], kind="originals", max_bytes=5, **kwargs)
+
+    target, root = upload().path, upload(store.for_space("default")).path
+    for path in (root, target):
+        path.write_bytes(b"bad")
+        path.chmod(stat.S_IREAD)
+    with pytest.raises(BlobLengthError):
+        upload(expected_byte_size=4)
+    with pytest.raises(BlobChecksumError):
+        upload(expected_sha256="0" * 64)
+    with monkeypatch.context() as patch:
+        def busy(src, dst):
+            assert dst.read_bytes() == b"bad" and src.read_bytes() == b"abc"
+            raise PermissionError
+
+        patch.setattr(os, "replace", busy)
+        with pytest.raises(BlobChecksumError):
+            upload()
+    assert target.read_bytes() == b"bad" and not target.stat().st_mode & stat.S_IWRITE
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(f.result().reused for f in [pool.submit(upload), pool.submit(upload)]) == [False, True]
+    assert target.read_bytes() == b"abc" and root.read_bytes() == b"bad"
+    target.chmod(stat.S_IWRITE | stat.S_IREAD)
+    target.unlink()
+    os.link(root, target)
+    with pytest.raises(BlobChecksumError):
+        upload()
+    assert not root.stat().st_mode & stat.S_IWRITE and not list(tmp_path.rglob(".incoming-*"))
 
 
 def test_manifest_is_atomic_deterministic_and_validates_ids(tmp_path) -> None:

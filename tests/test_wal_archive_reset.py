@@ -24,6 +24,7 @@ import os
 import subprocess
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -196,6 +197,31 @@ def test_the_sweep_does_not_page_a_fresh_segment_after_a_reset(tmp_path, monkeyp
     _sweep(monkeypatch, _record(tmp_path, folder), _emptied(), pages)
     assert wal_archive.wal_sweep(now=NOW) == "current"
     assert pages == []
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("diagnostic", [
+    'connection to server at "db.internal", port 6543 failed: refused\n\tIs it running for user "backup_role"?',
+    'FATAL: password authentication failed\nHINT: no entry for host "db.internal", user "backup_role"',
+    'could not translate host name "db.internal"', "No space left on device", "",
+])
+def test_weekly_backup_keeps_diagnostics_in_the_log(tmp_path, monkeypatch, caplog, diagnostic, lang):
+    from kazma_ui.i18n import set_install_language
+
+    set_install_language(lang)  # the root conftest puts it back
+    folder = tmp_path / "wal"
+    _plant(folder, NOW - 60)
+    _sweep(monkeypatch, {**_record(tmp_path, folder), "bin_dir": str(tmp_path)}, _emptied(), pages := [])
+    monkeypatch.setattr(wal_archive, "_superuser_password", lambda: "stand-in")
+    ran = {"return_value": subprocess.CompletedProcess([], 1, "", diagnostic)} if diagnostic else {
+        "side_effect": subprocess.TimeoutExpired(["pg_basebackup", "-h", "db.internal"], 3600)}
+    monkeypatch.setattr(wal_archive, "_base_backup", partial(wal_archive._base_backup, run=Mock(**ran)))
+    assert wal_archive.wal_sweep(now=NOW) == "current"
+    page, = pages
+    assert all(line in caplog.text for line in diagnostic.split("\n")) and page["key"] == "backup.pg_base_backup"
+    assert "db.internal" not in str(page) and "backup_role" not in str(page)
+    refused = "could not connect to Postgres (see kazma.log)" if lang == "en" else "الاتصال بقاعدة بيانات Postgres. راجع سجل kazma.log"
+    assert ("within an hour" if not diagnostic else diagnostic if "space" in diagnostic else refused) in page["detail"]
 
 
 def test_emptied_statistics_and_a_stale_segment_page_from_the_folder(tmp_path):

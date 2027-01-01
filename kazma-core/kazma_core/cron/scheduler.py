@@ -388,12 +388,26 @@ _STORED_INSTRUCTION_NOTE = (
 )
 
 
-def _refused_for_the_old_answer(messages: list[Any]) -> bool:
-    """Refused before this run read anything itself. A later refusal comes without the old answer too."""
+def _refused_for_the_old_answer(messages: list[Any], thread_id: str = "") -> bool:
+    """Removing history can help only a tool this read task could run."""
+    from kazma_core.cron.capabilities import _declared_tool_names
+    from kazma_core.safety.hitl import approval_floor, get_hitl_config, standing_approval
     from kazma_core.safety.outside_text_fetch import _messages_hold_outside_text
-    refused = (i for i, m in enumerate(messages) if m.get("role") == "tool"
-               and re.match(r"Tool '[^'\n]{1,200}' is a danger tool and was auto-denied ", str(m.get("content"))))
-    return (first := next(refused, None)) is not None and not _messages_hold_outside_text(messages[:first])
+    from kazma_core.skills.switches import offered
+
+    for i, message in enumerate(messages):
+        if message.get("role") != "tool":
+            continue
+        match = re.match(r"Tool '([^'\n]{1,200})' is a danger tool and was auto-denied ", str(message.get("content")))
+        if not match:
+            continue
+        name = match[1]
+        if not _declared_tool_names(offered([{"function": {"name": name}}]), "read"):
+            continue
+        if approval_floor(name, get_hitl_config({})) and not standing_approval(thread_id, name):
+            continue
+        return not _messages_hold_outside_text(messages[:i])
+    return False
 
 
 def _fire_turn_state(
@@ -1388,7 +1402,8 @@ class CronScheduler:
                         turn = await run_agent_turn(graph=graph, thread_id=state["thread_id"], state=state,
                                                     config=config, persist=False)
                         if (not answer or turn.error or turn.turn_failed or turn.interrupted
-                                or not _refused_for_the_old_answer(turn.state.get("messages", []))):
+                                or not await asyncio.to_thread(_refused_for_the_old_answer,
+                                                               turn.state.get("messages", []), state["thread_id"])):
                             break
                         limit.reschedule(asyncio.get_running_loop().time() + settings.task_budget_seconds)
         except TimeoutError:

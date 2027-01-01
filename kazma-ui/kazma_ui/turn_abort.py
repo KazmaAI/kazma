@@ -92,15 +92,16 @@ def aborted_turn(thread_id: str, snap: Any, asked: tuple[int, str, str] | None) 
 
 async def _write_abandoned(
     graph_inst: Any, thread_id: str, *, stop: bool = False, asked: tuple[int, str, str] | None = None,
-) -> None:
+) -> str:
     """The checkpoint's turn marked abandoned under the thread's mutation
     lock (TT-04, as every rewriter): its request answered "cancelled"
     (``abort_messages``), no auto-continue, and memory rewound past the
-    aborted request (M09)."""
+    aborted request (M09). Return any memory notice for the caller."""
     from kazma_core.agent.steer import abort_messages
     from kazma_core.memory.forget import rewind_memory
 
     from kazma_ui.thread_locks import thread_mutation
+    from kazma_ui.thread_rewind import memory_rewind_notice
 
     config = _config(thread_id)
     async with thread_mutation(thread_id):
@@ -112,7 +113,7 @@ async def _write_abandoned(
             from kazma_ui.active_turns import is_turn_running
 
             if is_turn_running(thread_id) or not getattr(snap, "next", None):
-                return
+                return ""
         turn = 0 if stop else aborted_turn(thread_id, snap, asked)
         msgs = list(values.get("messages") or [])
         before = list(msgs)
@@ -125,8 +126,10 @@ async def _write_abandoned(
         })
         # A turn aborted before its answer leaves memory too (M09).
         if turn:
-            await rewind_memory(thread_id, before, msgs, tenant_id=space_of_state(values),
-                                from_turn=turn, aborted=True)
+            memory = await rewind_memory(thread_id, before, msgs, tenant_id=space_of_state(values),
+                                         from_turn=turn, aborted=True)
+            return memory_rewind_notice(memory)
+        return ""
 
 
 async def mark_turn_abandoned(thread_id: str, graph_inst: Any, *, stop: bool = False) -> bool:
@@ -149,7 +152,7 @@ async def mark_turn_abandoned(thread_id: str, graph_inst: Any, *, stop: bool = F
 
 
 async def abort_turn(thread_id: str, graph_inst: Any, *, session_id: str = "") -> dict[str, Any]:
-    """``{"ok", "cancelled"}`` (and ``warning`` when the marker could not be written)."""
+    """Return ok and cancelled, plus any marker warning or memory notice."""
     from kazma_core.agent.steer import clear_all_steers
 
     # Drop any pending steers first so a stray drain/resume can't fire.
@@ -159,6 +162,8 @@ async def abort_turn(thread_id: str, graph_inst: Any, *, session_id: str = "") -
     turn_id = current_reply_turn(thread_id)  # before its run ends and closes it
     # Cancel the running pump (no-op if no turn is running).
     cancelled = cancel_turn(thread_id) is not None
+    answer: dict[str, Any] = {"ok": True, "cancelled": cancelled}
+    written = False
 
     try:
         # Stop the long task before the rewind. The rewind scrubs the ledger
@@ -170,7 +175,9 @@ async def abort_turn(thread_id: str, graph_inst: Any, *, session_id: str = "") -
             question_at_cancel(thread_id, graph_inst),
             stop_task_and_children(thread_id, reason="cancelled", settle_gates=False))
         # The marker and the memory rewind, under the thread's lock.
-        await _write_abandoned(graph_inst, thread_id, asked=asked)
+        if notice := await _write_abandoned(graph_inst, thread_id, asked=asked):
+            answer["memory_notice"] = notice
+        written = True
         from kazma_ui.turn_runtime import close_aborted_turn
 
         await close_aborted_turn(thread_id, turn_id)  # never raises
@@ -194,8 +201,10 @@ async def abort_turn(thread_id: str, graph_inst: Any, *, session_id: str = "") -
             "[SSE] Abort thread=%s cancelled=%s marker_written=True",
             thread_id[:12], cancelled,
         )
-        return {"ok": True, "cancelled": cancelled}
     except Exception as exc:  # noqa: BLE001 — never fail the HTTP call
-        logger.warning("[SSE] Abort marker write failed thread=%s: %s", thread_id[:12], exc)
-        return {"ok": cancelled, "cancelled": cancelled,
-                "warning": "The stop could not be written into the chat's history."}
+        from kazma_ui.i18n import current_language, t
+
+        logger.warning("[SSE] Abort of thread=%s failed (marker written: %s): %s", thread_id[:12], written, exc)
+        if not written:
+            answer.update(ok=cancelled, warning=t("chat.abort_marker_failed", current_language()))
+    return answer

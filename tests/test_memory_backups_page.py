@@ -119,6 +119,59 @@ def test_a_copy_renamed_like_a_memory_backup_is_refused_by_its_tables(mem):
     assert _beliefs(mem) == 1
 
 
+@pytest.mark.parametrize("failure", ["check", "posix", "windows", "sqlite"])
+def test_restore_explains_space(mem, monkeypatch, failure):
+    import errno
+    from unittest.mock import Mock
+
+    from kazma_ui import i18n
+
+    state, _ = _backups(mem)
+    needed = 2 * state.stat().st_size
+    megabytes = str(-(-needed // 1024**2))
+    if failure == "check":
+        monkeypatch.setattr("kazma_core.data_folder._free_bytes", lambda _: needed - 1)
+    else:
+        error = {"posix": OSError(errno.ENOSPC, "private path"), "windows": OSError("private path"),
+                 "sqlite": sqlite3.OperationalError("private path")}[failure]
+        if failure != "posix":
+            setattr(error, *(("winerror", 112) if failure == "windows" else ("sqlite_errorcode", sqlite3.SQLITE_FULL)))
+        monkeypatch.setattr("kazma_core.db.sqlite_snapshot.snapshot_copy", Mock(side_effect=error))
+    for lang, phrase in (("en", "free space"), ("ar", "مساحة خالية")):
+        monkeypatch.setattr(i18n, "current_language", lambda: lang)
+        response = _client().post("/api/system/memory/restore", json={"backup_name": state.name})
+        words = response.json()["detail"]
+        assert phrase in words and megabytes in words and "private path" not in words
+        assert response.status_code == 507 and _beliefs(mem) == 1
+
+
+@pytest.mark.parametrize("failure", ["rights", "unsupported", "create", "write"])
+def test_restore_warns_only_for_rights(mem, monkeypatch, caplog, failure):
+    from unittest.mock import Mock
+
+    from kazma_core.security import file_access
+
+    state, _ = _backups(mem)
+    denied = Mock(side_effect=PermissionError("private path"))
+    if failure == "create":
+        import os
+
+        real = os.open
+        monkeypatch.setattr(os, "open", lambda path, *args, **kwargs: (
+            denied if Path(path).parent.name == ".memory_state.db.restore" else real)(path, *args, **kwargs))
+    elif failure == "write":
+        monkeypatch.setattr("kazma_core.db.sqlite_snapshot.snapshot_copy", denied)
+    else:
+        monkeypatch.setattr(file_access, "restrict_to_owner", denied if failure == "rights" else lambda _: False)
+    response = _client().post("/api/system/memory/restore", json={"backup_name": state.name})
+    if failure in ("create", "write"):
+        assert response.status_code == 500 and "permission_denied" in response.json()["detail"]
+    else:
+        assert response.status_code == 200 and response.json()["status"] == "success"
+        assert "could not restrict" in caplog.text
+    assert _beliefs(mem) == 1 and not (mem / ".memory_state.db.restore").exists()
+
+
 def test_negative_control_the_old_restore_took_every_memory(mem):
     """What the restore did before the check: the operations copy over the
     memory database, and no fact left."""

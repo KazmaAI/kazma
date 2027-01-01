@@ -215,6 +215,8 @@ def build_index(sources: dict[str, str]) -> Index:
     for mod in modules.values():
         for cname, cls in mod.classes.items():
             classes_by_name.setdefault(cname, []).append((mod.name, cls))
+        if mod.name == "kazma_core.memory.forget" and "rewind_memory" in mod.functions:
+            answering.add((mod.name, "rewind_memory"))
         if mod.name not in scoped:
             continue
         for node in mod.tree.body:
@@ -717,6 +719,7 @@ def test_the_scope_is_real() -> None:
             f"{pattern}: no function there answers whether it worked")
     # The functions this gate was built from are in it.
     for target in (("kazma_core.memory.backup", "_backup_one"),
+                   ("kazma_core.memory.forget", "rewind_memory"),
                    ("kazma_gateway.gateway", "GatewayManager.send"),
                    ("kazma_gateway.gateway", "GatewayManager.send_result"),
                    ("kazma_gateway.gateway", "send_once"),
@@ -894,6 +897,18 @@ def test_the_gate_sees_a_discarded_send_receipt():
         ),
     })
     assert found == [("planted.py", "lose", "gateway.send_once")]
+
+
+def test_the_gate_checks_memory_rewind_answers():
+    found = _planted({
+        "kazma-core/kazma_core/memory/forget.py": "async def rewind_memory(*args): ...",
+        "kazma-ui/kazma_ui/planted.py": (
+            "from kazma_core.memory.forget import rewind_memory as rewind\n"
+            "async def restore():\n"
+            "    await rewind('chat', [], [])\n"
+        ),
+    })
+    assert found == [("planted.py", "restore", "memory.forget.rewind_memory")]
 
 
 def test_a_function_out_of_scope_is_not_judged() -> None:

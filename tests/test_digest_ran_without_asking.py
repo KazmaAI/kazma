@@ -340,6 +340,8 @@ DECLARED = {
     "window holds on the capacity bar; lets no call run",
     "agent/graph_tool_worker.py:_split": "reads the approvals in a thread for "
     "tool_worker_node, which says it",
+    "cron/scheduler.py:_refused_for_the_old_answer": "asks after a refusal whether a "
+    "second try could run the tool; the try goes through the graph, which says it",
 }
 
 

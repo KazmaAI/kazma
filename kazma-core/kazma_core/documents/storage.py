@@ -40,6 +40,7 @@ import stat
 import tempfile
 import threading
 from collections.abc import Iterable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol
@@ -304,6 +305,27 @@ def _file_digest(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+def _replace_damaged(staged: Path, target: Path) -> bool:
+    """Put the verified *staged* file in the place of the damaged *target* and
+    keep its read-only mark. False, with *target* as it was, when it is no file
+    of its own (a link, or one with a second name) or a program holds it open."""
+    info = target.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    mode = stat.S_IMODE(info.st_mode)
+    try:
+        if os.name == "nt":  # nothing is renamed over a read-only file there
+            target.chmod(mode | stat.S_IWRITE)
+        os.replace(staged, target)
+    except OSError as exc:
+        logger.warning("[documents] a damaged file could not be replaced (%s)", type(exc).__name__)
+        return False
+    finally:
+        with suppress(OSError):
+            target.chmod(mode)
+    return True
+
+
 def _sync_directory(path: Path) -> None:
     """Persist a rename's directory entry on platforms that support it."""
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
@@ -449,23 +471,26 @@ class SpaceStorage:
             target.parent.mkdir(parents=True, exist_ok=True)
             with self._lock:
                 if target.exists():
-                    existing_digest, existing_size = _file_digest(target)
-                    if existing_digest != computed or existing_size != total:
+                    if _file_digest(target) == (computed, total):
+                        # GC uses mtime as an additional grace-period backstop.
+                        # Refresh it when immutable content is deduplicated so a
+                        # newly published reference cannot look stale.
+                        os.utime(target, None)
+                        temp_path.unlink()
+                        temp_path = None
+                        return StoredBlob(computed, total, normalized_kind, target, True)
+                    # What a person uploads again heals its damaged copy; an
+                    # artifact is Kazma's own work and is never written over.
+                    if normalized_kind == "artifacts" or not _replace_damaged(temp_path, target):
                         # The blob's absolute path is the operator's to find
                         # (logged); the upload's answer names its digest only.
                         logger.error("[documents] immutable blob is corrupt: %s", target)
                         raise BlobChecksumError(
                             f"existing immutable blob is corrupt (sha256 {computed[:16]})"
                         )
-                    # GC uses mtime as an additional grace-period backstop.
-                    # Refresh it when immutable content is deduplicated so a
-                    # newly published reference cannot look stale.
-                    os.utime(target, None)
-                    temp_path.unlink()
-                    temp_path = None
-                    return StoredBlob(computed, total, normalized_kind, target, True)
-
-                os.replace(temp_path, target)
+                    logger.warning("[documents] an upload repaired a damaged file (sha256 %s)", computed)
+                else:
+                    os.replace(temp_path, target)
                 temp_path = None
                 _sync_directory(target.parent)
                 promoted_digest, promoted_size = _file_digest(target)

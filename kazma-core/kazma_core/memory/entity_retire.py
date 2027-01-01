@@ -42,7 +42,7 @@ import logging
 import sqlite3
 from collections.abc import Collection, Iterable
 
-from kazma_core.observability.log_words import words_for_log
+from kazma_core.english_count import count_noun
 from kazma_core.spaces.scope import space_of_record
 
 logger = logging.getLogger(__name__)
@@ -165,8 +165,9 @@ def retire_empty_entities(
     try:
         removed += retire_forgotten_merges(conn, tenant_id=tenant_id, targets=entity_ids)
     except sqlite3.Error:
-        logger.warning("[entity_retire] could not check the automatic merges into %d entit(ies)",
-                       len(entity_ids), exc_info=True)
+        logger.warning("[entity_retire] could not check the automatic merges into %s",
+                       count_noun(len(entity_ids), "entity", "entities"), exc_info=True)
+    failed, cause = 0, None
     for eid in entity_ids:
         try:
             if self_ids is None:
@@ -178,8 +179,10 @@ def retire_empty_entities(
                     "DELETE FROM entities WHERE id = ? AND tenant_id = ?", (eid, tenant_id)
                 )
                 removed.append(eid)
-        except sqlite3.Error:
-            logger.warning("[entity_retire] could not check entity %s", words_for_log(eid), exc_info=True)
+        except sqlite3.Error as exc:
+            failed, cause = failed + 1, exc
+    if failed:
+        logger.warning("[entity_retire] could not check %s", count_noun(failed, "entity", "entities"), exc_info=cause)
     if removed:
         logger.info("[entity_retire] removed %d empty entit(ies)", len(removed))
     return removed

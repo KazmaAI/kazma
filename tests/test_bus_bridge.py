@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
 
 import pytest
 from kazma_core.safety import bus_bridge as bb
@@ -191,6 +192,39 @@ async def test_an_unreadable_database_denies(watching, monkeypatch):
     monkeypatch.setattr(bb, "_connect", _boom)
     assert bb.live_watcher() is None
     assert await bb.request_approval_via_registry(tool_name="shell_exec", timeout=5) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("while_registering", [False, True])
+async def test_a_stopped_call_closes_its_own_card(watching, monkeypatch, while_registering):
+    """Nobody waits for the answer any more. Control: the other call's card stays."""
+    started, go, asked, register = threading.Event(), threading.Event(), [], hg.register_gate
+    other = asyncio.create_task(bb.request_approval_via_registry(tool_name="file_write", timeout=30))
+    while not await asyncio.to_thread(hg.pending_gates):
+        await asyncio.sleep(0.01)
+
+    def slowly(gate, **kwargs):
+        asked.append(gate.gate_id)
+        started.set()
+        assert not while_registering or go.wait(30)
+        return register(gate, **kwargs)
+
+    monkeypatch.setattr(hg, "register_gate", slowly)
+    call = asyncio.create_task(bb.request_approval_via_registry(tool_name="shell_exec", timeout=30))
+    assert await asyncio.to_thread(started.wait, 30)
+    if not while_registering:
+        while len(await asyncio.to_thread(hg.pending_gates)) < 2:
+            await asyncio.sleep(0.01)
+    call.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await call
+    go.set()
+    while (row := await asyncio.to_thread(hg.gate_for, asked[0])) is None or row.state == "pending":
+        await asyncio.sleep(0.01)
+    assert call.cancelled() and (row.state, row.decision, row.ended_reason) == ("settled", "not_needed", "task_stopped")
+    assert [r.tool for r in await asyncio.to_thread(hg.pending_gates)] == ["file_write"]
+    other.cancel()
+    await asyncio.gather(other, return_exceptions=True)
 
 
 @pytest.mark.asyncio

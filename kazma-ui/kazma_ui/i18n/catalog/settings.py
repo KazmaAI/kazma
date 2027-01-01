@@ -1831,8 +1831,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Always available",
     },
     "settings.email_auto_hint": {
-        "ar": "الدردشة تستخدم الوضع التلقائي: حساب حقيقي إن وُجد، وإلا sandbox. تظهر بادئة الوضع في الرد.",
-        "en": "Chat uses auto: real account if connected, otherwise sandbox. Banner shows [sandbox|gmail|gmail_pop|microsoft_graph|microsoft_imap|imap|pop] mode.",
+        "ar": "الدردشة تستخدم صندوق البريد الافتراضي إن حددته، وإن لم يكن متصلًا فستخبرك. وإن لم تحدد صندوقًا فأول حساب متصل، وإلا sandbox. تظهر بادئة الوضع في الرد.",
+        "en": "Chat uses your default mailbox if you set one, and says so if it isn't connected. Without a default it uses the first connected account, otherwise sandbox. Banner shows [sandbox|gmail|gmail_pop|microsoft_graph|microsoft_imap|imap|pop] mode.",
     },
     "settings.calendar_active": {
         "ar": "المزوّد النشط",
