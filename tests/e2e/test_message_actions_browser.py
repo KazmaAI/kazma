@@ -22,7 +22,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
-from tests.e2e._waits import containing, expect  # noqa: E402
+from tests.e2e._waits import at_rest, containing, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -129,7 +129,8 @@ def _assert_buttons(page, root: str, lang: str, buttons) -> None:
     expect(row).to_have_count(1)
     # A person's own buttons show on hover (bubble layout A, 10 Dec).
     page.locator(f"{root} .message-text").first.hover()
-    page.wait_for_timeout(250)
+    expect(row).to_have_css("opacity", "1")
+    at_rest(page)
     for kind, tone, icon, sel in buttons:
         btn = row.locator(sel)
         expect(btn, str(kind)).to_have_count(1)

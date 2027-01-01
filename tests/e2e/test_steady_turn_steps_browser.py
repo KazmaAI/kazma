@@ -27,7 +27,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Step,
     unified_turn_server,
 )
-from tests.e2e._waits import expect  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -210,14 +210,15 @@ def _snap(page) -> dict:
     )
 
 
-def _finish(page) -> None:
+def _finish(page, final: str) -> None:
     page.wait_for_function(
         "() => { const b = document.querySelectorAll('.message-assistant');"
         " const last = b[b.length - 1];"
         " return !!last && !!last.querySelector('.turn-header.is-completed'); }",
         timeout=60000,
     )
-    page.wait_for_timeout(800)
+    # The recorder sees the completed header on its next frame.
+    eventually(page, _states, lambda rows: rows and rows[-1]["done"] and final in rows[-1]["answer"])
 
 
 def _send(page, text: str) -> None:
@@ -260,7 +261,7 @@ def test_two_step_narration_stays_in_the_panel(harness: Harness, lang: str) -> N
             _send(page, prompt)
             page.wait_for_function("() => window.__mid === true", timeout=60000)
             page.screenshot(path=str(_SHOTS / f"{lang}-mid.png"))
-            _finish(page)
+            _finish(page, final)
             page.screenshot(path=str(_SHOTS / f"{lang}-done.png"))
             states = _states(page)
             assert states, "the recorder saw no frames"
@@ -291,8 +292,10 @@ def test_two_step_narration_stays_in_the_panel(harness: Harness, lang: str) -> N
                 " return !!t && (t.textContent || '').trim().length > 0; }",
                 timeout=30000,
             )
-            page.wait_for_timeout(800)
-            again = _snap(page)
+            again = eventually(
+                page, _snap,
+                lambda s: s and final in s["answer"] and first in s["panel"] and second in s["panel"],
+            )
             assert again and final in again["answer"], again
             assert first in again["panel"] and second in again["panel"], again
             assert first in again["panel"] and second in again["panel"], again
@@ -318,7 +321,7 @@ def test_a_plain_reply_streams_in_the_answer(harness: Harness, lang: str) -> Non
             page.evaluate(_record("PLAIN-NEVER"))
             prompt = "PLAIN what day is it?" if lang == "en" else "PLAIN ما اليوم؟ عربي"
             _send(page, prompt)
-            _finish(page)
+            _finish(page, final)
             states = _states(page)
             growing = [
                 s for s in states
@@ -341,7 +344,7 @@ def test_planted_remount_fails_the_mount_count(harness: Harness) -> None:
         try:
             page.evaluate(_record("PLAIN-NEVER"))
             _send(page, "PLAIN what day is it?")
-            _finish(page)
+            _finish(page, _FINAL["en"])
             mounts = {s["think"] for s in _states(page) if s["think"] != "-"}
             assert len(mounts) == 1, mounts
             planted = page.evaluate(

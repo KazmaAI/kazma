@@ -127,7 +127,19 @@ _BLOCK_JS = """() => {
 }"""
 
 
-def _ask(page, text: str) -> dict:
+def _finished_block(page, want: str | None, label: str = "") -> dict:
+    if want is None:
+        # With thinking off, watch for a late block.
+        page.wait_for_timeout(800)
+        return page.evaluate(_BLOCK_JS)
+    return eventually(
+        page, lambda p: p.evaluate(_BLOCK_JS),
+        lambda b: b and b["has"] and b["body"] == want and b["label"].startswith(label)
+        and b["answer"].strip() == ANSWER and b["collapsed"] and not b["bodyVisible"],
+    )
+
+
+def _ask(page, text: str, want: str | None = None) -> dict:
     page.wait_for_function("() => !window.KazmaChat.isGenerating()", timeout=30000)
     before = page.evaluate("() => document.querySelectorAll('.message-assistant').length")
     page.fill("#chat-input", text)
@@ -141,19 +153,17 @@ def _ask(page, text: str) -> dict:
         )
     except Exception as exc:  # say what the page showed instead
         raise AssertionError(f"the turn did not finish: {page.evaluate(_BLOCK_JS)}") from exc
-    page.wait_for_timeout(800)  # the post-turn resync and its render pass
-    return page.evaluate(_BLOCK_JS)
+    return _finished_block(page, want)
 
 
-def _reloaded(page) -> dict:
+def _reloaded(page, want: str | None = None, label: str = "") -> dict:
     page.reload(wait_until="domcontentloaded")
     page.wait_for_function(
         "() => !!document.querySelector('.message-assistant .message-text')"
         " && (document.querySelector('.message-assistant .message-text').textContent || '').length > 0",
         timeout=30000,
     )
-    page.wait_for_timeout(800)
-    return page.evaluate(_BLOCK_JS)
+    return _finished_block(page, want, label)
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -164,8 +174,8 @@ def test_the_thinking_block_in_each_language(harness: Harness, lang: str) -> Non
     with sync_playwright() as p:
         browser, page = _open(p, harness, lang)
         try:
-            live = _ask(page, "when is it?" if lang == "en" else "متى الاجتماع؟ عربي")
             want = THINKING[lang]
+            live = _ask(page, "when is it?" if lang == "en" else "متى الاجتماع؟ عربي", want)
             assert live and live["has"], live
             assert live["body"] == want, live
             # Plain text: the tag in the thinking is text, never markup.
@@ -182,8 +192,8 @@ def test_the_thinking_block_in_each_language(harness: Harness, lang: str) -> Non
                        lambda opened: opened["bodyVisible"] and opened["body"] == want)
             # A reload draws the same block. The closed duration is stored
             # on the thinking part, so the label is the catalog's thought_for.
-            again = _reloaded(page)
             closed = "Thought for" if lang == "en" else "فكّر لمدة"
+            again = _reloaded(page, want, closed)
             assert again["has"] and again["body"] == want and again["label"].startswith(closed), again
             assert again["answer"].strip() == ANSWER, again
             assert again["collapsed"] is True and not again["bodyVisible"], again

@@ -233,7 +233,7 @@ def test_negative_control_the_instrument_sees_both_kinds() -> None:
                 """<script>setTimeout(() => { throw new Error('boom'); }, 0)</script>"""
             )
             pg.wait_for_function("() => document.readyState === 'complete'")
-            pg.wait_for_timeout(200)  # the setTimeout above
+            eventually(pg, lambda _: errors, lambda seen: any("boom" in error for error in seen))
             found = page_problems(pg, "/probe", errors)
         finally:
             browser.close()
@@ -289,7 +289,7 @@ def test_negative_control_the_tour_sees_a_policy_refusal() -> None:
                 """<meta http-equiv="Content-Security-Policy" content="img-src 'self' data: blob:">"""
                 """<img src="https://example.com/c?d=secret">"""
             )
-            pg.wait_for_timeout(500)
+            eventually(pg, lambda _: errors, lambda seen: any("CSP refused" in e and "img-src" in e for e in seen))
         finally:
             browser.close()
     assert any("CSP refused" in e and "img-src" in e for e in errors), errors
