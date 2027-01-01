@@ -15,9 +15,8 @@ limit, and reads the answer's own usage::
 * More tokens were billed than the limit: the model stays refused.
 * It didn't think, or finished early: nothing is measured.
 
-The limit is in doubt, so the call reserves the most any model here may
-answer (:data:`MOST_OUTPUT`): ``--stop-usd`` must allow that, though a limit
-that holds costs far below one cent. The key is never shown or written.
+The limit is in doubt, so the call reserves :data:`MOST_OUTPUT` tokens:
+``--stop-usd`` must allow that. The key is never shown or written.
 """
 
 from __future__ import annotations

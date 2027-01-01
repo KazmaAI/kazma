@@ -1479,9 +1479,8 @@ PRICES: dict[str, tuple[float, float, float]] = {
     # Alibaba's own price page could not be read. A cached input token is
     # priced as an uncached one. Only with its thinking off (below).
     "qwen3.7-plus": (0.40, 0.40, 1.60),
-    # deepseek-flash at DeepSeek's own API: its full list price, $0.30 in,
-    # $0.006 cached, $1.20 out (api-docs.deepseek.com, read 2026-12-17:
-    # kazma_core/model_prices.json). The hours it bills at half are not used.
+    # deepseek-flash at DeepSeek's own API: its full list price (kazma_core/model_prices.json,
+    # read 2026-12-17). The hours it bills at half are not used.
     "deepseek-flash": (0.006, 0.30, 1.20),
 }
 #: Priced, but nobody has measured that the output limit holds the model's thinking: refused in a capped
