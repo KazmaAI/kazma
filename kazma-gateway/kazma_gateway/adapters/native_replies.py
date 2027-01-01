@@ -15,6 +15,7 @@ class NativeReply:
     channel: str
     expires: float
     sent: int = 0
+    kept: int = 0  # answers held back for what comes next
     original: bool = True
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 

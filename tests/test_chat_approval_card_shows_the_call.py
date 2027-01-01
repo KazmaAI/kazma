@@ -21,7 +21,7 @@ from kazma_gateway.adapters.message_parts import markdown_parts
 from kazma_gateway.adapters.whatsapp import WhatsAppAdapter
 from kazma_gateway.agent_handler import hitl
 from kazma_gateway.agent_handler.graph import create_graph_handler
-from kazma_gateway.agent_handler.store import _InMemoryStore
+from kazma_gateway.agent_handler.store import _build_target_id, _InMemoryStore
 from kazma_gateway.gateway import GatewayManager, IncomingMessage
 from tests import test_chat_app_cards_arrive as arrive
 
@@ -124,7 +124,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
     manager.add_adapter(WhatsAppAdapter("demo", "1", allow_all=True, client=client))
 
     def place(app: str) -> dict:
-        return {"chat_id": arrive.CHATS["telegram"], "channel_id": arrive.CHATS.get(app, "96555"), "user_id": "7"}
+        return {"chat_id" if app in ("telegram", "whatsapp") else "channel_id": arrive.CHATS.get(app, "96555"), "user_id": "7"}
 
     def got(app: str) -> list[dict]:
         bodies = [p["body"] for p in apps.taken(app)] if app != "whatsapp" else list(whatsapp)
@@ -151,7 +151,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
     async def ask(app: str, payload: dict) -> tuple[list[dict], str, list[str]]:
         hitl._recent_cards.clear()
         first, thread = await say(app, "اكتب", payload), f"gw-{app}-7"
-        await hitl._deliver_resume(manager, platform=app, target_id=f"{app}:{place(app)['channel_id']}", ctx=place(app),
+        await hitl._deliver_resume(manager, platform=app, target_id=_build_target_id(app, place(app)), ctx=place(app),
                                    thread_id=thread, result_state={}, chained={**payload, "interrupt_id": "gate-1"},
                                    fallback_text="")
         assert first and first == got(app), "a resumed turn's card is not the card a turn asks with"
@@ -160,7 +160,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
         return first, f"{thread}~gate-1", pressed[-1]
 
     return SimpleNamespace(card=lambda app, payload: asyncio.run(ask(app, payload)), got=got, say=say, manager=manager,
-                           discord=discord)
+                           discord=discord, place=place)
 
 
 @pytest.mark.parametrize("kind", CARDS)

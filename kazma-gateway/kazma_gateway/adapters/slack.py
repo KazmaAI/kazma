@@ -883,6 +883,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
                 "channel_id": channel_id,
             }
             if thread_ts:
+                complete_body["thread_ts"] = thread_ts
                 complete_body["initial_comment"] = ""
             cp = await self._http.post(
                 f"{_SLACK_API}/files.completeUploadExternal",
