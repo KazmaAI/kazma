@@ -89,6 +89,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "the two sides differ only in Unicode normalisation (NFC/NFD)",
         "ar": "الجانبان لا يختلفان إلا في تطبيع Unicode (NFC/NFD)",
     },
+    "gateway.hitl.windows_line_ends": {"en": "Windows line ends (CR LF)", "ar": "نهايات أسطر ويندوز (CR LF)"},
     "gateway.hitl.noop_crlf": {
         "en": "the two sides differ only in line endings (CRLF vs LF)",
         "ar": "الجانبان لا يختلفان إلا في نهايات الأسطر (CRLF مقابل LF)",

@@ -461,15 +461,28 @@ _INVISIBLE: dict[int, str | None] = {
 }
 
 
-def _written_lines(text: str) -> list[str]:
+_CR = visible_marks("\r")[0]  # before a line end visible_marks leaves it out
+
+
+def _windows_ends(*texts: str) -> bool:
+    """Whether the lines of *texts* end with CR LF, and none of them with LF alone."""
+    both = "\0".join(texts)
+    return 0 < both.count("\n") == both.count("\r\n")
+
+
+def _written_lines(text: str, *beside: str) -> list[str]:
     """The lines of *text* as a program that runs the file counts them: only ``\\n`` and ``\\r\\n`` end one.
-    ``splitlines`` also ends one at U+0085, U+2028, a form feed and five more, and takes them out: they stay, as marks."""
-    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    ``splitlines`` also ends one at U+0085, U+2028, a form feed and five more, and takes them out: they stay, as marks.
+    So does the CR of a line end after a ``\\``, and each of them where the text and those *beside* it mix both ends:
+    a shell reads it as a character. Where all are CR LF, the card says so (:func:`_windows_ends`)."""
+    if _windows_ends(text, *beside):
+        text = text.replace("\r\n", "\n").replace("\\\n", "\\\r\n")
+    lines = [f"{line[:-1]}{_CR}" if line.endswith("\r") else line for line in text.split("\n")]
     return lines if lines[-1] else lines[:-1]
 
 
 def _hunk_lines(old: str, new: str) -> list[str]:
-    return [f"- {ln}" for ln in _written_lines(old)] + [f"+ {ln}" for ln in _written_lines(new)]
+    return [f"- {ln}" for ln in _written_lines(old, new)] + [f"+ {ln}" for ln in _written_lines(new, old)]
 
 
 def _describe_noop(old: str, new: str, lang: str = "en") -> str | None:
@@ -523,12 +536,12 @@ def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
             continue
         path = str(item.get("path") or args.get("path") or "?")
         out += [f"\n{i}. {path}", *rest(item)]
-        patch = str(item.get("patch") or "").strip()
-        if patch:
+        patch, old, new = (str(item.get(key) or "") for key in ("patch", "old_string", "new_string"))
+        if _windows_ends(*((patch,) if patch.strip() else (old, new))):
+            out.append(say_key("gateway.hitl.windows_line_ends", lang))
+        if patch.strip():
             out.extend(_written_lines(patch))
         else:
-            old = str(item.get("old_string") or "")
-            new = str(item.get("new_string") or "")
             note = _describe_noop(old, new, lang=lang)
             if note:
                 # Say it BEFORE the hunk. Printed after, it reads as a caption
@@ -562,6 +575,8 @@ def _format_content_preview(tool: str, args: Any, lang: str = "en") -> str | Non
     lines.append(say_key("gateway.hitl.content_size", lang, field=field,
                          chars=count("gateway.hitl.characters", len(body)),
                          lines=count("gateway.hitl.lines", len(all_lines))))
+    if _windows_ends(body):
+        lines.append(say_key("gateway.hitl.windows_line_ends", lang))
 
     # Any other arg is small and decision-relevant (encoding, mode) — keep it.
     for k, v in args.items():
@@ -757,7 +772,7 @@ def _format_args_for_approval(
     # order (a right-to-left override), is shown as a mark, and the card
     # says so first (2026-12: "~/<RLO>txt.sh" read "~/hs.txt").
     text, marked = visible_marks(text)
-    if marked:
+    if marked or _CR in text:
         text = say_key("chat.hitl_hidden_marks", lang) + "\n" + text
     try:
         from kazma_core.tools.code_exec import jail_note_for_tool, localize_jail_note
