@@ -58,6 +58,8 @@ def test_the_swarm_card_hides_each_secret(tool, args):
 def test_ordinary_headers_are_shown():
     args = {"headers": {"Notion-Version": "2022-06-28", "Cache-Control": "no-cache", "Referer": "https://x.example/a"}}
     assert approval_args.redact_arguments("mcp__acme__run", args) == args and not approval_args.mask_notes({"tool": "x", "args": args})
+    shown = approval_args.redact_arguments("mcp__acme__run", {"headers": {"X-Forwarded-For": "10.0.0.7"}, "env": {"DOB": "1990-01-01", "NODE_VERSION": "20.1.0"}})
+    assert shown == {"headers": {"X-Forwarded-For": "[hidden]"}, "env": {"DOB": "[hidden]", "NODE_VERSION": "20.1.0"}}
 
 
 def test_a_header_of_uncertain_purpose_stays_off_the_bus():

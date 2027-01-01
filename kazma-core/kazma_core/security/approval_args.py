@@ -483,7 +483,8 @@ def _members(value: Any, covered: list[str], kind: str) -> Any:
         known = (str(name) if kind == "env" else str(name).lower()) in _NO_SECRET_NAMED[kind]
         pair = f"{name}={held}"
         shown[name] = held if isinstance(held, (str, int, float)) and redact_text(pair) == pair and (
-            known or re.fullmatch(r"(?i:true|false)|\d{0,3}|\d{4}-\d\d-\d\d|\d{1,3}(?:\.\d{1,3}){1,3}", str(held), re.ASCII)) else _hidden(held, covered, name)
+            known or re.fullmatch(r"(?i:true|false)|\d{0,3}" + r"|\d{4}-\d\d-\d\d|\d{1,3}(?:\.\d{1,3}){1,3}" * ("version" in str(name).lower()),
+                                  str(held), re.ASCII)) else _hidden(held, covered, name)
     return shown
 
 
