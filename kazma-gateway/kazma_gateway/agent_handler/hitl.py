@@ -1207,9 +1207,9 @@ async def _deliver_resume(
         )
 
     if chained is not None:
-        # The card reads the HITL settings and the gate registry (AUD-111).
-        prompt = await asyncio.to_thread(_build_approval_prompt, chained, thread_id, platform=platform)
-        await manager.send(card_message(platform, target_id, prompt, ctx))
+        from .whole_command import send_card
+
+        await send_card(manager, platform, target_id, chained, thread_id, ctx)
         return
 
     if not assistant_text:

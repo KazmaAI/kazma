@@ -36,10 +36,10 @@ from .store import (
 )
 from .hitl import (
     _check_graph_interrupt,
-    _build_approval_prompt,
     approval_card_suppressed,
     _handle_hitl_resume,
 )
+from .whole_command import send_card
 from .commands import (
     _send_model_reply,
     _try_documents_command,
@@ -2586,16 +2586,8 @@ def create_graph_handler(
                             streamed_text=_turn.text or "",
                         )
                         return
-                    # The card reads the HITL settings and the gate registry (audit 2026-10-26 AUD-111).
-                    prompt = await asyncio.to_thread(
-                        _build_approval_prompt, hitl_payload, thread_id, platform=msg.platform
-                    )
-                    # Interactive controls travel in context_metadata, in the
-                    # platform's own field (adapters.markup.MARKUP_KEYS).
-                    from kazma_gateway.adapters.markup import card_message
-
-                    card_sent = await manager.send(
-                        card_message(msg.platform, _build_target_id(msg.platform, ctx), prompt, ctx))
+                    card_sent = await send_card(
+                        manager, msg.platform, _build_target_id(msg.platform, ctx), hitl_payload, thread_id, ctx)
                     if card_sent:
                         logger.info(
                             "[agent-handler] HITL interrupt surfaced: thread=%s tool=%s",
