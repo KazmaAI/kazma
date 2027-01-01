@@ -23,7 +23,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 from urllib.parse import quote
 
-__all__ = ["is_database", "snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
+__all__ = ["PinnedSource", "SnapshotChanged", "is_database", "snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
 
 
 def _source_uri(src: str | Path) -> str:
@@ -77,8 +77,37 @@ def _busy_limit(timeout_s: float) -> Callable[[int, int, int], None]:
     return check
 
 
+class SnapshotChanged(RuntimeError):
+    """The private file to copy no longer matches the one checked."""
+
+
+class PinnedSource:
+    """A private database reserved with BEGIN IMMEDIATE through the last copy attempt.
+
+    The caller's connection excludes SQLite writers while the backup reads through
+    its own connection. Check the files too, for replacement or truncation outside SQLite.
+    """
+
+    def __init__(self, path: Path, conn: sqlite3.Connection) -> None:
+        self.path, self._conn = path, conn
+        self._pages = conn.execute("PRAGMA page_count").fetchone()[0]
+        self._before = self._files()
+
+    def _files(self) -> list[tuple[int, ...]]:
+        files = []
+        for file in (self.path, Path(f"{self.path}-wal")):
+            if file == self.path or file.exists():
+                info = file.stat()
+                files.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        return files
+
+    def verify(self) -> None:
+        if not self._pages or not self._conn.in_transaction or self._files() != self._before:
+            raise SnapshotChanged
+
+
 def snapshot_copy(
-    src: str | Path, dest: str | Path, *, timeout_s: float = 30.0, read_only: bool = False, broken: bool = False,
+    src: str | Path | PinnedSource, dest: str | Path, *, timeout_s: float = 30.0, read_only: bool = False, broken: bool = False,
 ) -> None:
     """Copy the database *src* into *dest* in one step; raises on failure.
 
@@ -91,12 +120,17 @@ def snapshot_copy(
     or removed. The source is opened first, so a refused source leaves no
     *dest* file behind.
     """
-    with closing(_open_source(src, min(timeout_s, 0.05), read_only)) as s:
+    path = src.path if isinstance(src, PinnedSource) else src
+    with closing(_open_source(path, min(timeout_s, 0.05), read_only)) as s:
+        if isinstance(src, PinnedSource):
+            src.verify()
         new = not Path(dest).exists()
         try:
             with closing(sqlite3.connect(str(dest), timeout=min(timeout_s, 0.05))) as d:
                 if broken:
                     d.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, True)
+                if isinstance(src, PinnedSource):
+                    src.verify()  # opening the destination can take time
                 s.backup(d, progress=_busy_limit(timeout_s), sleep=0.05)
                 d.commit()
         except sqlite3.Error:

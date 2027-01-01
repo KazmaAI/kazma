@@ -24,6 +24,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
+from kazma_core.db.sqlite_snapshot import PinnedSource
 from kazma_core.memory.fts_health import DAMAGED, INDEX, WHOLE, condition
 
 logger = logging.getLogger(__name__)
@@ -163,6 +164,16 @@ def _made(copy: Path | None) -> str:
     return f"{datetime.fromtimestamp(copy.stat().st_mtime, resolve_cron_zone()[0]):%Y-%m-%d %H:%M}" if copy else ""
 
 
+def _remove_backup(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    _found.pop(path.name, None)
+    for end in ("-wal", "-shm"):
+        try:
+            Path(f"{path}{end}").unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("[backup] could not remove %s%s: %s", path.name, end, type(exc).__name__)
+
+
 def _after_a_bad_copy(dest: Path, written: _BackupResult) -> None:
     """Look at the live memory too, and when it is damaged at the newest whole copy. A damaged *dest* goes once the
     live memory was read, older damaged copies only when a whole one is there. What can't be read now stays."""
@@ -181,8 +192,7 @@ def _after_a_bad_copy(dest: Path, written: _BackupResult) -> None:
         return
     for path in [p for p in gone if known_damaged(p.name)]:
         try:
-            path.unlink(missing_ok=True)
-            _found.pop(path.name, None)
+            _remove_backup(path)
         except OSError as exc:
             logger.warning("[backup] a damaged memory copy stays, marked on the Memory page: %s", type(exc).__name__)
 
@@ -269,27 +279,12 @@ def prune_old_backups(*, retention: int = _DEFAULT_RETENTION) -> int:
     # an unrelated *_<digits>.db file in backups_dir() (e.g. an export) isn't
     # grouped and pruned if its "group" exceeded retention (audit finding).
     state = _memory_backup_prefix()
-    _known_prefixes = {state, Path(memory_ops_db()).stem}
-    # Group by the prefix before the final _<timestamp>.db
-    groups: dict[str, list[Path]] = {}
-    for f in out_dir.glob("*_*.db"):
-        # stem like "memory_state_1234567890" → prefix "memory_state"
-        name = f.stem  # e.g. memory_state_1234567890
-        # Split off the trailing integer timestamp
-        parts = name.rsplit("_", 1)
-        if len(parts) != 2 or not parts[1].isdigit():
-            continue
-        prefix = parts[0]
-        if prefix not in _known_prefixes:
-            continue
-        groups.setdefault(prefix, []).append(f)
-
-    for prefix, files in groups.items():
+    for prefix in {state, Path(memory_ops_db()).stem}:
+        files = [path for path in out_dir.glob("*_*.db") if _backup_stamp(path.name, prefix) is not None]
         if len(files) <= retention:
             continue
-        # Sort by mtime descending; keep newest `retention`, delete the rest
-        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        first, whole, unread = _keepers(_copies()) if prefix == state else (None, None, [])
+        files.sort(key=lambda p: _backup_stamp(p.name, prefix) or 0, reverse=True)
+        first, whole, unread = _keepers(files) if prefix == state else (None, None, [])
         unread = [path for path in unread if path not in files[:retention]]
         if len(unread) > retention:  # the whole one may be the newest of them, or among the oldest
             unread = unread[:retention - retention // 2] + unread[len(unread) - retention // 2:]
@@ -297,8 +292,7 @@ def prune_old_backups(*, retention: int = _DEFAULT_RETENTION) -> int:
             if stale in (first, whole, *unread):
                 continue
             try:
-                stale.unlink()
-                _found.pop(stale.name, None)
+                _remove_backup(stale)
                 deleted += 1
                 logger.debug("[backup] pruned old backup %s", stale.name)
             except Exception:
@@ -350,9 +344,13 @@ def _memory_backup_stamp(name: str) -> int | None:
     (``memory_state_<timestamp>.db``), or None. The stamp is ASCII digits
     as ``perform_native_backups`` writes it (``int(time.time())``): Unicode
     digits (Arabic-Indic, superscripts) answered ``isdigit()`` too."""
+    return _backup_stamp(name, _memory_backup_prefix())
+
+
+def _backup_stamp(name: str, expected: str) -> int | None:
     stem, dot, ext = str(name or "").rpartition(".")
     prefix, _, stamp = stem.rpartition("_")
-    if not (dot and ext == "db" and prefix == _memory_backup_prefix()):
+    if not (dot and ext == "db" and prefix == expected):
         return None
     if not (stamp.isascii() and stamp.isdigit()) or len(stamp) > 20 or str(int(stamp)) != stamp:
         return None
@@ -427,6 +425,10 @@ class RestoreNeedsSpace(OSError):
 
 class BrokenMemoryHeld(RuntimeError):
     """SQLite can't open memory's file, and it can't be kept or replaced now: nothing was restored."""
+
+
+class DamagedMemoryBackup(RuntimeError):
+    """A copy with damaged facts cannot replace readable memory."""
 
 
 #: One restore at a time: they share the private copy's folder.
@@ -524,13 +526,16 @@ def _is_broken(live: Path) -> bool:
     return False
 
 
-def _put_in_place(stage: Path, live: Path) -> bool:
+def _put_in_place(stage: Path | PinnedSource, live: Path, *, damaged: bool = False) -> bool:
     """The one step. True when it replaced a broken file, which is kept."""
     from kazma_core.db.sqlite_snapshot import snapshot_copy
 
     # The live file's own answer, before the first try: with a whole header SQLite writes over a broken one without an error.
     # A file that can't be kept stays: a rescue tool may still find rows in it.
-    if (broken := _is_broken(live)) and not _keep_broken(live, stage):
+    broken = _is_broken(live)
+    if damaged and not broken:
+        raise DamagedMemoryBackup
+    if broken and not _keep_broken(live, stage.path if isinstance(stage, PinnedSource) else stage):
         raise BrokenMemoryHeld
     try:
         snapshot_copy(stage, live)
@@ -552,12 +557,10 @@ def _put_in_place(stage: Path, live: Path) -> bool:
     return True
 
 
-def _prepare_and_copy(src: Path, live: Path, needed: int) -> tuple[int, bool]:
+def _prepare_and_copy(src: Path, live: Path, needed: int) -> tuple[int, bool, bool]:
     """Bring *src* up to date in a private copy, forgets first, then put it over *live*
     in one step. Raises :class:`ForgetsPending`, *live* untouched, while one still waits.
     The copy has a folder of its own, so that SQLite's side files are private too."""
-    from contextlib import closing
-
     from kazma_core.config_store import apply_sqlite_pragmas
     from kazma_core.data_folder import _free_bytes
     from kazma_core.db.sqlite_snapshot import snapshot_copy
@@ -585,18 +588,29 @@ def _prepare_and_copy(src: Path, live: Path, needed: int) -> tuple[int, bool]:
                     logger.warning("[memory] could not restrict the restore %s to this account",
                                    "folder" if path == folder else "file")
             snapshot_copy(src, stage)
-            _bring_schema_up_to_date(stage)
             with closing(sqlite3.connect(str(stage), timeout=30)) as conn:
-                conn.row_factory = sqlite3.Row
-                apply_sqlite_pragmas(conn)
-                journal = forget.converge(conn)["journal"]
-                if journal["pending"] and condition(conn) == INDEX:  # it refuses a forget: rebuild this private copy's
-                    fts_drift_check(conn, every=True)
-                    applied, journal = journal["applied"], forget.converge(conn)["journal"]
-                    journal["applied"] += applied
-                if journal["pending"]:
-                    raise ForgetsPending(journal["pending"])
-            return journal["applied"], _put_in_place(stage, live)
+                try:
+                    _bring_schema_up_to_date(stage)
+                    conn.row_factory = sqlite3.Row
+                    apply_sqlite_pragmas(conn)
+                    journal = forget.converge(conn)["journal"]
+                    if journal["pending"] and condition(conn) == INDEX:
+                        fts_drift_check(conn, every=True)
+                        applied, journal = journal["applied"], forget.converge(conn)["journal"]
+                        journal["applied"] += applied
+                    if journal["pending"]:
+                        raise ForgetsPending(journal["pending"])
+                    conn.execute("BEGIN IMMEDIATE")
+                    source = PinnedSource(stage, conn)
+                    damaged = condition(conn) == DAMAGED
+                except sqlite3.DatabaseError as exc:
+                    if getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_CORRUPT:
+                        raise DamagedMemoryBackup from exc
+                    raise
+                else:
+                    return journal["applied"], _put_in_place(source, live, damaged=damaged), damaged
+                finally:
+                    conn.rollback()  # the reservation only holds off writers, even for a partly damaged file
         finally:
             _drop_private_copy(folder)
 
@@ -638,7 +652,7 @@ def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> di
     started = time.monotonic()
     needed = 2 * size
     try:
-        applied, kept = _prepare_and_copy(Path(src), Path(primary_memory_db()), needed)
+        applied, kept, damaged = _prepare_and_copy(Path(src), Path(primary_memory_db()), needed)
     except (OSError, sqlite3.Error) as exc:
         if not (getattr(exc, "errno", None) == errno.ENOSPC or exc.args == (errno.ENOSPC,)
                 or getattr(exc, "winerror", None) in (39, 112)
@@ -656,5 +670,6 @@ def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> di
         "turns_rebuilt": int(reconcile.get("turns_written") or 0),
         "more": not reconcile.get("done", True),
         "broken_file_kept": kept,
+        "copy_damaged": damaged,
         "seconds": round(time.monotonic() - started, 3),
     }
