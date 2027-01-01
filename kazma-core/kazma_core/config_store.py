@@ -3908,8 +3908,7 @@ def peek_config_store() -> ConfigStore | None:
 
 
 def keep_rows_of_a_dump(dsn: str, carried: Callable[[str], bool]) -> int:
-    """Remove the settings rows a dump just restored at *dsn* brought and *carried* leaves out, in one
-    transaction before Kazma starts there. Whole rows only: no stored secret is read or written."""
+    """Remove the rows of a dump restored at *dsn* that *carried* leaves out, in one transaction. Reads no secret."""
     import psycopg
     with psycopg.connect(dsn, connect_timeout=10) as conn, conn.cursor() as cur:
         cur.execute("SELECT key FROM kazma_settings")
