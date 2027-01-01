@@ -925,7 +925,8 @@ class _Planner:
     def _connected(self, app: str, *, environment_only: bool = False) -> bool:
         from kazma_core.env_files import env_credential
 
-        for field in ("bot_token", "token"):
+        # Slack's app token says that the app is set up, and puts no bot token out of use.
+        for field in ("bot_token", "token") if environment_only else ("bot_token", "token", "app_token"):
             name = f"connectors.{app}.{field}"
             if env_credential(f"{app}_{field}".upper()) or not environment_only and self._has_secret(name):
                 return True
@@ -938,7 +939,7 @@ class _Planner:
         base = base_key(key)
         if not base.startswith("voice.stt.whose."):
             return False
-        # An empty address belongs to the key too. After loss of the row, accept its remembered place.
+        # An empty address belongs to the key too. Without the row a key joins only the place it was typed for.
         return key in self.staying or key in self.effective and any(
             self._has_secret(key.removesuffix(base) + name) for name in ("voice.stt.nvidia.api_key", "voice.stt_api_key"))
 

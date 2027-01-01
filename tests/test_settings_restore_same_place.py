@@ -15,6 +15,7 @@ from kazma_core.mcp_servers_store import upsert_mcp_server
 from kazma_core.model_registry import ModelRegistry, initialize_model_registry
 from kazma_core.model_registry_store import SEEDED_PRESETS
 from kazma_core.provider_endpoints import ENDPOINTS
+from kazma_core.voice.stt_keys import save_choice, saved_key
 from tests.test_key_places import store  # noqa: F401 -- a settings store with a vault
 from tests.test_secret_kept_with_its_row import vault  # noqa: F401
 from tests.test_settings_restore_addresses import HERE, THERE, _restore as restore_rows
@@ -288,6 +289,23 @@ def test_chat_people_stay(store, monkeypatch, app, held):  # noqa: F811
         assert not plan["changed"] and not store.get(users)
 
 
+@pytest.mark.parametrize("held", ["vault", "environment"])
+def test_a_slack_app_token_alone_keeps_people_out_and_the_bot_token_comes_back(store, monkeypatch, held):  # noqa: F811
+    users, token = "connectors.slack.allowed_users", "connectors.slack.token"
+    store.set(token, "made-up")
+    if held == "vault":
+        store.set("connectors.slack.app_token", "made-up-app")
+    else:
+        monkeypatch.setenv("SLACK_APP_TOKEN", "made-up-app")
+    text = sr.backup_text(store)
+    _lose_the_settings(store)
+    sr.restore(text, store)
+    assert store.get(token) == "made-up"
+    store.vault.delete("cfg:" + token)
+    _lose_the_settings(store)
+    assert _restore(store, {users: "U99"})["left_out"] == {users: ["U99"]} and not store.get(users)
+
+
 @pytest.mark.parametrize("held,file", [("guard.telegram.chat_id", "connectors.telegram.allowed_users"),
                                        ("connectors.telegram.allowed_users", "connectors.telegram.swarm_chat_id")])
 def test_another_list_counts(store, held, file):  # noqa: F811
@@ -357,15 +375,26 @@ def test_offsite_checks_stay_with_the_password(store, kind, flag, held):  # noqa
         assert not _restore(store, {key: on})["refused"]
 
 
+def test_a_speech_key_and_its_owner_come_back_together(store):  # noqa: F811
+    assert save_choice(store, "nvidia", HERE, "made-up", key_for=None, other=[])
+    text = sr.backup_text(store)
+    _lose_the_settings(store)
+    assert not sr.restore(text, store)["plan"]["refused"] and saved_key("nvidia", store) == "made-up"
+
+
 @pytest.mark.parametrize("secret,field", [("voice.stt.nvidia.api_key", "nvidia_base_url"), ("voice.stt_api_key", "old_key")])
 def test_empty_speech_owner_stays(store, secret, field):  # noqa: F811
     key = "voice.stt.whose." + field
     store.set(secret, "made-up")
     store.set(key, "")
-    for _ in range(2):
-        plan = _restore(store, {key: THERE if field != "old_key" else "groq"})
-        assert plan["kept"]["learned"] == 1 and not plan["changed"] and not store.get(key)
-        _lose_the_settings(store)
+    service, place = ("nvidia", THERE) if field != "old_key" else ("groq", "")
+    file = {key: place or service, "voice.stt_provider": service, "voice.stt_base_url": place, secret: f"vault://cfg:{secret}"}
+    plan = _restore(store, {key: file[key]})
+    assert plan["kept"]["learned"] == 1 and not plan["changed"] and not store.get(key)
+    _lose_the_settings(store)
+    for part in ({key: file[key]}, file, file):  # without the row the file may say whose, but gets no key for it
+        _restore(store, part)
+        assert saved_key(service, store) is None and store.vault.retrieve("cfg:" + secret) == "made-up"
 
 
 def test_undo_holds_only_the_pointer_and_a_failed_batch_keeps_no_key(store, monkeypatch):  # noqa: F811
