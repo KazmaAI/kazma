@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import secrets
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -426,6 +427,7 @@ async def handle_mcp_server_request(
     params: dict[str, Any] | None = None,
     *,
     server_name: str = "",
+    approval=nullcontext,
 ) -> tuple[Any, str | None]:
     """Handle a server-initiated JSON-RPC request.
 
@@ -440,7 +442,8 @@ async def handle_mcp_server_request(
     if name == "roots/list":
         return {"roots": await asyncio.to_thread(workspace_roots)}, None  # the workspace store (audit 2026-10-26 AUD-111)
     if name == "sampling/createMessage":
-        ok, reason = await request_sampling_hitl(params, server_name=server_name)
+        with approval():
+            ok, reason = await request_sampling_hitl(params, server_name=server_name)
         if not ok:
             return None, reason
         try:
