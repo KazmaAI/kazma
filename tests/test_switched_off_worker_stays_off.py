@@ -45,10 +45,9 @@ def test_startup_and_phonebook(saved, monkeypatch):
 
 async def test_named_dispatch(saved, monkeypatch):
     engine = _engine(None)
-    monkeypatch.setattr("kazma_core.swarm.phonebook.memory_context", AsyncMock(return_value="work"))
     monkeypatch.setattr(engine.get_autoscaler(), "spawn_by_name", Mock(side_effect=AssertionError("spawn")))
     monkeypatch.setattr(engine, "_dispatch_worker", AsyncMock(side_effect=AssertionError("dispatch")))
-    assert (await engine.dispatch_by_name("quiet", "work"))["error"] == OFF
+    assert (await engine.dispatch(SwarmTask(prompt="work", workers=["quiet"]))).error == OFF
     engine.get_autoscaler().spawn_by_name.assert_not_called()
     engine._dispatch_worker.assert_not_awaited()
 

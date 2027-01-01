@@ -326,8 +326,10 @@ def _sizes(rows: list[dict[str, Any]]) -> dict[str, Any]:
     chars = sorted(r["chars"] for r in rows)
     if not chars:
         return {}
-    return {"chars_p50": chars[len(chars) // 2], "chars_p95": chars[min(len(chars) - 1, int(len(chars) * 0.95))],
-            "chars_max": chars[-1], "tokens_p95": round(chars[min(len(chars) - 1, int(len(chars) * 0.95))] / 4),
+    tokens = sorted(r["tokens"] for r in rows)
+    p95 = min(len(chars) - 1, int(len(chars) * 0.95))
+    return {"chars_p50": chars[len(chars) // 2], "chars_p95": chars[p95],
+            "chars_max": chars[-1], "tokens_p95": tokens[p95],
             "budget_left_out": sum(r["left_out"] for r in rows),
             "questions_with_lines_left_out": sum(1 for r in rows if r["left_out"])}
 
@@ -369,6 +371,7 @@ def _cmd_longmemeval(data: Path, variants: list[str], *, answer_with: str | None
 
     from kazma_core.memory import recall as rm
     from kazma_core.memory.schema_v2 import ensure_primary_schema
+    from kazma_core.summarizer import estimate_text_tokens
 
     held = np.load(data / "cache" / "kazma_vectors.npz")
     model = str(held["model"])
@@ -410,6 +413,7 @@ def _cmd_longmemeval(data: Path, variants: list[str], *, answer_with: str | None
                     found = bool(answer) and not lme.is_abstention(item) and f" {answer} " in f" {whole} "
                     rows_out[name].append({
                         "id": qid, "type": item["question_type"], "chars": len(block),
+                        "tokens": estimate_text_tokens(block),
                         "left_out": len(result.beliefs) + len(result.episodes) + len(result.summaries)
                         - lines_shown(block),
                         "literal": found, "kept": found and f" {answer} " in f" {_norm(block)} ",
@@ -528,6 +532,7 @@ def _cmd_main(variants: list[str]) -> dict[str, Any]:
     from datetime import UTC
 
     from kazma_core.memory.question_shape import standalone_query
+    from kazma_core.summarizer import estimate_text_tokens
 
     report: dict[str, Any] = {}
     with mock.patch("kazma_core.memory.embedder.get_embedder", lambda: replay), \
@@ -547,7 +552,7 @@ def _cmd_main(variants: list[str]) -> dict[str, Any]:
                     block = render(result, variant, query, conn)
                 gold = gold_of[q["id"]]
                 rows.append({
-                    "chars": len(block),
+                    "chars": len(block), "tokens": estimate_text_tokens(block),
                     "left_out": len(result.beliefs) + len(result.episodes) + len(result.summaries)
                     - lines_shown(block),
                     "gold_cut": sum(1 for h in result.episodes if h.id in gold and (h.metadata or {}).get("more"))

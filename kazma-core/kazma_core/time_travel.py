@@ -536,7 +536,8 @@ class SnapshotStore:
             ).fetchall()
         return [_row_to_record(r) for r in rows]
 
-    def clear_threads(self, thread_ids: list[str], *, space_id: str | None = None) -> int:
+    def clear_threads(self, thread_ids: list[str], *, space_id: str | None = None,
+                      before: float | None = None) -> int:
         """Delete every snapshot of these threads. Returns rows deleted.
 
         Only threads of the work's space (*space_id*, else the bound one):
@@ -548,10 +549,21 @@ class SnapshotStore:
         if not ids:
             return 0
         marks = ",".join("?" for _ in ids)
+
+        def captured_at(stamp: str) -> float | None:
+            # Parse the recorder's UTC ISO text without losing fractional seconds.
+            try:
+                parsed = datetime.fromisoformat(stamp)
+                return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).timestamp()
+            except (TypeError, ValueError, OverflowError, OSError):
+                return None
+
         with self._conn_lock:
-            return self._conn.execute(
-                f"DELETE FROM snapshots WHERE thread_id IN ({marks})", ids
-            ).rowcount
+            sql = f"DELETE FROM snapshots WHERE thread_id IN ({marks})"
+            if before is None:
+                return self._conn.execute(sql, ids).rowcount
+            self._conn.create_function("captured_at", 1, captured_at)
+            return self._conn.execute(sql + " AND (captured_at(timestamp) > ?) IS NOT TRUE", (*ids, before)).rowcount
 
     def clear_thread(self, thread_id: str, *, space_id: str | None = None) -> int:
         """Delete all snapshots for a thread.  Returns count deleted."""
@@ -950,11 +962,11 @@ class SnapshotRecorder:
         return self.forget_threads([thread_id], db_path=db_path, space_id=space_id)
 
     def forget_threads(self, thread_ids: list[str], *, db_path: str | Path | None = None,
-                       space_id: str | None = None) -> int:
+                       space_id: str | None = None, before: float | None = None) -> int:
         """Delete every snapshot of these thread keys -- those of the work's
         space (*space_id*, else the bound one). Returns rows deleted."""
         try:
-            return self._get_store(db_path).clear_threads(list(thread_ids), space_id=space_id)
+            return self._get_store(db_path).clear_threads(list(thread_ids), space_id=space_id, before=before)
         except sqlite3.Error as exc:
             raise SnapshotStoreError(f"snapshot store unwritable: {exc}") from exc
 
@@ -1168,7 +1180,7 @@ def process_recorder() -> SnapshotRecorder:
 
 
 def forget_thread_snapshots(thread_keys: list[str], *, recorder: SnapshotRecorder | None = None,
-                            space_id: str | None = None) -> int:
+                            space_id: str | None = None, before: float | None = None) -> int:
     """Delete every snapshot of a conversation, under every key it has
     (TT-05): chat delete, forgetting the chat, ``/replay clear``. Only keys
     of the work's space (*space_id*, else the bound one; a forget names it):
@@ -1177,7 +1189,7 @@ def forget_thread_snapshots(thread_keys: list[str], *, recorder: SnapshotRecorde
     if not keys:
         return 0
     rec = recorder or process_recorder()
-    n = rec.forget_threads(keys, space_id=space_id)
+    n = rec.forget_threads(keys, space_id=space_id, before=before)
     if n:
         logger.info("[TimeTravel] deleted %d snapshot(s) of %s", n, ",".join(k[:12] for k in keys))
     return n

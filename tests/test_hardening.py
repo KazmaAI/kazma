@@ -399,6 +399,36 @@ def test_built_in_skills_are_checked_as_the_loader_loads_them(
     assert check.passed is False and "x_publisher" in check.recommendation
 
 
+def test_unreadable_agent_skill_switch_is_not_a_pass(tmp_path, monkeypatch):
+    from kazma_core.agent_skills import discovery
+
+    skill = tmp_path / ".agents" / "skills" / "notes-helper"
+    _write(skill, "SKILL.md", "---\nname: notes-helper\ndescription: Helps with notes.\n---\nDo things.\n")
+
+    def read(name):
+        if name == "notes-helper":
+            raise OSError("private detail")
+        return True
+
+    monkeypatch.setattr(discovery, "read_skill_switch", read)
+    check = _run(tmp_path, "check_skill_manifest_validity")
+    assert not check.passed and not check.ran
+    assert "switch" in check.message and "notes-helper" in check.message
+    assert "private detail" not in check.message + check.recommendation
+    _write(tmp_path / ".agents" / "skills" / "broken", "SKILL.md", "no front matter")
+    check = _run(tmp_path, "check_skill_manifest_validity")
+    assert not check.passed and check.ran, "a found problem is a result, also beside an unread switch"
+    assert "1 skill problem" in check.message and "notes-helper" in check.message
+    (tmp_path / ".agents" / "skills" / "broken" / "SKILL.md").unlink()
+    monkeypatch.setattr(discovery, "read_skill_switch", lambda name: False)
+    assert _run(tmp_path, "check_skill_manifest_validity").passed
+    skills = discovery.discover_skills(project_root=tmp_path, include_disabled=True)
+    skills["notes-helper"].enabled = None
+    monkeypatch.setattr(discovery, "discover_skills", lambda **kwargs: skills)
+    check = _run(tmp_path, "check_skill_manifest_validity")
+    assert not check.passed and not check.ran and "notes-helper" in check.message
+
+
 def test_an_agent_skill_activation_would_refuse_fails_the_check(tmp_path: Path) -> None:
     from kazma_core.agent_skills.integrity import write_install_meta
 

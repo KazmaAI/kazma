@@ -1018,7 +1018,7 @@ def _lesson_history(history: list[dict[str, Any]], standing: list[str]) -> list[
 
 
 def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str | None = None,
-                        turn_uid: str = "") -> int:
+                        turn_uid: str = "", *, before: float | None = None) -> int:
     """Take back every main-agent lesson learned from the chat (any of its
     *chat_keys*) -- from one *turn*, or the whole chat when *turn* is None --
     from the Soul injected into every prompt and from its history. Returns
@@ -1054,12 +1054,29 @@ def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str 
         except (TypeError, ValueError):
             return False
 
-    def came_from_it(entry: Any) -> bool:
+    def came_from_it(entry: Any, stamp: float | None = None) -> bool:
         """The lesson came from the forgotten chat or turn: its own source,
         or one a lesson it merged came from (``also_from``)."""
         if not isinstance(entry, dict):
             return False
-        return from_source(entry.get("source")) or any(from_source(src) for src in entry.get("also_from") or ())
+        source = entry.get("source")
+        named = turn_uid and isinstance(source, dict) and source.get("turn_uid") == turn_uid  # exact, whenever it was learned
+        if before is not None and not named:
+            from datetime import datetime
+
+            try:
+                # History has the server's wall time, pending cards epoch seconds.
+                if stamp is None:
+                    learned = datetime.fromisoformat(entry["ts"])
+                    # Without its zone it may be up to 26 hours off: the clock's zone can have changed since.
+                    when = learned.timestamp() - (0 if learned.tzinfo else 26 * 3600)
+                else:
+                    when = float(stamp)
+                if before < when < float("inf"):
+                    return False
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                pass  # no reliable evidence that the teaching came later
+        return from_source(source) or any(from_source(src) for src in entry.get("also_from") or ())
 
     def take_back(data: dict[str, Any]) -> tuple[bool, int]:
         """(changed, lessons that left the Soul)."""
@@ -1103,7 +1120,7 @@ def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str 
         for space in _soul_spaces(tenant_id):
             from kazma_core.safety.commitment.store import _list_recorded, forget_lesson_card
             for pending in _list_recorded("", tenant_id=space, lessons=True):
-                if came_from_it(pending.slots):
+                if came_from_it(pending.slots, pending.created_at):
                     forget_lesson_card(pending)
             counted = [0]
 
@@ -1388,7 +1405,7 @@ def apply_agent_mutation(
         entry["soul"] = new_soul
         hist.append(
             {
-                "ts": _time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "ts": _time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "delta": new,
                 **({"source": dict(source)} if source else {}),
                 **({"also_from": list(inherited.values())} if inherited else {}),

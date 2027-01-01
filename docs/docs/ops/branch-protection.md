@@ -103,7 +103,7 @@ checks for `.github/workflows/ci.yml`:
 | Check | What it holds |
 |---|---|
 | `Tests` | the plan, all selected test shards, the tests that need Windows (on `windows-latest`), README metrics and the SonarCloud app's successful analysis of the PR head within 20 minutes. Full runs use twelve shards with four chunks each and a 60-file process limit |
-| `Tests (Postgres backend)` | every `@pytest.mark.postgres` test on a real Postgres, once plain and once with Spaces' second lock armed. The document failure matrix and the remaining tests get separate servers in each mode |
+| `Tests (Postgres backend)` | every `@pytest.mark.postgres` test on a real Postgres, once plain and once with Spaces' second lock armed. The document failure matrix has four parts in each mode: three on a server of their own, one on the remaining tests' server |
 | `Tests (pgvector)` | the Postgres-primary memory benchmark on a real pgvector, pgvector's own search beside the exact comparison; its floors report until they are locked from a named run, and a named test that skips fails it |
 | `Tests (second lock on pgvector)` | Spaces' second lock's arming and rules tests on a Postgres that has pgvector, without and with the lock armed; its pgvector case may not skip |
 | `Document worker container profile (real Docker)` | the worker and broker images build, the container policy attests from inside the image, the container-profile qualification suite passes with no skips, and the compose-shaped broker topology leaves no container behind |
@@ -141,9 +141,9 @@ fail when a job the plan calls for failed, was cancelled or was skipped
 (`tests/test_ci_shards.py`, `tests/test_ci_delivery.py`).
 `Tests (Postgres backend)` requires all four Postgres jobs when selected.
 Each lock mode runs `scripts/postgres_suite.py --lane stores` and
-`--lane documents` on different runners. A role change in a store test
-cannot affect a document worker. Each document partition logs its test
-durations and verifies that every assigned test actually ran once.
+`--lane documents` on different runners. The tests that change the server's
+roles run when no document worker runs beside them. Each document partition
+logs its test durations and verifies that every assigned test actually ran once.
 Before claiming a speedup compare three consecutive full runs of both
 modes with the same test inventory. Record queue time separately and check
 the slowest job against the 25-minute target (`tests/test_postgres_suite.py`).

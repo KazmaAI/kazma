@@ -167,9 +167,9 @@ def test_the_private_kazmas_model_must_be_priced(m, tmp_path, monkeypatch, capsy
     model was checked."""
     monkeypatch.setenv("DEMO_KEY", "demo-provider-key")
     monkeypatch.setattr(m.real, "run_language", lambda *a, **k: pytest.fail("a private Kazma was started"))
-    code = m.real.main(["--out", str(tmp_path / "r.json"), "--model", "deepseek-flash", "--judge", MODEL,
+    code = m.real.main(["--out", str(tmp_path / "r.json"), "--model", "no-price-flash", "--judge", MODEL,
                         "--key-env", "DEMO_KEY", "--base-url", "https://api.example.com/v1", "--stop-usd", "1"])
-    assert code == 2 and "deepseek-flash" in capsys.readouterr().err
+    assert code == 2 and "no-price-flash" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE", "POST"])
