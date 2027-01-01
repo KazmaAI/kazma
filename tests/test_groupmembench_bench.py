@@ -64,6 +64,36 @@ def _questions(folder: Path, lines: dict[str, str]) -> None:
         (qdir / f"{kind}.jsonl").write_text(lines.get(kind, ""), encoding="utf-8")
 
 
+def test_offset_order(gmb):
+    first = {"timestamp": "2025-07-09T09:00:00+03:00", "msg_node": "A", "content": "أول"}
+    tied = dict(first, timestamp="2025-07-09T06:00:00Z", content="Same instant")
+    later = dict(first, timestamp="2025-07-09T07:00:00Z", content="Later")
+    assert gmb._ordered([later, first, tied]) == [first, tied, later]
+
+
+def test_resumed_verdict_usage(gmb):
+    from unittest.mock import Mock
+
+    chat = Mock(model="judge")
+    chat.ask.side_effect = [(text, {"prompt_tokens": 3, "completion_tokens": 2})
+                            for text in ("", " ", "Final: Correct")]
+    entry = {"hypothesis": "باريس"}
+    for _ in range(3):
+        gmb.judge_answer(entry, {"question": "Where?", "answer": "Paris"}, "Judge", judges=[chat])
+    assert gmb.verdict(entry, "judge")
+    usage = gmb.usage_of({"q": {"a": entry}}, ["q"], ("a",))
+    assert (usage["judge_calls"], usage["judge_prompt"], usage["judge_completion"]) == (3, 9, 6)
+
+
+def test_odd_verdict_count(gmb):
+    rows = []
+    for text in ("Final: **Correct.**", "Final: Incorrect", "Final: not entirely correct", "غير واضح"):
+        rows.append({"category": "multi_hop", "a": gmb.says_correct(text), "a_final": gmb.extract_final(text)})
+    overall = gmb.summarise(rows, ("a",), None)["overall"]
+    assert overall["a"] == 0.5 and overall["a_n"] == 4
+    assert overall["a_odd_verdicts"] == 2
+
+
 def test_dated_messages_keep_their_time_and_an_undated_one_is_a_minute_later(gmb):
     late_first = {"Ward": [
         {"msg_node": "Msg_2", "content": "Later.", "author": "User_1", "timestamp": "2025-07-09T00:41:26"},

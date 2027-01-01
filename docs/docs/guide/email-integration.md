@@ -25,7 +25,7 @@ Without credentials, every answer about a mail starts with **`[sandbox mode]`**.
 
 | Tool | Purpose | HITL |
 |------|---------|------|
-| `email_accounts` | Every connected mailbox, its name, address and calendar (the generic IMAP/POP one is not listed) | No |
+| `email_accounts` | Every connected mailbox, its name, address and calendar (including the generic IMAP/POP one) | No |
 | `email_list` | List/search folder | No |
 | `email_get` | Full message body (the first 32,000 characters; up to 100,000 on request) | No |
 | `email_send` | send / reply / forward / draft | **Yes** |
@@ -42,7 +42,7 @@ Common args: `provider` (`auto`\|`sandbox`\|`gmail`\|`microsoft`\|`imap`\|`pop`)
 ## Provider resolution (`auto`)
 
 1. Explicit `provider` / `account` on the tool call  
-2. `EMAIL_DEFAULT_PROVIDER` (the mail tools do not use it today: with no provider named they ask for `auto`, which is step 3)  
+2. `EMAIL_DEFAULT_PROVIDER` (used when `provider` is omitted, empty or `auto`; `EMAIL_DEFAULT_PROVIDER=auto` falls through to step 3)  
 3. First configured real account (Gmail → Microsoft → generic IMAP/POP → the other accounts)  
 4. **Sandbox**
 

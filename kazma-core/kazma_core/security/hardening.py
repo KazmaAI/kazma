@@ -630,8 +630,9 @@ class SecurityHardeningRunner:
         from kazma_skills.native_loader import NativeSkillLoader
 
         from kazma_core.agent_skills.catalog import NOT_LOADED, skill_integrity
-        from kazma_core.agent_skills.discovery import discover_skills, skill_files
+        from kazma_core.agent_skills.discovery import discover_skills, read_skill_switch, skill_files
         from kazma_core.agent_skills.parser import parse_skill_md
+        from kazma_core.db.pg_helpers import store_errors
 
         loader = NativeSkillLoader(registry=None)
         native = loader.skill_dirs()
@@ -648,19 +649,35 @@ class SecurityHardeningRunner:
 
         skills = discover_skills(project_root=self.project_root, include_disabled=True)
         unsigned = 0
+        unread = []
         for skill in skills.values():
+            # Discovery can default to enabled on a store error. A report
+            # needs the switch itself, including for disabled skills.
+            try:
+                if skill.enabled is None:
+                    unread.append(skill.name)
+                else:
+                    read_skill_switch(skill.name)
+            except store_errors():
+                unread.append(skill.name)
             state, reason = skill_integrity(skill)
             if state in NOT_LOADED:
                 problems.append(f"agent skill {skill.name}: refused at activation ({reason})")
             elif state == "unsigned":
                 unsigned += 1
 
+        switches = "Could not read the switch of these agent skills: " + ", ".join(unread[:8]) if unread else ""
+        if unread and not problems:
+            return HardeningCheck(
+                name="check_skill_manifest_validity", passed=False, ran=False, severity="medium",
+                message=switches, recommendation="Check the settings store and run the report again.",
+            )
         if problems:
             return HardeningCheck(
                 name="check_skill_manifest_validity",
                 passed=False,
                 severity="medium",
-                message=f"{len(problems)} skill problem(s)",
+                message=f"{len(problems)} skill problem(s)" + (f". {switches}" if unread else ""),
                 recommendation="Fix or reinstall: " + "; ".join(problems[:8]),
             )
         return HardeningCheck(

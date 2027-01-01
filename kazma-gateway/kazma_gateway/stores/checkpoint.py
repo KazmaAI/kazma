@@ -23,6 +23,7 @@ import aiosqlite
 from langchain_core.runnables import RunnableConfig
 from kazma_core.checkpoint_serde import kazma_checkpoint_serde
 from kazma_core.config_store import apply_sqlite_pragmas_async
+from kazma_core.db.pg_helpers import store_errors
 from kazma_core.spaces import threads as _threads
 from kazma_core.spaces.row_work import listing_space, statements_of
 from kazma_core.spaces.scope import OWNER_SPACE_ID, NoSpaceBound, current_scope, spaces_enforced
@@ -211,7 +212,6 @@ class CheckpointManager(BaseCheckpointSaver):
         cannot be read is said as a crossing."""
         if recorded:
             return True
-        from kazma_core.db.pg_helpers import store_errors
 
         try:
             saver = await self._saver_of(home)
@@ -245,15 +245,23 @@ class CheckpointManager(BaseCheckpointSaver):
                 # tests/test_store_registry.py).
                 from kazma_core.paths import space_checkpoints_db
 
-                db_path = space_checkpoints_db(tenant_id)
-                db_path.parent.mkdir(parents=True, exist_ok=True)
+                db_path = await asyncio.to_thread(space_checkpoints_db, tenant_id)
+                await asyncio.to_thread(db_path.parent.mkdir, parents=True, exist_ok=True)
+                ready = False
                 conn = await aiosqlite.connect(str(db_path))
-                await apply_sqlite_pragmas_async(conn)
-
-                # The one strict serializer (kazma_core/checkpoint_serde.py).
-                saver = AsyncSqliteSaver(conn, serde=kazma_checkpoint_serde())
-                await saver.setup()
-                self._tenant_savers[tenant_id] = saver
+                try:
+                    await apply_sqlite_pragmas_async(conn)
+                    # The one strict serializer (kazma_core/checkpoint_serde.py).
+                    saver = AsyncSqliteSaver(conn, serde=kazma_checkpoint_serde())
+                    await saver.setup()
+                    self._tenant_savers[tenant_id] = saver
+                    ready = True
+                finally:
+                    if not ready:
+                        try:
+                            await conn.close()
+                        except store_errors():
+                            logger.warning("[Checkpoint] could not close after setup failure", exc_info=True)
                 # Bound the saver cache (audit M-G3): one open SQLite
                 # connection per tenant, never evicted, used to grow without
                 # limit under per-user tenants. Keep the most recent 32.
