@@ -789,7 +789,7 @@
     const job = reason === 'dead_letters' && h.queue && h.queue.failed_job;
     let line = reason === 'paused'
       ? _mt('memory.console.v2_off_desc', 'Memory is off. There is no legacy reader to fall back to.')
-      : _mt('memory.page.' + (reason || 'status_on_desc'), '');
+      : _mt(reason === 'not_started' ? 'memory.console.v2_no_db' : 'memory.page.' + (reason || 'status_on_desc'), '');
     if (job) line = _mt('memory.page.job.' + job, line);
     for (const id of ['memory-status-badge', 'v2-status-badge']) {
       const badge = document.getElementById(id);
@@ -805,7 +805,7 @@
     const banner = document.getElementById('v2-alert-banner');
     if (banner) {
       _memSetTone(banner, tone);
-      banner.style.display = reason ? 'block' : 'none';
+      banner.style.display = state === 'working' ? 'none' : 'block';
       document.getElementById('v2-alert-banner-text').textContent = line;
       document.getElementById('memory-issue-link').href = job && h.queue.failed_id
         ? '#queue-' + encodeURIComponent(h.queue.failed_id)

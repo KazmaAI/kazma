@@ -84,7 +84,8 @@ def test_later_run(mem, job, later, covered):
 
 
 @pytest.mark.parametrize("cause", ["embedder_unavailable", "sweep_failing", "memory_incident",
-                                    "database_unavailable", "writes_failing", "post_turn_errors", "paused"])
+                                    "database_unavailable", "writes_failing", "post_turn_errors", "paused",
+                                    "not_started", "status_unknown_desc"])
 def test_memory_page_cause(mem, cause):
     from kazma_core.memory import v2_health
     from kazma_ui.i18n import TRANSLATIONS
@@ -98,12 +99,18 @@ def test_memory_page_cause(mem, cause):
     mem.mp.setattr("kazma_core.memory.consolidator.get_post_turn_metrics",
                    lambda: {"mirror_fail": 3} if cause == "writes_failing" else {"last_error": "x"})
     if cause == "database_unavailable":
+        mem.mp.setattr("kazma_core.memory.schema_v2.ensure_primary_schema", _locked)
+    if cause == "not_started":  # a new install, before its first conversation
         mem.mp.setattr("kazma_core.paths.primary_memory_db", lambda: str(mem.dir / "absent"))
+    if cause == "status_unknown_desc":
+        mem.mp.setattr("kazma_core.memory.schema_v2.ensure_ops_schema", _locked)
     h = v2_health.build_v2_health()
     assert h["page_reason"] == cause
-    assert h["page_state"] == ("attention" if cause == "post_turn_errors" else "limited")
+    assert h["page_state"] == {"post_turn_errors": "attention", "status_unknown_desc": "attention",
+                               "not_started": "working"}.get(cause, "limited")
     for key in (cause, "working", "attention", "limited", "dead_letters", "done_since"):
-        words = TRANSLATIONS["memory.console.v2_off_desc" if key == "paused" else "memory.page." + key]
+        words = TRANSLATIONS[{"paused": "memory.console.v2_off_desc", "not_started": "memory.console.v2_no_db"}.get(
+            key, "memory.page." + key)]
         assert words["en"] and any("\u0600" <= c <= "\u06ff" for c in words["ar"])
 
 

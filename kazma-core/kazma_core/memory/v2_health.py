@@ -99,14 +99,18 @@ def _lifecycle_signals(out: dict[str, Any], *, install_details: bool) -> None:
 
 def _page_state(out: dict[str, Any]) -> None:
     """Separate a task needing review from a limit on saving or finding memories."""
-    reason = out.get("status_detail", "")
-    if not out["db_available"]:
+    reason, unread = out.get("status_detail", ""), out["status"] == "DEGRADED"
+    if unread and not out["db_available"]:
         reason = "database_unavailable"
     elif not out["use_new_stack"]:
         reason = "paused"
+    elif not out["db_available"]:
+        reason = "not_started"  # no file yet: it is made with the first conversation
+    elif unread and not reason:
+        reason = "status_unknown_desc"
     out["page_reason"] = reason
-    out["page_state"] = ("attention" if reason in ("dead_letters", "post_turn_errors")
-                         else "limited" if reason else "working")
+    out["page_state"] = ("attention" if reason in ("dead_letters", "post_turn_errors", "status_unknown_desc")
+                         else "limited" if reason not in ("", "not_started") else "working")
 
 
 def _queue_ages(ops_conn: Any) -> dict[str, Any]:
