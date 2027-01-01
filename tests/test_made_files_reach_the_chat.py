@@ -52,8 +52,7 @@ def sent(monkeypatch, tmp_path):
         return f"sent:{target}"
 
     async def generate(self, kind, payload, *, output_name, **_kw):
-        path = _write(tmp_path / f"{output_name}.{kind}", f"a {kind}".encode())
-        return NS(ok=True, artifact_id="a1", warnings=[], data=NS(export_path=path))
+        return NS(ok=True, artifact_id="a1", warnings=[], data=NS(export_path=_write(tmp_path / f"{output_name}.{kind}")))
 
     page = NS(url="https://example.com/ny.png", truncated=False, response=NS(status_code=200, content=PNG, headers={}))
     keep_models_out(monkeypatch, llm=False)
@@ -123,8 +122,7 @@ async def test_only_the_turns_own_file_goes_to_a_private_chat(sent, case, other,
     state = _state(path, **other)
     for chat, server in (("4", "7"), ("5", "")):
         made_files.note_chat(f"discord:{chat}", "discord", {"channel_id": chat, "guild_id": server})
-    if case == "changed":
-        _write(path, b"something else")
+    _write(path, b"something else" if case == "changed" else b"made")
     text = await _answer(f"Here: {path} and {path.name}", state)
     assert (len(sent), "Not" in text) == (case in {"own", "third", "next", "DM"}, case in {"changed", "store", ".env"})
 

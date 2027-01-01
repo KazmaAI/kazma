@@ -44,8 +44,7 @@ def _may_leave(path: Path) -> bool:
 
 
 def note_made(path: Any, how: str = "written") -> None:
-    """The running call made *path*: ``finished`` (a document or picture for the
-    person), ``written`` (another new file), ``edited`` or ``sent``. Blocking."""
+    """The running call made *path*: ``finished`` (for the person), ``written`` (another), ``edited`` or ``sent``. Blocking."""
     try:
         if (notes := _notes.get()) is not None and path and _may_leave(real := Path(path).resolve()):
             with real.open("rb") as stream:

@@ -68,7 +68,8 @@ async def test_that_nights_calls_end_after_the_fifth_card_in_one_question(play, 
     night = await play(NIGHT, text=ASK[lang])
     assert (night.cards, night.ran) == (5, NIGHT[:10]), "a picture asks no card: the folder and the code used five"
     *_, told, said = [m["content"] for m in night.messages if m["role"] in ("tool", "assistant")]
-    assert said == (fact := t("task.approval_stop.missing", lang)) + "\n" + t(QUESTION, lang)
+    fact, files, question = said.split("\n\n")
+    assert (fact, question) == (t("task.approval_stop.missing", lang), t(QUESTION, lang)) and "sea, sun" in files
     assert "'file_write' was NOT executed" in told and "python_exec ×4" in told
     both = "\n\n".join(t("task.approval_stop.missing", x) for x in ("ar", "en"))
     for text, facts, last, ends in ((ASK[lang], fact, claim := "I posted it to X. Shall I go on?", claim),
