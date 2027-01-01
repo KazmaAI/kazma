@@ -178,7 +178,8 @@ def preflight_ooxml(path: Path, config: DocumentConfig) -> str:
                                     b"PK\x03\x04",
                                     b"7z\xbc\xaf\x27\x1c",
                                     b"Rar!\x1a\x07",
-                                    b"\x1f\x8b",
+                                    # With gzip's only method: an embedded font (.odttf) begins with random bytes.
+                                    b"\x1f\x8b\x08",
                                 )
                             ):
                                 raise DocumentSecurityError(

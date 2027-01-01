@@ -38,6 +38,7 @@ import httpx
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.observability.log_words import error_for_log
 from kazma_core.runtime.live_llm import header_key
+from kazma_core.voice.stt import _get_provider_api_key_from_db
 
 __all__ = [
     "AUTO_VOICE",
@@ -56,6 +57,7 @@ __all__ = [
     "synthesize",
     "synthesize_stream",
     "tts_provider_instead",
+    "tts_key_present",
 ]
 
 logger = logging.getLogger(__name__)
@@ -189,19 +191,10 @@ def get_replaced_provider() -> tuple[str, str] | None:
     return _replaced.get()
 
 
-def _get_provider_api_key_from_db(provider_name: str) -> str | None:
-    """The provider's saved key. Reads the settings: call it off the loop."""
-    try:
-        from kazma_core.config_store import get_config_store
-        from kazma_core.model_registry import ModelRegistry
-        registry = ModelRegistry(get_config_store())
-        entry = registry.get_provider(provider_name)
-        if entry and entry.get("api_key"):
-            return str(entry["api_key"])
-    except Exception:
-        pass
-    return None
-
+def tts_key_present(provider: str) -> bool:
+    """Check the actual reader's key without constructing it. Blocking."""
+    reader = _provider_or_edge(tts_provider_instead(provider))
+    return reader in _INSTEAD_PACKAGES or bool(_get_provider_api_key_from_db(reader, strict=True))
 
 
 # ── Provider protocol ──────────────────────────────────────────────────
@@ -272,8 +265,7 @@ def tts_provider_instead(provider: str) -> str:
         package = _INSTEAD_PACKAGES.get(name)
         if package and importlib.util.find_spec(package) is not None:
             return name
-        if name == "nvidia" and (os.environ.get("NVIDIA_API_KEY") or os.environ.get("NGC_API_KEY")
-                                 or _get_provider_api_key_from_db("nvidia")):
+        if name == "nvidia" and _get_provider_api_key_from_db("nvidia"):
             return name
     return "edgetts"
 
@@ -513,10 +505,7 @@ def _openai_tts_provider() -> TTSProvider:
                 hint="Choose another speech provider on Settings -> Voice (Edge TTS needs no key)",
                 is_config=True,
             )
-        key = header_key(
-            api_key or os.environ.get("OPENAI_API_KEY")
-            or await asyncio.to_thread(_get_provider_api_key_from_db, "openai")
-        )
+        key = header_key(api_key) if api_key else await asyncio.to_thread(_get_provider_api_key_from_db, "openai")
         if not key:
             raise TTSError(
                 "OpenAI API key not configured",
@@ -564,12 +553,7 @@ def _nvidia_tts_provider() -> TTSProvider:
         api_key: str | None = None,
         output_format: str = "mp3",
     ) -> bytes | None:
-        key = header_key(
-            api_key
-            or os.environ.get("NVIDIA_API_KEY")
-            or os.environ.get("NGC_API_KEY")
-            or await asyncio.to_thread(_get_provider_api_key_from_db, "nvidia")
-        )
+        key = header_key(api_key) if api_key else await asyncio.to_thread(_get_provider_api_key_from_db, "nvidia")
         if not key:
             raise TTSError(
                 "NVIDIA/NGC API key not configured",

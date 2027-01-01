@@ -820,8 +820,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "On demand",
     },
     "swarm.on_demand_sub": {
-        "ar": "يُنشأ العمال لكل مهمة",
-        "en": "workers spawn per task",
+        "ar": "العمال متاحون عند الطلب",
+        "en": "workers available on demand",
     },
     "swarm.orchestration_pattern": {
         "ar": "نمط التنسيق",
@@ -1309,8 +1309,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Failed",
     },
     "swarm.status_on_demand": {
-        "ar": "● السرب جاهز — يُنشأ العمال من القوالب عند وصول مهمة",
-        "en": "● Swarm ready — workers are spawned from templates when a task arrives",
+        "ar": "● السرب جاهز — يوفّر العمال من القوالب عند الحاجة",
+        "en": "● Swarm ready — templates provide workers on demand",
     },
     "swarm.status_partial": {
         "ar": "جزئي",
@@ -1589,8 +1589,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Template saved",
     },
     "swarm.templates_hint": {
-        "ar": "تنشئ القوالب عمالاً تلقائيًا عند الطلب. عند وصول مهمة swarm ولا يوجد عامل مسجل مطابق، تعمل أفضل قالب وتنشئ عاملًا. اترك النموذج فارغًا لاختيار أفضل نموذج متاح لنوع المهمة تلقائيًا.",
-        "en": "Templates auto-spawn workers on demand. When a swarm task arrives and no registered worker matches, the best template fires and spawns a worker. Leave the model blank to auto-pick the best available model for the task kind.",
+        "ar": "إذا لم يناسب المهمة أي عامل مسجّل، يبحث السرب عن عامل متفرّغ من قالب مناسب قبل إنشاء عامل جديد. اترك المزوّد والنموذج فارغين للاختيار التلقائي.",
+        "en": "If no registered worker matches, the swarm looks for an idle worker from a matching template before creating one. Leave both provider and model blank for automatic selection.",
     },
     "swarm.templates_load_failed": {
         "ar": "فشل تحميل القوالب",
@@ -1637,8 +1637,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Model",
     },
     "swarm.tmpl_model_hint": {
-        "ar": "اتركه فارغًا لاختيار أفضل نموذج لنوع المهمة تلقائيًا.",
-        "en": "Leave blank to auto-select the best model for the task kind.",
+        "ar": "اترك المزوّد والنموذج فارغين لاختيار النموذج تلقائيًا حسب نوع المهمة.",
+        "en": "Leave both provider and model blank to choose a model automatically by task type.",
     },
     "swarm.tmpl_name": {
         "ar": "الاسم",

@@ -1,7 +1,5 @@
-## A long command is read whole in the chat app that asks, and approved there (2027-01-01)
+## A file that Kazma sends into a Slack thread appears there (2027-01-01)
 
-**Chat apps** · Kazma sends the whole text of a long command above its approval card, and you approve it there.
+**Chat apps** · A file that Kazma sends into a Slack thread now appears in that thread.
 
-- When a command, code, a draft or a login list is too long for its approval card, Telegram, Discord, Slack and WhatsApp first show all of it: up to four numbered messages, or one text file (up to 200 KB). Each carries the same short mark as its card.
-- Approve is offered only when the app confirmed every part, and it is taken only in the chat that was shown this very call, also after a restart. Otherwise the card takes only Deny and says why.
-- A file that Kazma sends into a Slack thread now appears in that thread.
+Slack takes five private answers to one slash command. While Kazma makes an approval card, the last of them is kept for it.

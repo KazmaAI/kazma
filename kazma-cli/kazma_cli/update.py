@@ -1435,9 +1435,8 @@ def _reinstall_local(cwd: str) -> bool:
     1. Detect + persist active extras
     2. Clean broken ``~azma*`` dist leftovers
     3. Prefer **additive** ``uv pip install -e ".[extras]"``
-    4. Fall back to ``uv sync --inexact --extra …`` (never bare ``uv sync``)
-    5. Fall back to ``python -m pip install -e ".[extras]"``
-    6. **Verify** ``kazma_cli`` imports — never report success if the CLI is broken
+    4. Fall back to ``python -m pip install -e ".[extras]"`` when uv is absent
+    5. Verify imports before considering packages only the old lock needed
 
     Refuses while the server answers: every flow stops it first
     (:class:`_ServerHold`), and this covers any caller that did not.
@@ -1529,6 +1528,9 @@ def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pi
             if extras:
                 persist_extras(extras)
             console.print(f"[green]{label} completed; Kazma imports.[/green]")
+            if pins and not _clean_leftovers(cwd):  # without pins, uv did not accept the lock
+                _print_reinstall_recovery(spec)
+                return False
             return True
         console.print(f"[yellow]{label}: {problem}[/yellow]  (whole output: {_update_log()})", soft_wrap=True)
         _cleanup_broken_distributions()
@@ -1559,6 +1561,50 @@ def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pi
     # Code may be on origin/main, but the venv is broken — fail the update
     # so operators do not run ``kazma serve`` into ModuleNotFoundError.
     return False
+
+
+def _cleanup_step(cwd: str, cmd: list[str]) -> bool:
+    try:
+        result = _run_cmd(cmd, cwd=cwd, timeout=_INSTALL_TIMEOUT)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        result = subprocess.CompletedProcess(cmd, 1, "", str(exc))
+    _log_update_step("package cleanup", cmd, result)
+    return result.returncode == 0
+
+
+def _clean_leftovers(cwd: str) -> bool:
+    """Best effort, inside the same server hold as the successful install. False: Kazma no longer imports."""
+    broken = ""
+    try:
+        from kazma_cli import leftovers
+        from kazma_core.english_count import count_noun
+        plan = leftovers.plan(Path(cwd))
+        if _packages_in_use():
+            return True
+        plan.save(protect=True)
+        if not plan.remove:
+            return True
+        removed = _cleanup_step(cwd, ["uv", "pip", "uninstall", "--python", sys.executable, *plan.remove])
+        broken = _environment_problem()
+        if removed and not broken:
+            plan.save(protect=False)
+            message = (f"Removed {count_noun(len(plan.remove), 'package')} that only the older version used: "
+                       f"{', '.join(plan.remove)}.")
+        else:  # even an uninstall that failed may have removed some
+            pins = [f"{name}=={version}" for name, version in plan.remove.items()]
+            install = ["uv", "pip", "install", "--python", sys.executable, "--reinstall", "--no-deps", *pins]
+            restored = _cleanup_step(cwd, install)
+            broken = _environment_problem()
+            message = ("Package cleanup failed, so Kazma restored the previous versions and will keep them."
+                       if restored and not broken else
+                       f"Package cleanup failed, and so did restoring {', '.join(pins)} (see .kazma/update.log).")
+    except (OSError, ValueError, TypeError, LookupError, AttributeError, ImportError, RuntimeError,
+            OverflowError, subprocess.SubprocessError) as exc:
+        logger.debug("Package cleanup failed", exc_info=True)
+        _log_update_step("package cleanup", [], subprocess.CompletedProcess([], 1, "", repr(exc)))
+        message = "Package cleanup could not finish (see .kazma/update.log)."
+    console.print(message, markup=False, highlight=False, soft_wrap=True)
+    return not broken
 
 
 def _reinstall_via_subprocess(cwd: str) -> bool:
@@ -1605,6 +1651,9 @@ def _reinstall_via_subprocess(cwd: str) -> bool:
             timeout=_INSTALL_TIMEOUT_HEAVY,
         )
         if result.returncode == 0:
+            for line in (result.stdout or "").splitlines():
+                if line.startswith(("Removed ", "Package cleanup ")):
+                    console.print(line, markup=False, highlight=False, soft_wrap=True)
             return True
         err = (result.stderr or result.stdout or "").strip()
         console.print(

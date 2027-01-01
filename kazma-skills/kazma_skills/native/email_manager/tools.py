@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from kazma_skills.native.email_manager.analyze import analyze_email_text, failure_notice
+from kazma_skills.native.email_manager.backends._names import MoveRefused, valid_id
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     ListQuery,
@@ -109,6 +110,8 @@ async def email_list(
     account: str = "",
 ) -> str:
     """List/search emails in a folder (sandbox, Gmail, Microsoft Graph, or IMAP)."""
+    if str(folder or "").strip() and not valid_id(folder):
+        return "Error: folder is required."
     try:
         backend = await asyncio.to_thread(get_backend, provider, account or None)
         banner = mode_banner(backend)
@@ -175,12 +178,12 @@ async def email_get(
     account: str = "",
 ) -> str:
     """Fetch one email by id."""
-    if not message_id or not str(message_id).strip():
+    if not (mail_id := valid_id(message_id)):
         return "Error: message_id is required."
     try:
         backend = await asyncio.to_thread(get_backend, provider, account or None)
         banner = mode_banner(backend)
-        msg = await backend.get_message(str(message_id).strip())
+        msg = await backend.get_message(mail_id)
         body = msg.body if include_body else ""
         cap = max(500, min(100_000, int(max_body_chars or 32000)))
         truncated = ""
@@ -241,8 +244,11 @@ async def email_send(
         to_list = _people(to, "to")
         if action_n != "draft" and not to_list:
             raise RefusedBeforeEffect(f"Error: `to` is required for {action_n}.")
-        if action_n == "forward" and not str(message_id or "").strip():
+        mail_id = valid_id(message_id)
+        if action_n == "forward" and not mail_id:
             raise RefusedBeforeEffect("Error: `message_id` is required: it names the mail to forward.")
+        if str(message_id or "").strip() and not mail_id:
+            raise RefusedBeforeEffect("Error: message_id is required.")
         backend = await asyncio.to_thread(get_backend, provider, account or None)
         banner = mode_banner(backend)
         result = await backend.send(
@@ -253,7 +259,7 @@ async def email_send(
                 subject=subject or "",
                 body=body or "",
                 body_format=body_format or "text",
-                message_id=message_id or "",
+                message_id=mail_id,
             )
         )
         if not result.ok:
@@ -289,14 +295,14 @@ async def email_delete(
     account: str = "",
 ) -> str:
     """Move email to trash or permanently delete. Requires HITL approval."""
-    if not message_id or not str(message_id).strip():
+    if not (mail_id := valid_id(message_id)):
         raise RefusedBeforeEffect("Error: message_id is required.")
     try:
         backend = await asyncio.to_thread(get_backend, provider, account or None)
         banner = mode_banner(backend)
-        await backend.delete(str(message_id).strip(), permanent=bool(permanent))
+        await backend.delete(mail_id, permanent=bool(permanent))
         action = "Permanently deleted" if permanent else "Moved to Trash"
-        return f"{banner}\n{action}: `{message_id}`"
+        return f"{banner}\n{action}: `{mail_id}`"
     except (KeyError, ProviderRefused) as exc:  # the mail is not there, or the provider said no
         raise RefusedBeforeEffect(f"Error: the mail was not deleted: {exc}") from exc
     except EmailNotConnectedError as exc:
@@ -310,6 +316,18 @@ async def email_delete(
                                "mailbox before deleting it again", exc)
 
 
+def _change_summary(req: CategorizeRequest) -> str:
+    """Short English list of what *req* asked to change."""
+    parts = [text for text, on in (
+        ("marked as read", req.mark_read is True), ("marked as unread", req.mark_read is False),
+        ("starred", req.star is True), ("star removed", req.star is False),
+        (f"labels added: {', '.join(req.add_labels)}", bool(req.add_labels)),
+        (f"labels removed: {', '.join(req.remove_labels)}", bool(req.remove_labels)),
+        (f"moved to {req.move_to_folder}", bool(req.move_to_folder)),
+    ) if on]
+    return ", ".join(parts)
+
+
 async def email_categorize(
     message_id: str,
     mark_read: bool | None = None,
@@ -321,22 +339,36 @@ async def email_categorize(
     account: str = "",
 ) -> str:
     """Mark read/unread, star, labels/folders. Requires HITL approval."""
-    if not message_id or not str(message_id).strip():
+    if not (mail_id := valid_id(message_id)):
         raise RefusedBeforeEffect("Error: message_id is required.")
+    add = list(dict.fromkeys(_parse_addr_list(add_labels))) if add_labels else []
+    remove = list(dict.fromkeys(_parse_addr_list(remove_labels))) if remove_labels else []
+    folder = str(move_to_folder or "").strip()
+    if folder and not valid_id(folder):
+        raise RefusedBeforeEffect("Error: folder is required.")
+    if mark_read is None and star is None and not add and not remove and not folder:
+        raise RefusedBeforeEffect("Error: say what to change.")
+    if set(add) & set(remove):
+        raise RefusedBeforeEffect("Error: the same label is in both lists.")
+    req = CategorizeRequest(
+        message_id=mail_id,
+        mark_read=mark_read,
+        star=star,
+        add_labels=add,
+        remove_labels=remove,
+        move_to_folder=folder,
+    )
+    banner = ""
     try:
         backend = await asyncio.to_thread(get_backend, provider, account or None)
         banner = mode_banner(backend)
-        await backend.categorize(
-            CategorizeRequest(
-                message_id=str(message_id).strip(),
-                mark_read=mark_read,
-                star=star,
-                add_labels=_parse_addr_list(add_labels) if add_labels else [],
-                remove_labels=_parse_addr_list(remove_labels) if remove_labels else [],
-                move_to_folder=move_to_folder or "",
-            )
-        )
-        return f"{banner}\nUpdated categories for `{message_id}`."
+        done = await backend.categorize(req)
+        if done is None:  # every other mailbox does what it was asked, or says no
+            return f"{banner}\nUpdated `{mail_id}`: {_change_summary(req)}."
+        return f"{banner}\n" + (f"Updated `{mail_id}`: {', '.join(done)}." if done else
+                               f"`{mail_id}` is as you want it already: nothing was changed.")
+    except MoveRefused as exc:
+        return f"{banner}\nThe mail was changed ({', '.join(exc.done)}), but it was not moved: {exc.reason}"
     except (KeyError, ProviderRefused) as exc:  # the mail is not there, or the provider said no
         raise RefusedBeforeEffect(f"Error: the mail was not changed: {exc}") from exc
     except EmailNotConnectedError as exc:
@@ -358,18 +390,24 @@ async def email_analyze(
     account: str = "",
 ) -> str:
     """Summarize, extract actions, sentiment, and phishing risk for an email."""
+    raw_id = str(message_id or "").strip()
+    mail_id = valid_id(raw_id)
+    if raw_id and not mail_id:
+        return "Error: message_id is required."
     try:
         subject = ""
         from_addr = ""
         body = raw_text or ""
-        mode = await asyncio.to_thread(resolve_provider, provider, account or None)
-        if message_id and str(message_id).strip():
+        mode = "pasted text"
+        if mail_id:
             backend = await asyncio.to_thread(get_backend, provider, account or None)
-            mode = getattr(backend, "name", mode)
-            msg = await backend.get_message(str(message_id).strip())
+            mode = backend.name
+            msg = await backend.get_message(mail_id)
             subject = msg.subject
             from_addr = msg.from_addr
             body = msg.body
+        elif (provider or "").strip().lower() not in ("", "auto") or (account or "").strip():
+            await asyncio.to_thread(resolve_provider, provider, account or None)
         if not body and not subject:
             return "Error: provide message_id or raw_text."
         data = await analyze_email_text(

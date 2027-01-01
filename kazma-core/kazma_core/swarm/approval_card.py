@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -31,7 +32,7 @@ from urllib.parse import quote, urlsplit
 # gate record (``GateRow.args_digest``) carry the same one.
 from kazma_core.security.approval_args import arguments_digest
 
-__all__ = ["CardArguments", "arguments_digest", "render_arguments", "web_link"]
+__all__ = ["CardArguments", "arguments_digest", "public_page", "render_arguments", "web_link"]
 
 #: The whole argument block. With the card's header (worker, a 300-character
 #: task line), its request id and its footer it stays inside the smallest
@@ -84,12 +85,18 @@ def web_link(approval_id: str) -> str:
     """Where the Web dashboard shows this request: the install's public
     address (``KAZMA_PUBLIC_URL``) when it has an http(s) one, else the
     page's path to open in Kazma's web UI."""
-    path = f"/swarm?approval={quote(approval_id, safe='')}"
+    return public_page(path := f"/swarm?approval={quote(approval_id, safe='')}") or path
+
+
+def public_page(path: str) -> str:
+    """*path* at the install's public address, or "" when that is no plain http(s) host and folder a card can show."""
     public = (os.environ.get("KAZMA_PUBLIC_URL") or "").strip().rstrip("/")
-    parts = urlsplit(public)
-    if parts.scheme in ("http", "https") and parts.netloc:
-        return f"{public}{path}"
-    return path
+    with suppress(ValueError):  # a port or host that is none
+        parts = urlsplit(public)
+        if (parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+                and public.isprintable() and not set(public) & set(" @?#\\<>\"'`|")):
+            return f"{public}{path}"
+    return ""
 
 
 def render_arguments(tool_args: str | None, *, tool: str = "") -> CardArguments:
@@ -99,11 +106,14 @@ def render_arguments(tool_args: str | None, *, tool: str = "") -> CardArguments:
     the card goes to every chat platform, audit 2026-11-10); every name stays,
     and the digest is of the REAL arguments.
     """
-    from kazma_core.security.approval_args import redact_arguments
+    from kazma_core.security.approval_args import covered_notes, redact_arguments
     from kazma_core.security.url_credentials import mask_urls_in_text
 
     raw = tool_args or ""
     digest = arguments_digest(raw)
+    if covered_notes({"tool": tool, "args": raw}):
+        return CardArguments(text=f"{tool}: more than a secret is hidden in what it would run",
+                             digest=digest, complete=False)
     try:
         parsed = json.loads(raw) if raw else {}
     except ValueError:

@@ -56,9 +56,8 @@ async def test_saved_arguments_and_environment(machine, monkeypatch):
     monkeypatch.setattr("kazma_core.mcp.secrets._vault", lambda: object())
     monkeypatch.setattr("kazma_core.mcp.secrets._read_ref", lambda *_: FAKE)
     ref = dict(ARG, auth={}, command=["runner", "--api-key=vault://cfg:mcp.servers.a.command.1"])
+    store.set(command_key.KEY, {"a": command_key._stored_shape(ref)})  # the other two need none
     for server in (ref, dict(ref, command=["runner"]), dict(ARG, auth=dict(ARG["auth"], type="env", name="A_KEY"))):
-        shape = command_key._stored_shape(server)
-        store.set(command_key.KEY, {"a": shape} if shape else {})
         await AsyncMCPManager().connect_from_config([server], quiet=True)
         await _probe_server(server, "a")
     assert len(calls) == 6

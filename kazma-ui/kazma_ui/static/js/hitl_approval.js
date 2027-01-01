@@ -194,6 +194,9 @@
       } else if (code === 'git_programs') {
         html = fillNote('chat.hitl_note_git_programs',
           { items: noteValue((Array.isArray(n.items) ? n.items : []).map(String).join('; '), 'ltr') });
+      } else if (code === 'hidden_parts') {
+        if (!(n.count > 0)) return '';
+        html = escapeHtml(window.kazmaCount('chat.hitl_note_hidden_parts', n.count));
       } else if (code === 'note_where' || code === 'reason_of') {
         return '';
       } else {
@@ -225,7 +228,7 @@
   // (`chat_gone`), or its person can no longer act in this space
   // (`asker_left`: Kazma closed it as denied). The server's words say which.
   function settledRefusal(status, body) {
-    return status === 409 && !!body && (body.reason === 'chat_gone' || body.reason === 'asker_left');
+    return status === 409 && !!body && ['chat_gone', 'asker_left', 'not_run'].indexOf(body.reason) >= 0;
   }
 
   function sayChatGone(text) {
@@ -388,7 +391,8 @@
         '    <span class="hitl-tool-name">' +
         (publicTitle ? '📢 ' + escapeHtml(publicTitle) : (icon ? icon + ' ' : '') + toolName) + '</span>' +
         (threadId
-          ? '    <span class="hitl-thread-id" title="thread">' + threadId + '</span>'
+          ? '    <span class="hitl-thread-id" dir="auto" title="' + threadId + '">' +
+            escapeHtml(item.chat_title || item.thread_id) + '</span>'
           : '') +
         '  </div>' +
         (messageLines ? '<div class="hitl-approval-message">' + messageLines + '</div>' : '') +
@@ -647,6 +651,7 @@
           ? t('dashboard.hitl_approved', 'Approved — running')
           : t('dashboard.hitl_denied', 'Denied');
         if (body.yolo_note) statusEl.textContent += ' · ' + body.yolo_note;
+        if (body.note) sayChatGone(body.note);
         statusEl.className = 'hitl-approval-status hitl-status-' + (approve ? 'ok' : 'denied');
         statusEl.style.display = 'inline-block';
       }

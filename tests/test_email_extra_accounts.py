@@ -164,7 +164,7 @@ def test_the_general_mailbox_is_listed_as_imap_or_pop_when_complete(vault, monke
     monkeypatch.setattr(router, "vault_retrieve", lambda name: vault.get(name, ""))
     monkeypatch.setenv("EMAIL_ADDRESS", "box@example.org")
     monkeypatch.setenv("EMAIL_PASSWORD", "s3cret-pw")
-    assert accounts.accounts_overview() == [] and router.detect_available_provider() == "sandbox"
+    assert accounts.accounts_overview() == [] and router.detect_available_provider() == ""
     monkeypatch.setenv("EMAIL_IMAP_HOST", "imap.example.org")
     exp = {"name": "imap", "alias": "imap", "type": "imap", "address": "box@example.org",
            "auth": "password", "calendar": False, "source": "main", "removable": False}
@@ -178,7 +178,7 @@ def test_the_general_mailbox_is_listed_as_imap_or_pop_when_complete(vault, monke
     assert accounts.accounts_overview() == []
     monkeypatch.setenv("EMAIL_PASSWORD", "s3cret-pw")
     monkeypatch.setenv("EMAIL_PROTOCOL", "pop")
-    assert accounts.accounts_overview() == [] and router.detect_available_provider() == "sandbox"
+    assert accounts.accounts_overview() == [] and router.detect_available_provider() == ""
     monkeypatch.setenv("EMAIL_POP_HOST", "pop.example.org")
     assert accounts.accounts_overview() == [{**exp, "name": "pop", "alias": "pop", "type": "pop"}]
     assert router.detect_available_provider() == "pop"

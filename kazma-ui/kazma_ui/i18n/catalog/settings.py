@@ -926,6 +926,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
     },
+    "settings.restore_key_address": {
+        "en": "The key set here may be for another address. Both stay as they are now; to change them, use Settings.",
+        "ar": "قد يكون المفتاح المضبوط هنا لعنوان آخر. يبقى الاثنان كما هما الآن، ولتغييرهما استخدم الإعدادات.",
+    },
+    "settings.migrate.state_failed": {
+        "ar": "تعذّر حذف جلسات التثبيت السابق وموافقاته من الإعدادات المستوردة، فتوقف الاستيراد",
+        "en": "Could not take the earlier install's sessions and approvals out of the imported settings. Import stopped",
+    },
     "settings.migrate.failed": {
         "ar": "فشل الاستيراد",
         "en": "Import failed",
@@ -1823,8 +1831,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Always available",
     },
     "settings.email_auto_hint": {
-        "ar": "الدردشة تستخدم صندوق البريد الافتراضي إن حددته، وإن لم يكن متصلًا فستخبرك. وإن لم تحدد صندوقًا فأول حساب متصل، وإلا sandbox. تظهر بادئة الوضع في الرد.",
-        "en": "Chat uses your default mailbox if you set one, and says so if it isn't connected. Without a default it uses the first connected account, otherwise sandbox. Banner shows [sandbox|gmail|gmail_pop|microsoft_graph|microsoft_imap|imap|pop] mode.",
+        "ar": "إذا حدّدت صندوق بريد افتراضيًا، تستخدمه كاظمه وتخبرك إن لم يكن متصلًا. وإلا تستخدم أول حساب متصل. وإذا لم تربط أي حساب، تخبرك بذلك دون طلب موافقتك. ولا تستخدم البريد التجريبي إلا إذا طلبته بالاسم أو جعلته الافتراضي.",
+        "en": "If you set a default mailbox, Kazma uses it and tells you if it isn't connected. Otherwise, Kazma uses the first connected account. If you haven't connected one, Kazma tells you without asking for approval. Kazma uses the practice mailbox only if you ask for it by name or make it the default.",
     },
     "settings.calendar_active": {
         "ar": "المزوّد النشط",
@@ -1835,8 +1843,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Connect Google Calendar",
     },
     "settings.calendar_desc": {
-        "ar": "يستخدم المهارة الأصلية list_events / create_event تقويم Google الحقيقي عند الاتصال. بدون رمز تقويم كانت الأداة تسقط بصمت إلى sandbox وتبدو كتقويم فارغ.",
-        "en": "The calendar skill (list_events / create_event) uses your real Google Calendar when connected. Without a calendar token it used to fall back silently to an empty sandbox.",
+        "ar": "إذا حدّدت تقويمًا افتراضيًا، تستخدمه كاظمه وتخبرك إن لم يكن متصلًا. وإلا تستخدم أول تقويم متصل وتخبرك إن لم تربط أي تقويم. ولا تستخدم التقويم التجريبي إلا إذا طلبته بالاسم أو جعلته الافتراضي. تبقى المواعيد التجريبية في هذه النسخة من كاظمه ولا يُدعى إليها أحد.",
+        "en": "If you set a default calendar, Kazma uses it and tells you if it isn't connected. Otherwise, Kazma uses the first connected calendar and tells you if none is connected. Kazma uses the practice calendar only if you ask for it by name or make it the default. Practice events stay in this Kazma and nobody is invited.",
     },
     "settings.calendar_disconnect_confirm": {
         "ar": "فصل تقويم Google؟ تتوقف كاظمه عن قراءته وتعديله حتى تربطه من هنا مرة أخرى. يبقى Gmail مربوطًا.",
@@ -2051,12 +2059,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Sandbox",
     },
     "settings.email_sandbox_desc": {
-        "ar": "صندوق بريد تجريبي محلي — بلا بيانات اعتماد. آمن لاختبار القائمة والتحليل والمسودات.",
-        "en": "Local SQLite demo mailbox — no credentials. Safe for testing list/analyze/send drafts.",
+        "ar": "صندوق بريد تجريبي على هذا الجهاز. لا تصل رسائله إلى أحد.",
+        "en": "A practice mailbox on this computer. Its messages reach nobody.",
     },
     "settings.email_sandbox_try": {
-        "ar": "جرّب في الدردشة: «اعرض بريدي» أو «حلّل رسالة اليانصيب».",
-        "en": "Try in chat: “List my inbox” or “Analyze the lottery email”.",
+        "ar": "جرّب في الدردشة: «اعرض بريدي التجريبي».",
+        "en": "Try in chat: “List my practice mailbox”.",
     },
     "settings.email_save_gmail": {
         "ar": "حفظ Gmail",
@@ -5445,8 +5453,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Keys brought back from this install's vault (nothing to enter): {count}",
     },
     "settings.restore_keys_reenter": {
-        "ar": "مفاتيح لم تعد في هذه الخزنة، أدخلها مجددًا من الإعدادات: {count}",
-        "en": "Keys this vault no longer has, to enter again in Settings: {count}",
+        "ar": "مفاتيح تُدخلها مجددًا من الإعدادات (لم تعد في هذه الخزنة، أو محفوظة لعنوان آخر): {count}",
+        "en": "Keys to enter again in Settings (no longer in this vault, or saved for another address): {count}",
     },
     "settings.restore_keys_kept": {
         "ar": "المفاتيح التي لديك الآن تبقى كما هي: {count}",
@@ -5467,6 +5475,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.restore_refused": {
         "ar": "لم تُستعد لأن القيمة غير مسموح بها: {count}",
         "en": "Not restored, the value is not allowed: {count}",
+    },
+    "settings.restore_left_out": {
+        "ar": "لم يُستعد في {list}: {names}. أضفهم بنفسك إن كان مسموحًا لهم باستخدام كاظمه.",
+        "en": "Not brought back in {list}: {names}. Add them yourself if they may still use Kazma.",
     },
     "settings.restore_unchanged": {
         "ar": "مطابقة للنسخة أصلًا: {count}",

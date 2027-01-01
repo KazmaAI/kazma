@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from kazma_core.agent.made_files import note_made
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
 
 __all__ = ["MAX_DOWNLOAD_BYTES", "download_image"]
@@ -109,6 +110,7 @@ async def download_image(url: str, name: str = "") -> str:
             "saved. An SVG or a web page cannot go into a document."
         )
     path = await asyncio.to_thread(_save, data, _file_stem(name, got.url), kind)
+    await asyncio.to_thread(note_made, path, "finished")
     return (
         f"Picture saved: {path} ({max(1, len(data) // 1024)} KB, {kind.upper()}).\n"
         f"Put it in a document with ![caption]({path}) on a line of its own, or as a slide's image."

@@ -342,6 +342,7 @@ def _file_attachment(file_path: str) -> dict[str, Any] | str:
     """
     import mimetypes
 
+    from kazma_core.chat_files import plain_name
     from kazma_core.store_registry import is_kazma_store, store_refusal
     from kazma_core.workspace.binding import resolve_tool_path
 
@@ -359,7 +360,7 @@ def _file_attachment(file_path: str) -> dict[str, Any] | str:
     mime, _ = mimetypes.guess_type(str(p))
     return {
         "kind": "file",
-        "filename": p.name,
+        "filename": plain_name(p),
         "mime": mime or "application/octet-stream",
         "data": p.read_bytes(),
     }
