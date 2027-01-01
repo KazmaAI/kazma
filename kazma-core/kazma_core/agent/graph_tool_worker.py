@@ -10,6 +10,7 @@ import sqlite3
 import time
 from typing import Any
 
+from kazma_core.agent import approval_stop
 from kazma_core.agent.effect_journal import EffectUncertain, execute_effect
 from kazma_core.agent.raw_document_guard import raw_document_refusal
 from kazma_core.agent.graph_helpers import (
@@ -252,6 +253,7 @@ def _commitment_resolve_gate(
     allow_interrupt: bool = True,
     asked: list[int] | None = None,
     choice_words: list[str] | None = None,
+    held: list[PendingToolCall] | None = None,
 ) -> tuple[list[PendingToolCall], list[ToolResult]]:
     """Phase 2.5 (SRP): the semantic commitment gate, extracted from
     tool_worker_node for independent testing + cleaner separation of policy
@@ -260,6 +262,7 @@ def _commitment_resolve_gate(
 
     *asked* counts the interrupts it makes (``asked[0]``): the step reads
     the answer to its approval card at the next index (``_card_answer``).
+    *held*, when no further card may be shown, takes the calls that would ask.
     """
     from langgraph.types import interrupt  # not imported at module level
     semantic_blocked: list[ToolResult] = []
@@ -502,6 +505,8 @@ def _commitment_resolve_gate(
                     outcome="terminal",
                 ))
                 _record_terminal("auto_denied")
+        elif held is not None:
+            held.extend(_tc for _tc, _ in semantic_hold)
         else:
             _items = [{
                 "tool_call_id": str(_tc.get("id") or ""),
@@ -1306,12 +1311,26 @@ async def tool_worker_node(
         # worker thread -- and its GraphInterrupt propagates through the await.
         _asked = [0]  # the interrupts this run made before the approval card
         choice_words: list[str] = []
+        # Five approved cards without a result: a question, no further card (agent.approval_stop).
+        _no_more_cards = bool(state.get("cards_without_result")) and await asyncio.to_thread(
+            approval_stop.cards_used_up, state)
+        _held: list[PendingToolCall] | None = [] if _no_more_cards else None
         pending, semantic_blocked = await asyncio.to_thread(
             _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked,
-            choice_words=choice_words,
+            choice_words=choice_words, held=_held,
         )
         semantic_blocked = [*preflight_refused, *semantic_blocked]
 
+        async def _ask_the_person(answered: list[ToolResult], card: dict[str, Any]) -> dict[str, Any]:
+            answered = [*constraint_blocked_results, *semantic_blocked, *answered]
+            stopped = await asyncio.to_thread(
+                approval_stop.stop_round, state, answered, card, _last_user_text(state))
+            _show_refused_steps(state, [*answered, *stopped.pop("shown")])
+            return {**stopped, "messages": [_normalize_msg(m) for m in state["messages"]] + stopped["messages"],
+                    "next_node": NodeName.RESPOND, **({"exit_cause": "breaker"} if _tw_rt_on else {})}
+
+        if _held:
+            return await _ask_the_person([], {})
         # ── HITL: separate safe and danger tools ──────────────────────
         safe_tools: list[PendingToolCall] = []
         danger_tools: list[PendingToolCall] = []
@@ -1870,6 +1889,7 @@ async def tool_worker_node(
         approval: Any = None
         approval_tools = list(danger_tools)
         approval_mode = "policy"
+        _pressed = 0  # the cards a person approved in this step
         # Bound here (not at the safe-tool section below) because the
         # auto_deny block appends deny ToolResults before that section runs.
         results: list[ToolResult] = []
@@ -2228,6 +2248,8 @@ async def tool_worker_node(
                 approved = True
                 approval = {"approved": True, "yolo": True}
                 approval_mode = "yolo"
+            elif _no_more_cards:
+                return await _ask_the_person(results, approval_input)
             else:
                 # interrupt() pauses the graph — resumes when /api/approve
                 # calls graph.ainvoke(Command(resume=...), config)
@@ -2258,6 +2280,7 @@ async def tool_worker_node(
                     _asked_repeat += 1
                     approval = interrupt(approval_input)
                     approved = isinstance(approval, dict) and approval.get("approved", False)
+                _pressed = 1 + _asked_again + _asked_repeat if approved else 0
             # Optional selective ids; None/missing → all tools in the batch.
             if isinstance(approval, dict):
                 raw_ids = approval.get("approved_ids")
@@ -2384,6 +2407,10 @@ async def tool_worker_node(
                          is_error=bool(_tr.get("is_error")),
                          args=_args_by_call.get(str(_tr.get("tool_call_id") or "")))
 
+        _cards_used = approval_stop.cards_after(
+            state, [str(tc["name"]) for tc in approval_tools
+                    if approved_ids is None or str(tc.get("id") or "") in approved_ids],
+            pressed=_pressed, arguments=_args_by_call, results=results)
         # S1-3 audit trail: mark the drafts consumed by SUCCESSFUL posts
         # (SQLite read-modify-write under BEGIN IMMEDIATE — off the loop).
         await asyncio.to_thread(
@@ -2623,6 +2650,7 @@ async def tool_worker_node(
             "circuit_breaker_tripped": breaker_tripped_now,
             "consecutive_refusals": breaker_state.consecutive_refusal_rounds,
             "refused_signatures": breaker_state.refused_signatures,
+            "cards_without_result": _cards_used,
             "tool_signatures": sigs,
             "recovery_probes": _probes,
             "outside_text": _seen.as_state(),
