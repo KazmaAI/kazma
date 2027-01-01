@@ -2143,21 +2143,16 @@ class SecretVault:
         none is remembered, and only once in a vault's life."""
         if writes_suppressed() or not self.key_proven():
             return
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                first = at_start and self._conn.execute(
-                    "INSERT OR IGNORE INTO vault_meta (key, value) VALUES (?, ?)",
-                    (_PLACES_NOTED_META, datetime.now(UTC).isoformat())).rowcount
-                for name, place in places.items() if first or not at_start else ():
-                    self._conn.execute(
-                        "INSERT INTO vault_meta (key, value) SELECT ?, ? WHERE EXISTS "
-                        "(SELECT 1 FROM secrets WHERE name = ?) ON CONFLICT(key) DO UPDATE "
-                        "SET value = excluded.value WHERE NOT ?", (_PLACE_META + name, place, name, at_start))
-                self._conn.execute("COMMIT")
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
+            first = at_start and self._conn.execute(
+                "INSERT OR IGNORE INTO vault_meta (key, value) VALUES (?, ?)",
+                (_PLACES_NOTED_META, datetime.now(UTC).isoformat())).rowcount
+            for name, place in places.items() if first or not at_start else ():
+                self._conn.execute(
+                    "INSERT INTO vault_meta (key, value) SELECT ?, ? WHERE EXISTS "
+                    "(SELECT 1 FROM secrets WHERE name = ?) ON CONFLICT(key) DO UPDATE "
+                    "SET value = excluded.value WHERE NOT ?", (_PLACE_META + name, place, name, at_start))
 
     def place_of(self, name: str) -> str:
         """The digest of the address the key *name* was typed for, "" when none is remembered."""
