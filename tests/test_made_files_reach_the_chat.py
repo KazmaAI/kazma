@@ -96,7 +96,7 @@ async def test_the_files_of_a_project_stay_in_its_folder(sent, files, pictures, 
               for name in ("done", "b.py", "c.py", "d.py")[:files]]
     logo = [[("generate_image", {"prompt": "logo"})]] * pictures
     text, results = await _turn("telegram", writes[:2], writes[2:], *logo)
-    assert [s["filename"].rpartition(".")[2] for s in sent] == arrive and "Not sent" not in text
+    assert [s["filename"].rpartition(".")[2] for s in sent] == arrive and "Not sent" not in text, (text, results)
     assert sum("no send_file" in result["content"] for result in results) == 3 + pictures
 
 
