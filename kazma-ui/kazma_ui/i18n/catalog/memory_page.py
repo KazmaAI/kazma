@@ -652,6 +652,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "That file is not a backup of memory, so nothing was restored.",
         "ar": "هذا الملف ليس نسخة احتياطية من الذاكرة، لذلك لم يُستعد شيء.",
     },
+    "memory.page.restore_damaged": {
+        "en": "This copy is damaged. Memory was not changed. Choose another copy.",
+        "ar": "هذه النسخة تالفة. لم تتغير الذاكرة. اختر نسخة أخرى.",
+    },
+    "memory.page.restore_partial": {
+        "en": "Part of this copy is damaged. Some memories may be unreadable.",
+        "ar": "جزء من هذه النسخة تالف. قد تتعذّر قراءة بعض الذكريات.",
+    },
+    "memory.page.restore_changed": {
+        "en": "The copy changed during restore. Memory was not changed. Try again.",
+        "ar": "تغيّرت النسخة أثناء الاستعادة. لم تتغير الذاكرة. أعد المحاولة.",
+    },
     "memory.page.restore_held": {
         "en": "Nothing was restored. Memory's file is damaged and could not be replaced. Stop Kazma, move {file} to another folder, start Kazma, and restore this copy again.",
         "ar": "لم يُستعد شيء. ملف الذاكرة تالف وتعذّر استبداله. أوقف كاظمه، وانقل {file} إلى مجلد آخر، ثم شغّل كاظمه واستعد هذه النسخة مرة أخرى.",
