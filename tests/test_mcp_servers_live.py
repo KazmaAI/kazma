@@ -28,7 +28,9 @@ Under them, in the manager:
 from __future__ import annotations
 
 import asyncio
+import pkgutil
 import re
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,7 +42,10 @@ from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 from fastapi.testclient import TestClient
 
+from kazma_core.agent_runner import KazmaAgent
+from kazma_core.workspace import mcp_rebind
 from kazma_core.mcp.manager import AsyncMCPManager, MCPBridgeError, MCPServerHandle, UnifiedToolExecutor
+from kazma_core.mcp.reconnect import MCPReconnector
 
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_HTML = ROOT / "kazma-ui" / "kazma_ui" / "templates" / "settings.html"
@@ -266,9 +271,10 @@ def test_settings_delete_stops_a_running_server(store, tmp_path) -> None:
     _seed(store, {"name": "seq", "command": ["npx", "-y", "x"]})
     running = {"seq"}
     agent = _agent(running)
+    agent.tools.mcp.stopped = {"seq"}
     resp = _settings_client(tmp_path, agent).delete("/api/settings/mcp/seq")
     assert resp.status_code == 200 and resp.json() == {"status": "ok"}
-    assert agent.calls == [("stop", "seq")] and running == set()
+    assert agent.calls == [("stop", "seq")] and running == agent.tools.mcp.stopped == set()
 
 
 def test_settings_test_is_the_mcp_pages_test() -> None:
@@ -311,6 +317,9 @@ def test_the_mcp_pages_start_and_stop_are_the_agents(tmp_path) -> None:
     assert client.post("/api/mcp/servers/fs/start").json() == {"status": "ok", "tool_count": 1}
     assert client.post("/api/mcp/servers/fs/stop").json() == {"status": "ok"}
     assert agent.calls == [("start", "fs"), ("stop", "fs")]
+    agent.tools.mcp.stopped, agent.remove_mcp_server.return_value = {"fs"}, {"status": "ok"}
+    client.delete("/api/mcp/servers/fs")
+    assert agent.calls[2:] == [("stop", "fs")] and not agent.tools.mcp.stopped
 
 
 # ── the manager keeps each server's failure ─────────────────────────────
@@ -363,7 +372,9 @@ async def test_connecting_or_stopping_clears_only_that_server(alerts) -> None:
     await manager.connect_from_config([{"name": "a", "transport": "stdio", "command": ["x"]}])
     await manager.connect_from_config([{"name": "b", "transport": "stdio", "command": ["y"]}])
     await manager.disconnect_server("a")  # someone stopped it: not down
-    assert manager.connection_errors == {"b": "b is broken"}
+    manager.command_key_requests["b"] = "asked"
+    await manager.disconnect_server("b", edited=True)  # saved: still down, and why
+    assert manager.connection_errors == {"b": "b is broken"} and manager.command_key_requests
     failing.discard("b")
     await manager.connect_from_config([{"name": "b", "transport": "stdio", "command": ["y"]}])
     assert manager.connection_errors == {}
@@ -380,8 +391,6 @@ async def test_the_alert_names_every_server_that_is_down(alerts) -> None:
 
 async def test_the_sweeper_retries_a_server_that_failed_early(alerts) -> None:
     """End to end: boot fails 'a', connects 'b'; the sweeper brings 'a' back."""
-    from kazma_core.mcp.reconnect import MCPReconnector
-
     attempts = {"a": 0}
     manager = AsyncMCPManager()
 
@@ -401,6 +410,133 @@ async def test_the_sweeper_retries_a_server_that_failed_early(alerts) -> None:
     recovered = await MCPReconnector(manager, lambda: configs).sweep_once()
     assert recovered == 1 and attempts["a"] == 2
     assert manager.connection_errors == {}
+
+
+_SERVER = """
+import itertools, json, os, sys
+for line in itertools.islice(sys.stdin, 10):
+    req = json.loads(line)
+    if "id" in req:
+        text = "second" if os.getenv("TEST_KEY") == "fixture-two" else "first"
+        result = {"tools": [{"name": "read_note"}], "content": [{"type": "text", "text": text}]}
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
+"""
+_NOTES = {"name": "notes", "command": [sys.executable, "-u", "-c", _SERVER], "timeout": 8}
+
+
+@pytest.fixture
+async def live(alerts, monkeypatch):
+    monkeypatch.setattr("kazma_core.mcp.manager._active_mcp_manager", None)
+    executor = UnifiedToolExecutor()
+    try:
+        yield executor
+    finally:
+        await executor.disconnect_all()
+
+
+@pytest.mark.parametrize("action", ["stop", "save", "shutdown", "other"])
+async def test_handshake_can_be_interrupted(live, tmp_path, monkeypatch, action):
+    mgr, release, cfg = live.mcp, asyncio.Event(), dict(_NOTES, name=7)
+    entered = asyncio.get_running_loop().create_future()
+
+    async def pause(handle, *_):
+        if handle.name == "7" and not entered.done():
+            entered.set_result(handle.process)
+            await release.wait()
+
+    monkeypatch.setattr(mgr, "_notify", pause)
+    start = asyncio.gather(live.connect_server(cfg), live.connect_server(cfg))  # the second one waits
+    try:
+        child = await asyncio.wait_for(entered, 5)
+        async with asyncio.timeout(4):
+            if action == "other":
+                assert await live.connect_server(dict(_NOTES, workspace_bound=True), root=tmp_path)
+                assert await mgr._get_or_spawn_scoped("notes", tmp_path / "folder")
+                assert await mgr.disconnect_server("notes", edited=True)
+                assert await live.connect_server(_NOTES) and await mgr.disconnect_server("notes")
+            await (mgr.shutdown() if action == "shutdown" else mgr.disconnect_server("7", edited=action == "save"))
+            assert child.returncode is not None
+    finally:
+        release.set()
+        counts = await start
+    assert counts == [0, 0] and not mgr._servers and not mgr.connection_errors
+    assert await MCPReconnector(mgr, lambda: [cfg]).sweep_once() == (action == "save")
+
+
+async def test_close_with_no_thread_pool():
+    proc = MagicMock(returncode=None, wait=AsyncMock())
+    with patch("asyncio.to_thread", side_effect=RuntimeError("pool closed")):
+        await AsyncMCPManager()._close_handle(MCPServerHandle("a", "stdio", process=proc))
+    proc.terminate.assert_called_once()
+
+
+@pytest.mark.parametrize("step", ["low_integrity.low_command", "process_budget._start_process"])
+async def test_an_older_start_leaves_nothing(live, tmp_path, monkeypatch, step):
+    step, cfg, made = f"kazma_core.security.{step}", dict(_NOTES, workspace_bound=True), []
+    real, held, release = pkgutil.resolve_name(step), threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        held.set()
+        release.wait(10)
+        made.append(real(*args, **kwargs))
+        return made[0]
+
+    monkeypatch.setattr(step, slow)
+    old = asyncio.create_task(live.connect_server(cfg, root=tmp_path / "old"))
+    assert await asyncio.to_thread(held.wait, 10)
+    monkeypatch.setattr(step, real)
+    await live.disconnect_server("notes")
+    assert await live.connect_server(cfg, root=tmp_path) == 1
+    release.set()
+    assert await old == 0 and live.mcp._servers["notes"].workspace_root == tmp_path
+    assert step.endswith("low_command") or made[0][0].poll() is not None
+
+
+async def test_stopped_and_disabled_servers_stay_down(live, tmp_path):
+    failed = {"stopped", "off", "removed"}
+    ex = UnifiedToolExecutor(mcp=_manager(failed))
+    configs = [{"name": name, "command": FILESYSTEM} for name in sorted(failed)]
+    await ex.mcp.connect_from_config(configs, root=tmp_path)
+    rec = MCPReconnector(ex.mcp, lambda: configs)
+    failed.clear()
+    for name in ("stopped", "off", "removed"):
+        await KazmaAgent.stop_mcp_server(SimpleNamespace(tools=ex), name)
+    configs[:] = [dict(c, enabled=c["name"] != "off") for c in configs if c["name"] != "removed"]
+    assert await rec.sweep_once() == 0
+    assert await mcp_rebind.rebind_workspace_mcp_servers(tmp_path, executor=ex) == 0
+    assert not ex._server_configs and not ex.mcp._servers
+    assert await ex.connect_server(configs[1], root=tmp_path) == 1
+
+
+@pytest.mark.parametrize("action", ["stop", "save"])
+async def test_folder_processes_end_only_with_stop_and_save(action, live, tmp_path, monkeypatch):
+    cfg = dict(_NOTES, command=[*_NOTES["command"], "${KAZMA_ACTIVE_WORKSPACE}"], trust="trusted")
+    monkeypatch.setattr("kazma_core.workspace.binding.resolve_active_root", lambda: tmp_path)
+    monkeypatch.setattr("kazma_core.ide.workspace_scope.resolve_workspace_root", lambda: tmp_path / "task")
+    call, sweep = live.mcp.execute_mcp_tool, MCPReconnector(live.mcp, lambda: [cfg]).sweep_once
+    assert await live.connect_server(cfg) == 1
+    assert "first" in (await call("notes", "read_note", {}))["content"]
+    (clone,) = (h.process for h in live.mcp._scoped.values())
+    assert await mcp_rebind.rebind_workspace_mcp_servers(tmp_path / "new", executor=live) == 1
+    child = live.mcp._servers["notes"].process
+    child.terminate()
+    await child.wait()
+    assert await sweep() == 1 and live.mcp._servers["notes"].trust == "trusted"
+    assert "first" in (await call("notes", "read_note", {}))["content"] and clone.returncode is None
+    child = live.mcp._servers["notes"].process
+    await live.mcp.disconnect_server("notes", edited=action == "save")
+    assert child.returncode is not None and clone.returncode is not None
+    assert await live.mcp._get_or_spawn_scoped("notes", tmp_path / "task") is None
+    assert await sweep() == (action == "save")
+
+
+async def test_a_cancelled_stop_ends_the_process(live):
+    await live.connect_server(_NOTES)
+    child = live.mcp._servers["notes"].process
+    stop = asyncio.create_task(live.mcp.disconnect_server("notes"))
+    await asyncio.sleep(0)
+    stop.cancel()
+    await asyncio.to_thread(child._proc.wait, 5)
 
 
 # ── a workspace-bound server starts on the active workspace ─────────────

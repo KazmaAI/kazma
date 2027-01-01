@@ -349,7 +349,7 @@ def restore_files(
             else "no .env -- the restored vault cannot be decrypted")
     res.add("config present", (dest / "kazma.yaml").is_file(),
             "" if (dest / "kazma.yaml").is_file()
-            else "no kazma.yaml -- restored install boots with no tools")
+            else "no kazma.yaml -- Kazma falls back to built-in defaults and still registers built-in tools")
 
     # Postgres dump, restored beside the files rather than loaded. Through a
     # staging folder of its own: restic rebuilds the source's absolute path

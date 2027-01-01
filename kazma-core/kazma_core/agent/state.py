@@ -102,6 +102,7 @@ class ToolResult(TypedDict, total=False):
     refused: bool
     # True when nobody knows whether the call took effect (a send cut off).
     effect_uncertain: bool
+    made_files: list[dict[str, str]]  # for the person (agent/made_files.py)
 
 
 # ── Scratchpad merge reducer (context-integrity S1-1) ───────────────────
@@ -187,6 +188,7 @@ class SupervisorState(TypedDict, total=False):
 
     tool_results: dict[str, Any]
     """Historical tool results keyed by tool_call_id (cumulative)."""
+    turn_wrote: dict[str, Any]  # How many files the turn wrote (agent/made_files.py).
 
     task_proofs: dict[str, Any]
     """What the task check still needs of this turn's calls that left the
@@ -306,6 +308,12 @@ class SupervisorState(TypedDict, total=False):
     refused_signatures: list[str]
     """Pre-execution refusals stop on repeat. Known failures carry a count
     and allow a retry after a change, stopping at the fifth failure."""
+
+    cards_without_result: list[str]
+    """The cards approved since the turn's last result, each by its tools (``agent.approval_stop``)."""
+
+    approval_stop: str
+    """Kazma's words for a turn those cards ended; ``""`` for every other turn."""
 
     tool_signatures: list[str]
     """Recent (tool_name, canonical-args) signatures for semantic-loop
@@ -548,6 +556,8 @@ def initial_supervisor_state(
         circuit_breaker_tripped=False,
         consecutive_refusals=0,
         refused_signatures=[],
+        cards_without_result=[],
+        approval_stop="",
         tool_signatures=[],
         auto_continue=False,
         task_status=TaskStatus.IDLE,

@@ -104,6 +104,8 @@ def _decided_card_message(gate: Any, lang: str) -> str | None:
         return say_key("gateway.hitl.late_expired", lang, when=when, tool=tool)
     decision = (gate.decision or "").lower()
     if decision.startswith("approve") or decision in ("yolo", "tool"):
+        if str(gate.actor or "").startswith("web:"):
+            return say_key("gateway.hitl.late_approved_on_web", lang, when=when)
         return None  # the approve path below says it, with its debounce
     if decision.startswith("deny"):
         return say_key("gateway.hitl.late_denied", lang, when=when, tool=tool)
@@ -461,8 +463,15 @@ _INVISIBLE: dict[int, str | None] = {
 }
 
 
+def _written_lines(text: str) -> list[str]:
+    """The lines of *text* as a program that runs the file counts them: only ``\\n`` and ``\\r\\n`` end one.
+    ``splitlines`` also ends one at U+0085, U+2028, a form feed and five more, and takes them out: they stay, as marks."""
+    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    return lines if lines[-1] else lines[:-1]
+
+
 def _hunk_lines(old: str, new: str) -> list[str]:
-    return [f"- {ln}" for ln in str(old or "").splitlines()] + [f"+ {ln}" for ln in str(new or "").splitlines()]
+    return [f"- {ln}" for ln in _written_lines(old)] + [f"+ {ln}" for ln in _written_lines(new)]
 
 
 def _describe_noop(old: str, new: str, lang: str = "en") -> str | None:
@@ -518,7 +527,7 @@ def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
         out += [f"\n{i}. {path}", *rest(item)]
         patch = str(item.get("patch") or "").strip()
         if patch:
-            out.extend(patch.splitlines())
+            out.extend(_written_lines(patch))
         else:
             old = str(item.get("old_string") or "")
             new = str(item.get("new_string") or "")
@@ -551,7 +560,7 @@ def _format_content_preview(tool: str, args: Any, lang: str = "en") -> str | Non
     path = args.get("path")
     if path:
         lines.append(f"path: {path}")
-    all_lines = body.splitlines()
+    all_lines = _written_lines(body)
     lines.append(say_key("gateway.hitl.content_size", lang, field=field,
                          chars=count("gateway.hitl.characters", len(body)),
                          lines=count("gateway.hitl.lines", len(all_lines))))
@@ -885,7 +894,7 @@ def _build_approval_prompt(
         names = named or (lambda lang: word("gateway.hitl.someone_else", lang))
         out = {**out, "markup": None,
                "text": out["text"] + "\n\n" + say_key("gateway.hitl.waiting_for", lang_of(payload), names=names)}
-    return {**out, "text": plain_card(out["text"]), "card": out["text"]}
+    return {**out, "text": plain_card(out["text"]), "card": out["text"], "id": _gate_request_id(thread_id, payload)}
 
 
 def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str) -> list[str]:
@@ -1229,7 +1238,7 @@ CHAT_APP_PLATFORMS = frozenset({"telegram", "discord", "slack"})
 async def _resume_into_chat(
     graph: Any, manager: Any, lock_getter: Any, *, resume_cmd: Any, resume_config: dict[str, Any],
     thread_id: str, platform: str, target_id: str, notice: str, notice_first: bool,
-    fallback_text: str, failed_text: str, label: str,
+    fallback_text: str, failed_text: str, label: str, card: str = "",
 ) -> None:
     """Resume a chat app's turn under its thread lock and deliver what it adds
     (and the card it pauses on next), with *notice* said before or after the
@@ -1242,22 +1251,39 @@ async def _resume_into_chat(
         if not await manager.send(card_message(platform, target_id, {"card": text}, {})):
             logger.warning("[%s] a notice did not reach %s (thread=%s)", label, platform, thread_id[:12])
 
-    try:
-        if notice_first:
-            await tell(notice)
+    async def done(work: Any, *, label: str, level: int = logging.WARNING) -> bool:
+        """Whether *work* was done. One that raises is logged, and stops nothing that comes after it."""
+        try:
+            return await work is not False
+        except Exception:
+            logger.log(level, "[%s] thread=%s failed", label, thread_id[:12], exc_info=True)
+            return False
+
+    async def resume() -> None:
         lock = await lock_getter(thread_id) if lock_getter is not None else None
         async with (lock if lock is not None else contextlib.AsyncExitStack()):
             result_state, chained = await _run_resume(graph, resume_cmd, resume_config, thread_id)
         if not notice_first:
-            await tell(notice)
+            await done(tell(notice), label=f"{label}: a notice")
         await _deliver_resume(
             manager, platform=platform, target_id=target_id, ctx={}, thread_id=thread_id,
             result_state=result_state, chained=chained, fallback_text=fallback_text,
         )
-    except Exception:
-        logger.exception("[%s] resuming thread=%s failed", label, thread_id[:12])
-        with contextlib.suppress(Exception):
-            await tell(failed_text)
+
+    if notice_first and not await done(_write_on_card(manager, platform, card, notice), label=f"{label}: the card"):
+        await done(tell(notice), label=f"{label}: a notice")
+    if not await done(resume(), label=f"{label}: resuming", level=logging.ERROR):
+        await done(tell(failed_text), label=f"{label}: a notice")
+
+
+async def _write_on_card(manager: Any, platform: str, card: str, text: str) -> bool:
+    """*text* in the place of the approval card *card* and its buttons (Telegram). False: say it in a message."""
+    from kazma_gateway.gateway import dropped_for_its_person
+    from kazma_gateway.send_report import CARDS
+
+    target, message_id = CARDS.pop(card, ("", ""))
+    adapter = manager.adapter_named(platform) if message_id and not dropped_for_its_person(target) else None
+    return adapter is not None and bool(await adapter.plan_edit(target.partition(":")[2], message_id, text))
 
 
 def make_timeout_resumer(graph: Any, manager: Any, lock_getter: Any):
@@ -1270,6 +1296,7 @@ def make_timeout_resumer(graph: Any, manager: Any, lock_getter: Any):
     its thread lock, and the outcome is delivered to the chat the turn's
     routing names (its ``delivery_target``, recorded in the checkpoint: a
     paused card outlives the session store's five minutes).
+    *approved*: the owner answered it on the web (``kazma_ui.chat_app_answer``).
     """
 
     async def resume_after_timeout(
@@ -1280,9 +1307,19 @@ def make_timeout_resumer(graph: Any, manager: Any, lock_getter: Any):
         platform: str,
         target_id: str,
         tool: str,
-        timeout_s: float,
+        timeout_s: float = 0.0,
         lang: str = BOTH,
+        approved: bool | None = None,
+        card: str = "",
     ) -> None:
+        if approved is not None:
+            said, rest = (("gateway.hitl.approved_on_web", "gateway.hitl.approved_continuing") if approved else
+                          ("gateway.hitl.denied_on_web", "gateway.hitl.denied_done"))
+            return await _resume_into_chat(
+                graph, manager, lock_getter, resume_cmd=resume_cmd, resume_config=resume_config,
+                thread_id=thread_id, platform=platform, target_id=target_id, card=card, label="HITL web answer",
+                notice=say_key(said, lang, tool=_tool_named(tool)), notice_first=True,
+                fallback_text=say_key(rest, lang), failed_text=say_key("gateway.hitl.resume_failed", lang))
         # In the expired card's language (its ``card_lang``), both without one.
         def notice_in(each: str) -> str:
             return word("gateway.hitl.expired_after", each, tool=_tool_named(tool),

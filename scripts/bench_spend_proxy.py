@@ -26,6 +26,7 @@ import http.server
 import json
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -144,7 +145,9 @@ def _read_body(handler: http.server.BaseHTTPRequestHandler) -> bytes:
 class SpendProxy:
     """The proxy (module doc), on a free loopback port while open."""
 
-    def __init__(self, origins: list[str], share: SpendShare, *, timeout_s: float = 600.0) -> None:
+    def __init__(self, origins: list[str], share: SpendShare, *, timeout_s: float = 600.0,
+                 provider: httpx.BaseTransport | None = None) -> None:
+        """*provider* answers in the providers' place (a stream, unread): no connection is opened."""
         self.origins = frozenset(origin_of(o) for o in origins if o)
         self.share = share
         #: Requests this proxy refused itself (an origin not the run's, a
@@ -153,10 +156,10 @@ class SpendProxy:
         #: Model calls sent on to the provider.
         self.forwarded = 0
         self._lock = threading.Lock()
-        self.client = httpx.Client(transport=bench_spend.SpendTransport(httpx.HTTPTransport(), share),
+        self.client = httpx.Client(transport=bench_spend.SpendTransport(provider or httpx.HTTPTransport(), share),
                                    timeout=httpx.Timeout(timeout_s, connect=10.0), follow_redirects=False,
                                    trust_env=False)
-        self.reader = httpx.Client(transport=bench_spend.ReadTransport(httpx.HTTPTransport()),
+        self.reader = httpx.Client(transport=bench_spend.ReadTransport(provider or httpx.HTTPTransport()),
                                    timeout=httpx.Timeout(60.0, connect=10.0), follow_redirects=False,
                                    trust_env=False)
         proxy = self
@@ -196,9 +199,27 @@ class SpendProxy:
         self.client.close()
         self.reader.close()
 
-    def child_env(self, env: dict[str, str]) -> dict[str, str]:
+    def carry_key(self, key: str) -> None:
+        """Put *key* on each request on its way to the provider: the child holds a placeholder
+        only. An answer that refuses the key may quote it (401, 403): it is not passed on."""
+        def on_its_way(request: httpx.Request) -> None:
+            request.headers["authorization"] = f"Bearer {key}"
+
+        def refused(response: httpx.Response) -> None:
+            if response.status_code in (401, 403):
+                raise httpx.TransportError("the provider refused the key")
+
+        for client in (self.client, self.reader):
+            client.event_hooks = {"request": [on_its_way], "response": [refused]}
+
+    def child_env(self, env: dict[str, str], stand_ins: dict[str, str] | None = None) -> dict[str, str]:
         """*env* with the start-up hook first on its path and this proxy
-        named: what the child is started with."""
+        named: what the child is started with. *stand_ins*: the services this
+        run answers itself, each by its origin and its address on this
+        machine (``{"https://api.telegram.org": "http://127.0.0.1:5001"}``)."""
+        for origin, address in (stand_ins or {}).items():
+            if origin in self.origins or not re.fullmatch(r"http:/{2}127\.0\.0\.1:\d{1,5}", address):
+                raise ValueError(f"no stand-in for {origin}: it must be on 127.0.0.1, and never the provider's")
         # A proxy of this machine's (HTTP_PROXY and its kin) would be picked
         # by the child's client from the provider's address before the hook
         # sends it here, the key with it (the review of 6287371b4): none.
@@ -211,6 +232,7 @@ class SpendProxy:
         out["PYTHONPATH"] = str(HOOK) + (os.pathsep + held if held else "")
         out["REAL_USE_SPEND_ADDRESS"] = self.url
         out["REAL_USE_SPEND_ORIGINS"] = ",".join(sorted(self.origins))
+        out["REAL_USE_STAND_INS"] = json.dumps(stand_ins or {})
         return out
 
     def _refuse(self, handler: http.server.BaseHTTPRequestHandler, status: int, why: str, *,

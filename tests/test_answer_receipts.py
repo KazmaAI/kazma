@@ -63,6 +63,7 @@ def test_a_generated_document_named_in_its_result_counts():
             "✅ PDF saved: C:/data/documents/Kuwait_history.pdf (3 pages)", False)
     messages, state = _turn("Done: I generated Kuwait_history.pdf for you.", [made])
     assert _final(messages, state) == "Done: I generated Kuwait_history.pdf for you."
+    assert _final(*_turn("I saved it as a.png.", [("generate_image", {}, "Saved to: a.png", False)])) == "I saved it as a.png."
 
 
 def test_an_arabic_claim_is_corrected_in_arabic():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import importlib
 import logging
 import shutil
@@ -177,6 +178,29 @@ def test_ooxml_preflight_rejects_traversal_bomb_and_macros(
         archive.writestr(info, "document.xml")
     with pytest.raises(DocumentSecurityError, match="symbolic link"):
         sniff_document(symlink, document_config)
+
+
+_FONT_TAIL = bytes(range(64))
+
+
+@pytest.mark.parametrize("head", (gzip.compress(b"x"), b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07"))
+def test_an_archive_inside_an_ooxml_file_is_refused_under_any_name(
+    tmp_path: Path, document_config: DocumentConfig, head: bytes
+) -> None:
+    path = tmp_path / "nested.docx"
+    _write_ooxml(path, {"word/document.xml": b"<w/>", "word/fonts/font1.odttf": head + _FONT_TAIL})
+    with pytest.raises(DocumentSecurityError, match="Nested archives"):
+        sniff_document(path, document_config)
+
+
+@pytest.mark.parametrize("third", (b"\x00", b"\x07", b"\x09", b"\xff"))
+def test_an_embedded_font_that_begins_like_gzip_is_read(
+    tmp_path: Path, document_config: DocumentConfig, third: bytes
+) -> None:
+    # Word XORs a font's first 32 bytes with a random key: any two bytes can come first.
+    path = tmp_path / "font.docx"
+    _write_ooxml(path, {"word/document.xml": b"<w/>", "word/fonts/font1.odttf": b"\x1f\x8b" + third + _FONT_TAIL})
+    assert sniff_document(path, document_config).extension == ".docx"
 
 
 @pytest.mark.parametrize(

@@ -22,6 +22,7 @@ from kazma_core.agent.graph_helpers import (
     _ensure_space_lessons,
     _memory_explain_cv,
     _rag_top_k,
+    answers_for_calls_not_run,
     is_unusable_assistant_content,
     sanitize_tool_chains,
 )
@@ -404,6 +405,8 @@ async def supervisor_node(
             "consecutive_tool_failures": 0,
             "consecutive_refusals": 0,
             "refused_signatures": [],
+            "cards_without_result": [],
+            "approval_stop": "",
             "tool_argument_rechecks": 0,
             "checked_answer": "",
             # What the last turn read from outside is not this turn's; a
@@ -1985,7 +1988,8 @@ async def supervisor_node(
         checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
     checked = state.get("checked_answer") if iteration else ""
-    if checked and any(m.get("role") == "user" for m in messages[before_steer:]):
+    if any(m.get("role") == "user" for m in messages[before_steer:]):
+        breaker_reset["cards_without_result"] = []  # the person spoke: their approvals count anew
         checked = breaker_reset["checked_answer"] = ""
 
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:
@@ -2899,26 +2903,24 @@ async def supervisor_node(
             iteration,
             _loop_sig.partition(":")[0],
         )
-        _loop_synth = [
-            {
-                "role": "tool",
-                "tool_call_id": p.get("id") or "",
-                "content": (
-                    f"REPETITION LOOP BREAKER: '{p.get('name') or ''}' was NOT executed — "
-                    "the same call shape (modulo numbers) has already run "
-                    "repeatedly. Do NOT retry it. Produce the final answer "
-                    "NOW from what you already have; if information is "
-                    "missing, say so explicitly."
-                ),
-            }
-            for p in pending
-        ]
+        _loop_synth = answers_for_calls_not_run(
+            state,
+            pending,
+            lambda name: (
+                f"REPETITION LOOP BREAKER: '{name}' was NOT executed — "
+                "the same call shape (modulo numbers) has already run "
+                "repeatedly. Do NOT retry it. Produce the final answer "
+                "NOW from what you already have; if information is "
+                "missing, say so explicitly."
+            ),
+        )
         return {
             **breaker_reset,
             **_tool_patch,
-            "messages": messages + [assistant_msg] + _loop_synth,
+            "messages": messages + [assistant_msg] + _loop_synth["messages"],
             "tool_calls_pending": [],
             "tool_calls_done": [],
+            "tool_results": _loop_synth["tool_results"],
             "next_node": NodeName.RESPOND,
             **_ec("breaker"),
             "iteration": _next_iter,
@@ -2955,23 +2957,21 @@ async def supervisor_node(
                 "call(s) with budget-exhausted notices and routing to respond",
                 _next_iter, len(pending),
             )
-        _synth = [
-            {
-                "role": "tool",
-                "tool_call_id": p.get("id") or "",
-                "content": (
-                    f"{_why} — "
-                    f"'{p.get('name') or ''}' was NOT executed. Work with what you have."
-                ),
-            }
-            for p in pending
-        ]
+        _synth = answers_for_calls_not_run(
+            state,
+            pending,
+            lambda name: (
+                f"{_why} — "
+                f"'{name}' was NOT executed. Work with what you have."
+            ),
+        )
         return {
             **breaker_reset,
             **_tool_patch,
-            "messages": messages + [assistant_msg] + _synth,
+            "messages": messages + [assistant_msg] + _synth["messages"],
             "tool_calls_pending": [],
             "tool_calls_done": [],
+            "tool_results": _synth["tool_results"],
             "next_node": NodeName.RESPOND,
             **_ec("max_iter"),
             "iteration": _next_iter,
