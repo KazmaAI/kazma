@@ -31,8 +31,8 @@ Choose one path. All of them produce the same console scripts: `kazma`, `kazma-t
 
 ### Windows installer (no git, no terminal) {#windows-installer}
 
-From the release after 0.21.2 on, each [release](https://github.com/KazmaAI/kazma/releases)
-carries `kazma-<version>-windows-setup.exe`. Run it, pick **Express** or
+Each [release](https://github.com/KazmaAI/kazma/releases) since 0.22.0
+has `kazma-<version>-windows-setup.exe`. Run it, pick **Express** or
 **Full**, and it does the rest: it lays down that release's files in
 `%LOCALAPPDATA%\Programs\Kazma` and runs the same `setup.cmd` Path A runs, in
 a window that shows each step. When Windows must restart for WSL, setup goes

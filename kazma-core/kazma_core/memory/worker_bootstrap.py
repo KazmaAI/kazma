@@ -1196,11 +1196,12 @@ def _repair_memory_vectors() -> None:
     # this ran once a day for 100 missing vectors, and a model switch waited
     # for someone to click Rebuild. Logs what it re-encodes.
     from kazma_core.memory.embedder import get_embedding_model_name
+    from kazma_core.memory.local_model import embedding_filter
     from kazma_core.memory.reembed import run_vector_repair_pass
     from kazma_core.memory.sweep_cursors import idle_skip
 
-    # Skipped while no memory row changed and the model is the same (part H).
-    with idle_skip("memory vector repair", extra=str(get_embedding_model_name() or "")) as cursor:
+    # Skipped while no memory row changed and the model and the rows it may read are the same (part H).
+    with idle_skip("memory vector repair", extra=f"{get_embedding_model_name() or ''}{embedding_filter('episodes')}") as cursor:
         if cursor.skip:
             return
         out = run_vector_repair_pass()
