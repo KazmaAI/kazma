@@ -32,7 +32,7 @@ CALLS = [
     ("send_message", {"text": "hi", "bot_token": SECRET}),
     ("shell_exec", {"command": "aws s3 ls", "aws_secret_access_key": SECRET}),
     ("vault_store", {"name": "my_key", "value": SECRET, "category": "general"}),
-    ("http_request", {"url": "https://api.example/x", "headers": {"X-Api": SECRET}}),
+    ("http_request", {"url": "https://api.example/x", "headers": {"X-Api-Key": SECRET}}),
     ("mcp__acme__run", {"config": {"nested": {"refresh_token": SECRET}}}),
     ("shell_exec", {"command": f"git clone https://user:{SECRET}@example.com/r.git"}),
 ]
@@ -53,6 +53,18 @@ def test_the_swarm_card_hides_each_secret(tool, args):
         assert f"{name}: " in card.text  # every name stays (SW-S03)
     assert card.digest == arguments_digest(raw)  # the hash is of the real call
     assert f"arguments sha256: {card.digest}" in card.text
+
+
+def test_a_header_of_uncertain_purpose_stays_off_the_bus():
+    args = {"url": "https://api.example/x", "headers": {"X-Api": SECRET}}
+    raw = json.dumps(args)
+    card = render_arguments(raw, tool="http_request")
+    assert not card.complete and SECRET not in card.text
+    assert card.digest == arguments_digest(raw)
+    assert SECRET not in _chat_card("http_request", args)
+    assert approval_args.mask_notes({"tool": "http_request", "args": raw}) == [
+        {"code": "hidden_parts", "count": 1}, {"code": "text_missing"}, {"code": "hidden_with_key"},
+    ]
 
 
 @pytest.mark.parametrize(("tool", "args"), CALLS)

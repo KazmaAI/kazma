@@ -1,13 +1,10 @@
-"""Which form of a noun an Arabic count takes: the web UI's catalog and an approval card's notes both ask here."""
+"""Arabic count forms shared by the web catalog and approval cards."""
 
 from __future__ import annotations
 
 
 def get_arabic_plural_form(count: int | float) -> str:
-    """Return the CLDR plural category for Arabic based on count.
-
-    Categories: 'zero', 'one', 'two', 'few', 'many', 'other'
-    """
+    """Return the Arabic CLDR category for count."""
     n = abs(float(count))
     if n == 0:
         return "zero"

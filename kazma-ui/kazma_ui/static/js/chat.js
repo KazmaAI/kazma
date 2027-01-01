@@ -4831,8 +4831,8 @@
     // A reason with no value is its code: drawn from it, kept or not.
     if (reason) return _hitlNoteLine(escapeHtml(reason()), note);
     if (note.code === 'hidden_parts') {
-      return _hitlNoteLine(escapeHtml(tiCount('hitl_note_hidden_parts', Number(note.count) || 0,
-        '1 part is hidden on this card.', '{n} parts are hidden on this card.')), note);
+      if (!(note.count > 0)) return '';
+      return _hitlNoteLine(escapeHtml(window.kazmaCount('chat.hitl_note_hidden_parts', note.count)), note);
     }
     // A note as the chat keeps it (card_notes.card_for_storage): its code
     // alone, drawn when the card is shown, from the pending list

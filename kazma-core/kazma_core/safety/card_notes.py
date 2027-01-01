@@ -480,7 +480,7 @@ def _note_reference(note: Any) -> dict[str, Any]:
         if note.get(key):
             ref[key] = str(note[key])
     if ref["code"] == "hidden_parts":  # a number, drawn from its reference alone
-        ref["count"] = int(note.get("count") or 0)
+        ref["count"] = _number(note.get("count"))
     # The tools a reason of several calls names: the card keeps their names
     # anyway (its ``tools``), and a reason with no value is drawn from its
     # reference alone (the chat page's _hitlCardNoteHtml).
@@ -685,9 +685,14 @@ def _note_text(note: dict[str, Any], lang: str) -> str:
     """One note in *lang*: ``"ar"``, ``"en"``, or both (Arabic first) for ``""``."""
     code = str(note.get("code") or "")
     if code == "hidden_parts":
-        n = int(note.get("count") or 0)
-        forms = {"ar": get_arabic_plural_form(n), "en": "one" if n == 1 else "other"}
-        return "\n".join(NOTE_TEXT[f"{code}.{form}"][each].format(n=n) for each, form in forms.items() if lang in (each, ""))
+        n = _number(note.get("count"))
+        if n <= 0:
+            return ""
+        form = get_arabic_plural_form(n)
+        words = NOTE_TEXT[f"hidden_parts.{form}"]
+        if lang in ("ar", "en"):
+            return words[lang].format(n=n)
+        return f"{words['ar']}\n{words['en']}".format(n=n)
     text = NOTE_TEXT.get(code)
     if text is None or code in _PARTS_OF_NOTES:
         return ""

@@ -47,7 +47,6 @@ import re
 import tokenize
 import unicodedata
 import warnings
-from collections.abc import Iterator
 from contextlib import suppress
 from typing import Any
 
@@ -519,37 +518,6 @@ def _runs(tool: Any) -> str:
     return "command" if profile.effect is EffectKind.EXEC or not profile.registered or is_proposal_tool(tool) else ""
 
 
-def _calls(card: Any) -> Iterator[tuple[dict[str, Any], str, Any, list[str]]]:
-    """Each call of an approval *card* (its payload): itself, its tool, its arguments and the drafts it publishes."""
-    for call in (card, *(card.get("tools") or ())) if isinstance(card, dict) else ():
-        call = call if isinstance(call, dict) else {}
-        args = call.get("args") or call.get("arguments")
-        if isinstance(args, str):  # a worker's call is the JSON text
-            with suppress(ValueError):
-                args = json.loads(args)
-        proposal = call.get("proposal")
-        drafts = (proposal.get("items") or ()) if isinstance(proposal, dict) else ()
-        yield (call, str(call.get("name") or call.get("tool") or "").strip(), args,
-               [str(draft.get("text") if isinstance(draft, dict) else draft) for draft in drafts])
-
-
-def _parts(shown: Any, given: Any) -> int:
-    """How many parts of *given* a card shows as a mark."""
-    if isinstance(shown, dict) and isinstance(given, dict):
-        return sum(_parts(value, given.get(key)) for key, value in shown.items())
-    if isinstance(shown, list) and isinstance(given, (list, tuple)):
-        return sum(map(_parts, shown, given))
-    marks = [str(text).count("****") + str(text).count(HIDDEN) for text in (shown, given)]
-    return 0 if str(shown) == str(given) else max(1, marks[0] - marks[1])
-
-
-def mask_notes(card: Any) -> list[dict[str, Any]]:
-    """What a new *card*, which names each call once, says of what it hides: how many parts, and :func:`covered_notes`."""
-    hidden = sum(_parts(redact_arguments(tool, args), args) + sum(_parts(redact_arguments(tool, text), text) for text in drafts)
-                 for _call, tool, args, drafts in _calls(card))
-    return ([{"code": "hidden_parts", "count": hidden}] if hidden else []) + covered_notes(card)
-
-
 _WRITTEN_NAME = re.compile(_LABEL_AND_SEPARATOR + r"""\s*+["']?\w""")
 
 
@@ -568,34 +536,89 @@ def _written_names(tool: str, args: Any, covered: list[str]) -> None:
                     _shown(text, False, covered)
 
 
+def _hidden_parts(shown: Any, given: Any) -> int:
+    """Count replacements in the final view, including a whole value hidden by its name."""
+    from kazma_core.security.url_credentials import URL_PASSWORD_MASK, mask_urls_in_text
+
+    if isinstance(shown, dict):
+        return sum(_hidden_parts(value, given[key]) for key, value in shown.items())
+    if isinstance(shown, list):
+        return sum(map(_hidden_parts, shown, given))
+    if not isinstance(shown, str) or shown == given:
+        return 0
+    if shown == HIDDEN:
+        return 1
+
+    # Only subtract literal stars that survive masking. In "password=a****b"
+    # the original stars disappear with the rest of the value.
+    def without_value(text: str, start: int, end: int) -> str:
+        # A command can keep the punctuation after a literal mask.
+        return URL_PASSWORD_MASK if _AFTER.sub("", text[start:end]) == URL_PASSWORD_MASK else "\0"
+
+    count = shown.count(URL_PASSWORD_MASK)
+    if URL_PASSWORD_MASK in given:
+        count -= mask_urls_in_text(given, without_value).count(URL_PASSWORD_MASK)
+    return count
+
+
 def covered_notes(card: Any) -> list[dict[str, Any]]:
     """The notes (``safety.card_notes``) of an approval *card* (its payload) where a mask hides more than a secret in
     any of its calls, or in a draft it publishes, or where it names a draft by its number alone: it can only be denied,
     however much of it was shown elsewhere. [] for any other card. Blocking on a long text."""
+    return _notes_for_card(card, count_parts=False)
+
+
+def mask_notes(card: Any) -> list[dict[str, Any]]:
+    """A new card's count and any notes that make the card Deny only."""
+    return _notes_for_card(card, count_parts=True)
+
+
+def _notes_for_card(card: Any, *, count_parts: bool) -> list[dict[str, Any]]:
     from kazma_core.safety.commitment.proposals import is_proposal_tool
 
+    hidden = 0
     covered: list[str] = []
-    for call, tool, args, drafts in _calls(card):
-        _walk(args, 0, covered, _runs(tool))
+    for call in (card, *(card.get("tools") or ())) if isinstance(card, dict) else ():
+        call = call if isinstance(call, dict) else {}
+        args = call.get("args") or call.get("arguments")
+        if isinstance(args, str):  # a worker's call is the JSON text
+            with suppress(ValueError):
+                args = json.loads(args)
+        tool = str(call.get("name") or call.get("tool") or "").strip()
+        # A turn repeats its single call in the header. Judge both as before,
+        # but count only the calls listed on the card.
+        if count_parts and not call.get("tools"):
+            shown = redact_arguments(tool, args, covered=covered)
+            hidden += _hidden_parts(shown, args)
+        else:
+            _walk(args, 0, covered, _runs(tool))
         _written_names(tool, args, covered)
         if (is_proposal_tool(tool) and isinstance(args, dict)
                 and (args.get("proposal_id") or args.get("proposal_ref")) and not (args.get("text") or call.get("proposal") or call.get("tools"))):
             covered.append(HIDDEN)
-        for draft in drafts:
-            _shown(draft, False, covered)
-    return [{"code": "text_missing"}, {"code": "hidden_with_key"}] if covered else []
+        proposal = call.get("proposal")
+        for draft in (proposal.get("items") or ()) if isinstance(proposal, dict) else ():
+            text = str(draft.get("text") if isinstance(draft, dict) else draft)
+            shown = _shown(text, False, covered)
+            if count_parts:
+                hidden += _hidden_parts(shown, text)
+    notes = [{"code": "hidden_parts", "count": hidden}] if hidden else []
+    if covered:
+        notes.extend([{"code": "text_missing"}, {"code": "hidden_with_key"}])
+    return notes
 
 
-def redact_arguments(tool: str, args: Any) -> Any:
-    """*args* as an approval card may show them: names kept, secrets hidden."""
+def redact_arguments(tool: str, args: Any, *, covered: list[str] | None = None) -> Any:
+    """The card's view of *args*. Collect masks that require Deny in *covered* when building a new card."""
     name = str(tool or "").strip()
+    shown = _walk(args, 0, covered if covered is not None else [], _runs(name))
     secret = SECRET_ARGUMENTS.get(name, frozenset())
     named = SECRET_WHEN_NAMED.get(name)
     if named and isinstance(args, dict) and _is_secret_key(args.get(named[0]) or ""):
         secret = secret | {named[1]}
     if isinstance(args, dict):
-        return {**_walk(args, 0, [], _runs(name)), **{k: HIDDEN for k in args if str(k) in secret}}
-    return _walk(args, 0, [], _runs(name))
+        shown.update({k: HIDDEN for k in args if str(k) in secret})
+    return shown
 
 
 def _as_json(value: Any) -> str:

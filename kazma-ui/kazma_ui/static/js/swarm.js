@@ -209,7 +209,8 @@
     return (Array.isArray(notes) ? notes : []).map(function (note) {
       if (!note || !note.code) return '';
       var key = 'chat.hitl_note_' + note.code;
-      var text = note.code === 'hidden_parts' ? window.kazmaCount(key, Number(note.count) || 0) : t(key);
+      if (note.code === 'hidden_parts' && !(note.count > 0)) return '';
+      var text = note.code === 'hidden_parts' ? window.kazmaCount(key, note.count) : t(key);
       if (!text || text === key) return '';
       var html = esc(text);
       if (note.code === 'outside_fetch' || note.code === 'git_programs') {

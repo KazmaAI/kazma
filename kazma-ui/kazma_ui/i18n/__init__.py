@@ -50,6 +50,7 @@ from kazma_ui.i18n.catalog import merged as _merged
 # Merged at import so ``TRANSLATIONS`` keeps its exact previous shape.
 TRANSLATIONS: dict[str, dict[str, str]] = _merged()
 
+
 def t(key: str, lang: str = "en", **kwargs: Any) -> str:
     """Translate *key* into *lang*.
 

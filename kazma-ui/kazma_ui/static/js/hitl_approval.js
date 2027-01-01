@@ -195,7 +195,8 @@
         html = fillNote('chat.hitl_note_git_programs',
           { items: noteValue((Array.isArray(n.items) ? n.items : []).map(String).join('; '), 'ltr') });
       } else if (code === 'hidden_parts') {
-        html = escapeHtml(window.kazmaCount('chat.hitl_note_hidden_parts', Number(n.count) || 0));
+        if (!(n.count > 0)) return '';
+        html = escapeHtml(window.kazmaCount('chat.hitl_note_hidden_parts', n.count));
       } else if (code === 'note_where' || code === 'reason_of') {
         return '';
       } else {
