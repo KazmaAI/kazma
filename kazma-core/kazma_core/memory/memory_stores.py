@@ -554,11 +554,12 @@ EXTERNAL_SPACE_RULES: dict[str, Any] = _external_space_rules()
 
 #: Copies Forget cannot reach, said next to the Forget button and in the guide.
 ERASURE_HORIZON: tuple[tuple[str, str], ...] = (
-    ("native memory backups", "10 generations, every 6 hours"),
+    ("native memory backups", "10 generations, every 6 hours; the last whole one longer while memory is damaged"),
     ("universal backups", "7 generations"),
     ("offsite restic snapshots", "up to 12 monthly"),
     ("nightly memory exports (exports/)", "replaced every 6 hours"),
     ("the copy kept before an embedding rebuild (memory_state.db.pre_reembed)", "until the next rebuild"),
+    ("the damaged memory file a restore replaced (backups/memory_state.db.broken)", "until the next such restore or the operator removes it"),
     ("uninstall archives (volume-*.tar, volume-*.tar.partial)", "until removed, incomplete files cleared on retry"),
     ("the copies the operator's repair scripts keep before changing the database "
      "(memory_state.db.pre_entity_key, memory_state.db.pre_relabel, memory_state.db.pre_reopen); "

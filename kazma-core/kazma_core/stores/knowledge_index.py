@@ -1913,6 +1913,16 @@ def kb_auto_inject_enabled() -> bool:
 KB_SMART_SEARCH_KEY = "knowledge.smart_search"
 
 
+def kb_smart_search_override() -> bool | None:
+    """The environment overrides the saved switch only for a recognised value."""
+    raw = (os.environ.get("KAZMA_KB_SMART_SEARCH") or "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
 def kb_smart_search_enabled() -> bool:
     """When true, inject from **all active libraries with chunks** (not only
     ``auto_inject=1``), if the user message looks technical / doc-related.
@@ -1920,11 +1930,9 @@ def kb_smart_search_enabled() -> bool:
     Env: ``KAZMA_KB_SMART_SEARCH=1`` or ConfigStore ``knowledge.smart_search``.
     Still respects the global kill switch and tenant/archive filters.
     """
-    raw = (os.environ.get("KAZMA_KB_SMART_SEARCH") or "").strip().lower()
-    if raw in ("1", "true", "yes", "on"):
-        return True
-    if raw in ("0", "false", "no", "off"):
-        return False
+    override = kb_smart_search_override()
+    if override is not None:
+        return override
     try:
         from kazma_core.config_store import get_config_store
 

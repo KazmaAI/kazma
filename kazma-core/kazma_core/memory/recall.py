@@ -3257,17 +3257,20 @@ def _with_neighbours(conn: sqlite3.Connection, hits: list[RecallHit], tenant_id:
             if not joined:
                 continue
             meta = hit.metadata
-            text = str(meta.get("display") or hit.content or "")
+            lead_in = then = ""
             for row in joined:
                 # Each follow-up under its own author (finding 23): in a
                 # group the next turn is often another member's.
                 part, _more = display_parts(row[2], row[3], row[4], question_max=LIST_SHOW_QUESTION,
                                             answer_max=LIST_SHOW_ANSWER, one_max=LIST_SHOW_ONE,
                                             who=_who(row[5], row[2] or row[3]))
-                text = (f"(before that: {part}) {text}" if row is before
-                        else f"{text} -> then: {part}")
+                if row is before:
+                    lead_in = f"(before that: {part}) "
+                else:
+                    then += f" -> then: {part}"
                 shown.add(str(row[0]))
-            meta["display"] = text
+            meta["display"] = f"{lead_in}{meta.get('display') or hit.content or ''}{then}"
+            meta["beside"] = (lead_in, then)  # for a reader with more room for the turn itself (memory_search)
             meta["joined"] = [str(r[0]) for r in joined]
         return hits
     except sqlite3.Error:

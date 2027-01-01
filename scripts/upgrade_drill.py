@@ -200,10 +200,10 @@ class Server:
     """``kazma serve`` from the drill's environment, its output in a file."""
 
     def __init__(self, python: Path, env: dict[str, str], cwd: Path, log: Path, port: int, *,
-                 suspended: bool = False) -> None:
+                 suspended: bool = False, before: tuple[str, ...] = ()) -> None:
         """*suspended*: on Windows the process starts with its first thread
         waiting (``CREATE_SUSPENDED``), for its caller to put it in a job and
-        resume it (``scripts/child_tree.py``)."""
+        resume it (``scripts/child_tree.py``). *before*: a launcher's words."""
         self.base = f"http://127.0.0.1:{port}"
         self.log = log
         flags: dict[str, Any] = {}
@@ -212,7 +212,7 @@ class Server:
         else:
             flags["start_new_session"] = True
         self._out = log.open("w", encoding="utf-8")
-        self.proc = subprocess.Popen([str(python), "-P", "-m", "kazma_cli", "serve", str(port)], env=env, cwd=cwd,
+        self.proc = subprocess.Popen([*before, str(python), "-P", "-m", "kazma_cli", "serve", str(port)], env=env, cwd=cwd,
                                      stdout=self._out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **flags)
 
     def get(self, path: str) -> tuple[int, Any]:
