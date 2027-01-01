@@ -636,7 +636,8 @@ async def test_busy_server_on_save_and_stop(live, agent, store, tmp_path, monkey
         gate.touch()
         result = await asyncio.wait_for(busy, 10)
         if queued is not None:
-            assert (await asyncio.wait_for(queued, 10))["is_error"]
+            never_sent = await asyncio.wait_for(queued, 10)   # an action may be asked for again: nothing of it was done
+            assert never_sent["refused"] and never_sent["not_run"] and "Nothing was sent" in never_sent["content"]
     assert not result["is_error"] and "first" in result["content"]
     await asyncio.to_thread(child._proc.wait, 5)
     assert child.returncode is not None

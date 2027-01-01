@@ -634,6 +634,10 @@ class MCPBridgeError(Exception):
     """Raised when an MCP server returns a JSON-RPC error or transport fails."""
 
 
+class _NotSent(MCPBridgeError):
+    """The server was saved anew while this request waited for its turn: none of it left Kazma."""
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # Server descriptor
 # ══════════════════════════════════════════════════════════════════════════
@@ -649,7 +653,7 @@ class _ReadLock(asyncio.Lock):
         await super().acquire()
         if self.retired:
             self.release()
-            raise MCPBridgeError("MCP server settings changed before dispatch")
+            raise _NotSent("MCP server settings changed before dispatch")
         self.started = time.monotonic()
         return True
 
@@ -1707,6 +1711,10 @@ class AsyncMCPManager:
                 outcome = "hard" if is_error else "ok"
             return {"content": content, "is_error": is_error, "outcome": outcome}
 
+        except _NotSent:
+            return {"content": f"Nothing was sent: the settings of MCP server '{server_name}' changed while this call "
+                               "waited for its turn. Call the tool again if it is still needed.",
+                    "is_error": True, "refused": True, "not_run": True}
         except MCPBridgeError as exc:
             duration_ms = (time.monotonic() - start) * 1000
             said = await self._failure(handle, exc)
@@ -2128,7 +2136,7 @@ class AsyncMCPManager:
                 read timeout fires.
         """
         if handle.read_lock.retired:
-            raise MCPBridgeError("MCP server settings changed before dispatch")
+            raise _NotSent("MCP server settings changed before dispatch")
         request = _jsonrpc_request(method, params)
         raw = json.dumps(request) + "\n"
         handle.in_flight += 1
