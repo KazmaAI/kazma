@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -12,8 +13,9 @@ from typing import Any, NoReturn
 
 import aiosqlite
 
-from kazma_core.hub.manifest_schema import SkillManifest
+from kazma_core.db.pg_helpers import store_errors
 from kazma_core.db.sql_patterns import like_literal
+from kazma_core.hub.manifest_schema import SkillManifest
 
 __all__ = ["AgentInfo", "HubInstallNotImplemented", "KazmaHub"]
 
@@ -152,7 +154,7 @@ class KazmaHub:
         if not reading_legacy:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn: aiosqlite.Connection | None = None
-        self._initialized = False
+        self._init_lock = asyncio.Lock()
         self._agents: dict[str, AgentInfo] = {}
 
     # ------------------------------------------------------------------
@@ -160,20 +162,28 @@ class KazmaHub:
     # ------------------------------------------------------------------
 
     async def _get_conn(self) -> aiosqlite.Connection:
-        if self._conn is None:
+        async with self._init_lock:
+            if self._conn is not None:
+                return self._conn
+            from kazma_core.config_store import apply_sqlite_pragmas_async
+
             # Autocommit: a write that raises cannot leave the write lock held
             # (tests/test_sqlite_kept_connections.py); register() groups its
             # writes in one explicit transaction.
-            self._conn = await aiosqlite.connect(str(self.db_path), isolation_level=None)
-            from kazma_core.config_store import apply_sqlite_pragmas_async
-
-            await apply_sqlite_pragmas_async(self._conn)
-            self._conn.row_factory = aiosqlite.Row
-            await self._conn.execute("PRAGMA foreign_keys = ON")
-        if not self._initialized:
-            await self._conn.executescript(_CREATE_SKILLS + _CREATE_DEPS + _CREATE_AGENTS)
-            self._initialized = True
-        return self._conn
+            conn = await aiosqlite.connect(str(self.db_path), isolation_level=None)
+            try:
+                await apply_sqlite_pragmas_async(conn)
+                conn.row_factory = aiosqlite.Row
+                await conn.execute("PRAGMA foreign_keys = ON")
+                await conn.executescript(_CREATE_SKILLS + _CREATE_DEPS + _CREATE_AGENTS)
+                self._conn = conn
+                return conn
+            finally:
+                if self._conn is not conn:
+                    try:
+                        await conn.close()
+                    except store_errors():
+                        logger.warning("[hub] could not close after setup failure", exc_info=True)
 
     async def _init_db(self) -> None:
         conn = await self._get_conn()

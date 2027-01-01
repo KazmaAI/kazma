@@ -77,15 +77,18 @@ def test_card_yolo_is_downgraded_where_yolo_is_off(monkeypatch, production, allo
     assert is_yolo_active(tid) is False
 
 
-def test_negative_control_forcing_ignores_the_switch(monkeypatch) -> None:
-    """What try_enable_yolo did: force=True on, whatever the switch says."""
+def test_forcing_opens_no_window_where_yolo_is_off(monkeypatch) -> None:
+    """force=True skips the refusal, never the switch: the window ends at once."""
     from kazma_core.safety.yolo import enable_yolo, is_yolo_active
 
     monkeypatch.setenv("KAZMA_PRODUCTION", "1")
     monkeypatch.delenv("KAZMA_ALLOW_YOLO", raising=False)
     tid = "thr-yolo-bind"
-    enable_yolo(tid, actor="card", force=True)
-    assert is_yolo_active(tid) is True
+    assert enable_yolo(tid, actor="card", force=True)["active"] is False
+    assert is_yolo_active(tid) is False
+    # Control: where YOLO is allowed, the same call opens one.
+    monkeypatch.setenv("KAZMA_ALLOW_YOLO", "1")
+    assert enable_yolo(tid, actor="card", force=True)["active"] and is_yolo_active(tid)
 
 
 def test_allow_yolo_zero_blocks_even_without_production(monkeypatch) -> None:

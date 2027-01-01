@@ -579,7 +579,7 @@ class _EffectJournal:
                     "WHERE COALESCE(completed_at, started_at) < ?", (cutoff,)).fetchall()
                 return self._take(conn, rows)
 
-    def forget_thread(self, thread_id: str, *, turn_uid: str = "") -> int:
+    def forget_thread(self, thread_id: str, *, turn_uid: str = "", before: float | None = None) -> int:
         """Remove the receipts -- each holds what its call returned, when,
         and where it went -- of a thread that never runs again or whose past
         was forgotten, or of its turn *turn_uid* when given, with the answers
@@ -588,7 +588,11 @@ class _EffectJournal:
         still asks first."""
         if not self.path.exists():
             return 0
-        where, args = "thread_id = ?", [thread_id]
+        where = "thread_id = ?"
+        args: list[Any] = [thread_id]
+        if before is not None:
+            where += " AND (typeof(started_at) NOT IN ('real','integer') OR started_at <= ?)"
+            args.append(before)
         if turn_uid:
             where += " AND turn_uid = ?"
             args.append(turn_uid)
@@ -1633,13 +1637,13 @@ def prune_completed_receipts(*, days: int = COMPLETED_RETENTION_DAYS) -> int:
     return _EffectJournal(path).prune_completed(days=days)
 
 
-def forget_thread_receipts(thread_id: str) -> int:
+def forget_thread_receipts(thread_id: str, *, before: float | None = None) -> int:
     """Remove the receipts of a chat that ended (its thread never runs
     again); an unknown outcome no card answered stays with no words
     (:meth:`_EffectJournal._tombstone`). Blocking."""
     from kazma_core.paths import tool_effects_db
 
-    return _EffectJournal(tool_effects_db(create=False)).forget_thread(thread_id)
+    return _EffectJournal(tool_effects_db(create=False)).forget_thread(thread_id, before=before)
 
 
 def forget_turn_receipts(thread_ids: list[str], turn_uid: str) -> int:

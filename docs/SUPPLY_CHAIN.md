@@ -21,7 +21,7 @@ a paid service, and only step 1 needs an account: a free one at GitHub, for
 | `kazma-<version>-py3-none-any.whl` | The wheel |
 | `kazma-<version>.tar.gz` | The source distribution |
 | `kazma-<version>.cdx.json` | CycloneDX 1.6 SBOM of the locked dependency set |
-| `kazma-<version>-windows-setup.exe` | The Windows installer (from the release after 0.21.2), built from the source archive above |
+| `kazma-<version>-windows-setup.exe` | Each release since 0.22.0 has a Windows installer built from the source archive above. |
 | `SHA256SUMS` | Checksums for the files above |
 | `*.sigstore.json` | A Sigstore bundle per artifact — the signature |
 

@@ -295,6 +295,8 @@ Known reads such as
 
 YOLO windows also default to **1 hour** (was 4) —
 `KAZMA_YOLO_TTL_SECONDS` overrides. See [Task Ledger](task-ledger).
+Where YOLO is switched off (`KAZMA_ALLOW_YOLO=0`, or production without
+`KAZMA_ALLOW_YOLO=1`), an open window ends too, one with no end time included.
 An ended window is removed within 15 minutes whether or not its chat is
 opened again, and a flag from before windows had an end time counts as
 ended: until 2026-09-28 such a flag was honoured for good, and one chat of
