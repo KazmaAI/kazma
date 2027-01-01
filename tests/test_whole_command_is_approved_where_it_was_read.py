@@ -46,7 +46,8 @@ def kazma(chat, world, monkeypatch, tmp_path):  # noqa: F811 -- the imported fix
         handler["now"] = create_graph_handler(graph=graph, manager=chat.manager, store=_InMemoryStore())
 
     def say(app: str, text: str, **place: str) -> list[dict]:
-        asyncio.run(handler["now"](IncomingMessage(app, f"{app}:7", text, context_metadata={**chat.place(app), **place})))
+        where = {key: value for key, value in {**chat.place(app), **place}.items() if value}
+        asyncio.run(handler["now"](IncomingMessage(app, f"{app}:7", text, context_metadata=where)))
         return chat.got(app)
 
     def asks(app: str, **place: str) -> tuple[list[dict], dict[str, str]]:
@@ -76,7 +77,8 @@ def test_a_command_is_approved_in_the_discord_channel_that_shows_it(kazma, apps)
     """A message that begins a thread: its answers go to the channel it was written in."""
     kazma.start(_command(6000))
     _bodies, answers = kazma.asks("discord", discord_thread_id="888")
-    assert _says("discord", kazma.say("discord", answers["approve"], channel_id="888"), "whole_elsewhere")
+    for channel in ("", "888"):  # an answer that does not say its channel, and one from the thread
+        assert _says("discord", kazma.say("discord", answers["approve"], channel_id=channel), "whole_elsewhere")
     kazma.say("discord", answers["approve"], discord_thread_id="999")  # an answer that begins a thread of its own
     assert kazma.ran == [_command(6000)]
 
