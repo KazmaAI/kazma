@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -31,7 +32,7 @@ from urllib.parse import quote, urlsplit
 # gate record (``GateRow.args_digest``) carry the same one.
 from kazma_core.security.approval_args import arguments_digest
 
-__all__ = ["CardArguments", "arguments_digest", "render_arguments", "web_link"]
+__all__ = ["CardArguments", "arguments_digest", "public_page", "render_arguments", "web_link"]
 
 #: The whole argument block. With the card's header (worker, a 300-character
 #: task line), its request id and its footer it stays inside the smallest
@@ -84,12 +85,18 @@ def web_link(approval_id: str) -> str:
     """Where the Web dashboard shows this request: the install's public
     address (``KAZMA_PUBLIC_URL``) when it has an http(s) one, else the
     page's path to open in Kazma's web UI."""
-    path = f"/swarm?approval={quote(approval_id, safe='')}"
+    return public_page(path := f"/swarm?approval={quote(approval_id, safe='')}") or path
+
+
+def public_page(path: str) -> str:
+    """*path* at the install's public address, or "" when that is no plain http(s) host and folder a card can show."""
     public = (os.environ.get("KAZMA_PUBLIC_URL") or "").strip().rstrip("/")
-    parts = urlsplit(public)
-    if parts.scheme in ("http", "https") and parts.netloc:
-        return f"{public}{path}"
-    return path
+    with suppress(ValueError):  # a port or host that is none
+        parts = urlsplit(public)
+        if (parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+                and public.isprintable() and not set(public) & set(" @?#\\<>\"'`|")):
+            return f"{public}{path}"
+    return ""
 
 
 def render_arguments(tool_args: str | None, *, tool: str = "") -> CardArguments:
