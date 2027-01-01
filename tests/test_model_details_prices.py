@@ -352,7 +352,7 @@ def _old_backup(**settings: Any) -> str:
 
 
 def test_an_old_backup_restores_its_prices_into_model_details(store):
-    from kazma_core.settings_restore import restore
+    from tests._restore_all import restore
 
     text = _old_backup(**{RETIRED_PRICES_KEY: {"deepseek-chat": {"input": 0.28, "output": 0.42}},
                           OVERRIDES_KEY: {"openai:gpt-5-mini": {"context_window": 400000}}})
@@ -372,7 +372,7 @@ def test_an_old_backup_restores_its_prices_into_model_details(store):
 
 
 def test_an_old_nested_export_restores_its_prices_too(store):
-    from kazma_core.settings_restore import restore
+    from tests._restore_all import restore
 
     text = json.dumps({"models": {"prices": {"m": {"input": 1, "output": 2}}}})
     restore(text, store)
@@ -381,7 +381,7 @@ def test_an_old_nested_export_restores_its_prices_too(store):
 
 
 def test_an_old_backup_price_that_cannot_move_is_listed(store):
-    from kazma_core.settings_restore import restore
+    from tests._restore_all import restore
 
     text = _old_backup(**{RETIRED_PRICES_KEY: {"half": {"input": 1}, "ok": {"input": 1, "output": 1}}})
     plan = restore(text, store, dry_run=True)["plan"]
@@ -405,7 +405,7 @@ def test_a_restore_keeps_a_price_whole(store):
     by field, so a backup's input and output landed beside the install's
     cached price -- a price made of two. A backup entry with a price now
     replaces the install's whole price; its other fields merge as before."""
-    from kazma_core.settings_restore import restore
+    from tests._restore_all import restore
 
     store.set(OVERRIDES_KEY, {"deepseek-chat": {"input_per_1m": 0.28, "output_per_1m": 0.42,
                                                 "cached_input_per_1m": 0.028, "tools": True}}, category="models")

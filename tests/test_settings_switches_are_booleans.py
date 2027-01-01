@@ -23,8 +23,8 @@ from typing import Any
 import pytest
 
 from kazma_core import git_identity
-from kazma_core import settings_restore as sr
 from kazma_core.config_store import ConfigStore, get_config_store
+from tests._restore_all import backup_text, restore
 
 REPO = Path(__file__).resolve().parents[1]
 KEY = "git.bot_identity.enabled"
@@ -99,14 +99,14 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ConfigSto
 
 
 def _changed(store: ConfigStore, backup: str) -> list[str]:
-    return sr.restore(backup, store, dry_run=True, vault_has=lambda name: False)["plan"]["changed"]
+    return restore(backup, store, dry_run=True, vault_has=lambda name: False)["plan"]["changed"]
 
 
 @pytest.mark.parametrize("held", ["true", True])
 @pytest.mark.parametrize("backed_up", ["true", True])
 def test_a_restore_of_the_same_switch_changes_nothing(store: ConfigStore, held: Any, backed_up: Any) -> None:
     store.set(KEY, backed_up, category="git")
-    backup = sr.backup_text(store)
+    backup = backup_text(store)
     store.set(KEY, held, category="git")
     assert _changed(store, backup) == []
 
@@ -114,7 +114,7 @@ def test_a_restore_of_the_same_switch_changes_nothing(store: ConfigStore, held: 
 @pytest.mark.parametrize("held", ["false", False])
 def test_control_the_other_position_is_a_change(store: ConfigStore, held: Any) -> None:
     store.set(KEY, True, category="git")
-    backup = sr.backup_text(store)
+    backup = backup_text(store)
     store.set(KEY, held, category="git")
     assert _changed(store, backup) == [KEY]
 

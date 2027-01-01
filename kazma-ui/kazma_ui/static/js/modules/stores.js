@@ -108,13 +108,13 @@ export function registerStores() {
                     document.documentElement.dataset.overlayOpen = '1';
                 }
                 setTimeout(() => {
-                    const modalEl = document.querySelector('.modal-overlay .modal');
+                    const modalEl = document.querySelector('.confirmation-layer .modal');  // a page holds hidden dialogs of its own
                     if (modalEl) {
                         const focusables = modalEl.querySelectorAll(
                             'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
                         );
                         if (focusables.length > 0) {
-                            const inputEl = modalEl.querySelector('.modal-input');
+                            const inputEl = this.input && modalEl.querySelector('.modal-input');  // hidden without a question
                             if (inputEl) inputEl.focus();
                             else focusables[0].focus();
                         }
