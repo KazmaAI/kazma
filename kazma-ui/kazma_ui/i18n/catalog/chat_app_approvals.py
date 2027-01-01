@@ -313,9 +313,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
               "افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
     },
     "gateway.hitl.approved_on_web": {
-        "en": "✅ Approved on the web by Kazma's owner: {tool}", "ar": "✅ وافق مالك كاظمه من الويب: {tool}"},
+        "en": "✅ Approved on the web: {tool}", "ar": "✅ تمت الموافقة من الويب: {tool}"},
     "gateway.hitl.denied_on_web": {
-        "en": "🚫 Denied on the web by Kazma's owner: {tool}", "ar": "🚫 رفض مالك كاظمه من الويب: {tool}"},
+        "en": "🚫 Denied on the web: {tool}", "ar": "🚫 رُفض من الويب: {tool}"},
+    "gateway.hitl.approved_not_run": {
+        "en": "⚠️ Approved, but it did not run. Ask for it again.",
+        "ar": "⚠️ تمت الموافقة، لكن الأمر لم يُنفَّذ. اطلبه مرة أخرى."},
     "gateway.hitl.late_approved_on_web": {
         "en": "✅ This approval was already answered on the web {when}.",
         "ar": "✅ سبقت الإجابة عن طلب الموافقة هذا من الويب {when}."},

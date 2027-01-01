@@ -61,17 +61,19 @@ _deny_tasks: set[asyncio.Task] = set()
 # The chat apps' resume (kazma_gateway.agent_handler.hitl.make_timeout_resumer),
 # registered by the gateway handler: platforms it serves, and the coroutine.
 _chat_app_resumer: tuple[frozenset[str], Callable[..., Any]] | None = None
+_offline: Callable[[str], bool] = lambda _app: False
 
 
-def register_chat_app_resumer(platforms: frozenset[str], resumer: Callable[..., Any]) -> None:
+def register_chat_app_resumer(platforms: frozenset[str], resumer: Callable[..., Any],
+                              offline: Callable[[str], bool] = _offline) -> None:
     """Let the gateway finish an expired approval of a chat app's thread.
 
     The watchdog's own resume drives the turn into the web journal, which
     only a browser reads: live 2026-10-18 a Telegram turn's next approval
     card and its answer never reached the chat after a timeout.
     """
-    global _chat_app_resumer
-    _chat_app_resumer = (frozenset(platforms), resumer)
+    global _chat_app_resumer, _offline
+    _chat_app_resumer, _offline = (frozenset(platforms), resumer), offline
 
 
 async def _chat_app_route(graph: Any, config: dict[str, Any]) -> tuple[str, str] | None:
@@ -108,6 +110,15 @@ def answer_in_chat(snapshot: Any, **answer: Any) -> Any:
 
     route = _route_of(snapshot, PLATFORM_LABELS) if _chat_app_resumer is not None else None
     return _chat_app_resumer[1](platform=route[0], target_id=route[1], **answer) if route else None
+
+
+def chat_app_offline(app: str) -> dict[str, str]:
+    """What the web adds to an answer whose turn goes on in *app* ("" for the web's own) while it is not connected."""
+    from kazma_core.spaces.chat_links import PLATFORM_LABELS
+    from kazma_ui.i18n import current_language, t
+
+    return {"note": t("chat.chat_app_offline", current_language(), app=PLATFORM_LABELS.get(app, app))} if (
+        app and _offline(app)) else {}
 
 
 async def _time_out(graph: Any, thread_id: str, timeout_s: float, task_action: str | None,

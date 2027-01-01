@@ -1143,8 +1143,11 @@ def register_misc_routes(self: Any) -> None:
                 # request stays waiting for the person it asks.
                 _sampling_card = pending_sampling_card(thread_id)
                 if _sampling_card is not None:
+                    from kazma_ui.chat_app_answer import refused_mid_turn
                     from kazma_ui.hitl_answerers import refusal_for_card
 
+                    if _told := await refused_mid_turn(request, thread_id, graph_ref, _sampling_card):
+                        return _told
                     _not_theirs, _sampling_whose = await asyncio.to_thread(
                         refusal_for_card, thread_id, "", _sampling_card)
                     if _not_theirs:
@@ -1219,8 +1222,12 @@ def register_misc_routes(self: Any) -> None:
             pre = None
             pending_tool_name = ""
             pending_tools: list[Any] = []
+            from kazma_ui import chat_app_answer
+            from kazma_ui.hitl_timeout import answer_in_chat, chat_app_offline
+
             try:
                 pre = await graph_ref.aget_state(config)
+                _chat_app = await asyncio.to_thread(chat_app_answer.app_of, thread_id, pre) or _chat_app
             except Exception:
                 logger.warning("[HITL] state of thread=%s unreadable; approval stays paused",
                                thread_id, exc_info=True)
@@ -1229,13 +1236,11 @@ def register_misc_routes(self: Any) -> None:
                      "code": "state_unavailable"},
                     status_code=503, headers={"Retry-After": "5"},
                 )
-            # A chat app's card: the owner's alone here, and its turn goes on there.
-            from kazma_ui import chat_app_answer
-            from kazma_ui.hitl_timeout import answer_in_chat
-
-            _chat_app = chat_app_answer.app_of(pre) or _chat_app
+            _live_iid, _live_payload, _interrupts = _live_hitl_interrupt(pre)
+            # A chat app's card: its owner's or its approver's here, and its turn goes on there.
             if _chat_app and (_told := await asyncio.to_thread(
-                    chat_app_answer.refusal, request, thread_id, _chat_app)):
+                    chat_app_answer.refusal, request, thread_id, _chat_app,
+                    (_live_iid, _live_payload) if _live_payload is not None else None)):
                 return _told
             # Only a LIVE approval interrupt is resumed. A checkpoint with a
             # next step and no interrupt used to count as paused ("still try
@@ -1243,7 +1248,6 @@ def register_misc_routes(self: Any) -> None:
             # a mid-turn step, gate A's still-live card ran the restored
             # step's tool call -- one the human had denied (Time Travel audit
             # TT-02).
-            _live_iid, _live_payload, _interrupts = _live_hitl_interrupt(pre)
             if _live_payload is None:
                 logger.warning(
                     "[HITL] No live approval interrupt for thread=%s (next=%s, interrupts=%d) — refused",
@@ -1370,7 +1374,8 @@ def register_misc_routes(self: Any) -> None:
                 from kazma_core.safety.hitl_grants import one_time_only
 
                 _always = (one_time_only(pending_tools, pending_tool_name, card=_live_payload)
-                           or ([pending_tool_name] if _chat_app else []))
+                           or ([pending_tool_name] if _chat_app or await chat_app_answer.switching_refused(
+                               request, thread_id, graph_ref) else []))
                 if _always:
                     logger.warning(
                         "[HITL] %s approval refused: always-ask tool(s) %s take a "
@@ -1456,8 +1461,14 @@ def register_misc_routes(self: Any) -> None:
                 # instead of flashing an error on a row that was approved
                 # correctly. Terminal states keep the error arm, because
                 # an expired or failed gate really does need a resync.
+                from kazma_ui.i18n import current_language
+                from kazma_ui.thread_locks import thread_busy
+
+                _left = (None if not _chat_app or thread_busy(thread_id) else
+                         await asyncio.to_thread(chat_app_answer.left_approved, _req_gate))
                 _client_state = (
-                    "inflight" if _already in ("claimed", "resuming")
+                    "settled" if _left
+                    else "inflight" if _already in ("claimed", "resuming")
                     else "settled" if _already != "foreign"
                     else "foreign"
                 )
@@ -1468,13 +1479,13 @@ def register_misc_routes(self: Any) -> None:
                             "status": "expired" if _already != "foreign" else "not_found",
                             "thread_id": thread_id,
                             "content": "",
-                            "error": (
+                            "error": _left(current_language()) if _left else (
                                 "This request was already decided "
                                 f"({_already}); showing the current state."
                                 if _already != "foreign"
                                 else "This approval does not belong to this thread."
                             ),
-                            "reason": "not_pending",
+                            "reason": "not_run" if _left else "not_pending",
                             "running": False,
                             "hitl_state": _client_state,
                             "registry_state": _already,
@@ -1787,6 +1798,7 @@ def register_misc_routes(self: Any) -> None:
                             "running": True,
                             "interrupt_id": _ok_iid,
                             **({"yolo_workers": yolo_workers, "yolo_note": yolo_note(yolo_workers)} if yolo_workers else {}),
+                            **chat_app_offline(_chat_app),
                             "hitl_state": "approved" if approved else "denied",
                         },
                         thread_id,

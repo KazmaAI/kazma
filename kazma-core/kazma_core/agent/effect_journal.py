@@ -1708,6 +1708,22 @@ def _unsettled_outcomes(thread_id: str, *, space: str) -> list[Unsettled]:
     return found
 
 
+def started_since(thread_id: str, at: float) -> bool:
+    """Whether a call of the chat that can change something started at *at* or later, or that cannot be read. Blocking."""
+    from kazma_core.paths import tool_effects_db
+
+    path = Path(tool_effects_db(create=False))
+    try:
+        if not path.exists():
+            return False
+        with closing(_EffectJournal(path)._connect()) as conn:
+            return conn.execute("SELECT 1 FROM tool_effects WHERE thread_id = ? AND started_at >= ? LIMIT 1",
+                                (thread_id, at)).fetchone() is not None
+    except (sqlite3.Error, OSError):
+        logger.warning("[effects] whether a call of thread=%s started cannot be read", thread_id[:12], exc_info=True)
+        return True
+
+
 def unanswered_unknown(thread_id: str, *, space: str) -> list[str]:
     """The tools of the chat's unsettled unknown outcomes
     (:func:`_unsettled_outcomes`), each once. Blocking."""

@@ -1014,10 +1014,10 @@ def create_graph_handler(
         try:
             from kazma_ui.hitl_timeout import register_chat_app_resumer
 
-            from .hitl import CHAT_APP_PLATFORMS, make_timeout_resumer
+            from .hitl import CHAT_APP_PLATFORMS, make_timeout_resumer, offline_in
 
             register_chat_app_resumer(
-                CHAT_APP_PLATFORMS, make_timeout_resumer(graph, manager, _get_thread_lock),
+                CHAT_APP_PLATFORMS, make_timeout_resumer(graph, manager, _get_thread_lock), offline_in(manager),
             )
             # A turn a restart cut off goes back to its chat (resilience plan C1).
             from kazma_ui.turn_resume import register_chat_app_continuer

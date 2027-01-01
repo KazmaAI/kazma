@@ -1,9 +1,12 @@
-"""A chat app's approval card on the web: the install's owner alone answers it, signed in to this session themselves.
-Before Spaces it is a card of their own chat; then the card's own rule says whose (``hitl_answerers``)."""
+"""A chat app's approval card on the web: the install's owner answers it, signed in to this session themselves.
+Before Spaces it is a card of their own chat; then the card's own rule says whose (``hitl_answerers``), and the person
+it names to approve for someone else answers it here too. Switching asking off in such a chat is the owner's alone."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import Request
@@ -13,28 +16,50 @@ from kazma_core.spaces.chat_links import PLATFORM_LABELS, owners_own_chat
 logger = logging.getLogger(__name__)
 
 
-def app_of(state: Any) -> str:
-    """The chat app the paused turn *state* came from, by its own routing, or ""."""
-    app = str(((getattr(state, "values", None) or {}).get("_gateway") or {}).get("platform") or "")
+def app_of(thread_id: str, state: Any = None) -> str:
+    """The chat app the turn *state* came from, by its own routing; with none, the one whose person owns *thread_id*;
+    "" for the web's. Raises when the owner cannot be read. Blocking."""
+    from kazma_core.sessions.directory import thread_owner
+
+    routing = (getattr(state, "values", None) or {}).get("_gateway") or {}
+    app = str(routing.get("platform") or "").strip().lower()
+    if not app:
+        owner = thread_owner(thread_id, strict=True)
+        app = (owner if ":" in owner else thread_id.removeprefix("gw-").replace("-", ":")).partition(":")[0].lower()
     return app if app in PLATFORM_LABELS else ""
 
 
-def refusal(request: Request, thread_id: str, app: str) -> JSONResponse | None:
-    """Why this caller answers no card of *thread_id*, a chat of *app*, here, or None. What cannot be read is a
-    refusal. Blocking."""
+def _may_answer(request: Request, thread_id: str, app: str, card: tuple[str, dict[str, Any]] | None) -> bool:
+    """Whether the caller is surely the owner, of their own chat, or whom *card*'s rule names to approve. Blocking."""
+    from kazma_core.spaces.approvals import answer_refusal
+    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, spaces_enforced
+    from kazma_ui import auth, sign_in_api, space_binding
+    from kazma_ui.hitl_answerers import whose_card
+
+    principal = auth.get_request_principal(request) or {}
+    if principal.get("actor") != "login" or sign_in_api._not_the_owner(request) is not None:
+        return False
+    account = space_binding.account_of(principal)
+    if account == OWNER_ACCOUNT_ID:
+        return auth.admin_decision(request) == "ok" and (spaces_enforced() or owners_own_chat(app, thread_id))
+    if not (account and card and spaces_enforced()):
+        return False
+    whose = whose_card(thread_id, *card)
+    return account != whose.asker and answer_refusal(
+        whose.space_id, whose.asker, whose.tools, caller=account, own=whose.own) is None
+
+
+def refusal(request: Request, thread_id: str, app: str,
+            card: tuple[str, dict[str, Any]] | None = None) -> JSONResponse | None:
+    """Why this caller answers no card of *thread_id*, a chat of *app*, here, or None. *card*: the live one's id and
+    payload. What cannot be read is a refusal. Blocking."""
     from kazma_core.db.pg_helpers import store_errors
     from kazma_core.sessions.directory import ThreadOwnerUnavailable
     from kazma_core.spaces.identity import IdentityUnavailable
-    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, spaces_enforced
-    from kazma_ui import auth, sign_in_api, space_binding
     from kazma_ui.i18n import current_language, t
 
-    principal = auth.get_request_principal(request) or {}
     try:
-        if (principal.get("actor") == "login" and auth.admin_decision(request) == "ok"
-                and sign_in_api._not_the_owner(request) is None
-                and space_binding.account_of(principal) == OWNER_ACCOUNT_ID
-                and (spaces_enforced() or owners_own_chat(app, thread_id))):
+        if _may_answer(request, thread_id, app, card):
             return None
     except (*store_errors(), ThreadOwnerUnavailable, IdentityUnavailable):
         logger.warning("[HITL] whose %s card this is could not be read", app, exc_info=True)
@@ -43,6 +68,55 @@ def refusal(request: Request, thread_id: str, app: str) -> JSONResponse | None:
         "ok": False, "status": "refused", "reason": "answer_in_chat_app", "running": False, "hitl_state": "pending",
         "error": t("chat.answer_in_chat_app", current_language(), app=PLATFORM_LABELS.get(app, app)),
     }, status_code=403)
+
+
+async def _app_now(thread_id: str, graph: Any) -> str:
+    state = await graph.aget_state({"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}) if graph else None
+    return await asyncio.to_thread(lambda: app_of(thread_id, state) or app_of(thread_id))
+
+
+async def refused_mid_turn(request: Request, thread_id: str, graph: Any, card: dict[str, Any]) -> JSONResponse | None:
+    """:func:`refusal` for *card*, a question a running turn asks without a pause. Raises when its chat cannot be read."""
+    app = await _app_now(thread_id, graph)
+    return await asyncio.to_thread(refusal, request, thread_id, app, ("", card)) if app else None
+
+
+async def switching_refused(request: Request, thread_id: str, graph: Any, text: str = "/yolo") -> str:
+    """Why this caller may not switch asking off in *thread_id* with *text*, or "": it is a chat app's chat, whoever
+    wrote in it last. "" for a text that switches nothing off."""
+    from kazma_core.agent.capacity_commands import capacity_command_enables_yolo
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_ui.i18n import current_language, t
+
+    if text.lower() not in ("/yolo", "/yolo on") and not capacity_command_enables_yolo(text):
+        return ""
+    try:
+        app = await _app_now(thread_id, graph)
+    except store_errors():
+        logger.warning("[HITL] whose chat thread=%s is could not be read", thread_id[:12], exc_info=True)
+        return t("chat.command_chat_unread", current_language())
+    if not app or await asyncio.to_thread(refusal, request, thread_id, app) is None:
+        return ""
+    return t("chat.command_in_chat_app", current_language(), app=PLATFORM_LABELS[app])
+
+
+def left_approved(gate_id: str, *, failed: bool = False) -> Callable[[str], str] | None:
+    """What became of the approved call of *gate_id*, in a language, when its run *failed* or Kazma stopped (the caller
+    asked that nothing runs): it did not run, or a call started and that is not known. None for another card. Blocking."""
+    from kazma_core.agent.effect_journal import started_since
+    from kazma_core.agent.unknown_outcome import step_target
+    from kazma_core.runs.text import gate_fate_word
+    from kazma_ui.hitl_answerers import _row
+    from kazma_ui.i18n import t
+
+    gate = _row(gate_id)
+    if gate is None or not (failed or gate.state in ("claimed", "resuming", "error")) or not str(
+            gate.decision or "").lower().startswith(("approve", "tool", "yolo")):
+        return None
+    if not started_since(gate.thread_id, float(gate.claimed_at or 0)):
+        return lambda lang: t("gateway.hitl.approved_not_run", lang)
+    target = step_target(gate.tool, gate.args_json or "{}")
+    return lambda lang: f"⚠️ {gate.tool}: {gate_fate_word('cut', lang, gate.tool, target)}."
 
 
 def name_chats(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
