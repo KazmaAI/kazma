@@ -99,6 +99,7 @@ __all__ = [
     "linked_admin",
     "linked_count",
     "owner_links_to_adopt",
+    "owners_own_chat",
     "refresh_links",
     "unlink",
     "CODE_TTL_S",
@@ -1202,6 +1203,19 @@ def _was_the_owner(store: Any, platform: str, uid: str) -> str:
     if listed and uid not in listed:
         return "it is not on the allowlist"
     return ""
+
+
+def owners_own_chat(platform: str, thread_id: str) -> bool:
+    """Whether *thread_id* is, before Spaces, surely the owner's own chat: of the one account on *platform* Kazma
+    knows as theirs (none, or several, is not sure). Raises when it cannot be read. Blocking."""
+    from kazma_core.config_store import get_config_store
+    from kazma_core.sessions.directory import thread_owner
+
+    store = get_config_store()
+    app, _sep, user = thread_owner(thread_id, strict=True).partition(":")
+    known = [uid for uid, _source in known_owner_ids(store, platform)]
+    return app == platform and known == [platform_user_id(platform, user)] and not _was_the_owner(
+        store, platform, known[0])
 
 
 def owner_link_plan() -> tuple[list[dict[str, str]], list[dict[str, str]]]:

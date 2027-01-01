@@ -84,19 +84,31 @@ async def _chat_app_route(graph: Any, config: dict[str, Any]) -> tuple[str, str]
         return None
     # The checkpoint was read a moment ago for the interrupt; a failure here
     # is the caller's (its handler logs it and resumes nothing).
-    snapshot = await graph.aget_state(config)
+    return _route_of(await graph.aget_state(config), _chat_app_resumer[0])
+
+
+def _route_of(snapshot: Any, platforms: Any) -> tuple[str, str] | None:
+    """The chat of a turn paused at *snapshot* that came from one of *platforms*, by its own routing."""
     routing = (getattr(snapshot, "values", None) or {}).get("_gateway") or {}
     platform = str(routing.get("platform") or "").strip().lower()
     target = str(routing.get("delivery_target") or "").strip()
-    if platform not in _chat_app_resumer[0]:
+    if platform not in platforms:
         return None
     if not target.startswith(f"{platform}:") or target.endswith(":unknown"):
         logger.warning(
-            "[HITL-WD] %s thread has no delivery address; its timeout resumes in the web journal only",
+            "[HITL] %s thread has no delivery address; it resumes in the web journal only",
             platform,
         )
         return None
     return platform, target
+
+
+def answer_in_chat(snapshot: Any, **answer: Any) -> Any:
+    """The coroutine carrying a web *answer* out in the chat app that asked, or None."""
+    from kazma_core.spaces.chat_links import PLATFORM_LABELS
+
+    route = _route_of(snapshot, PLATFORM_LABELS) if _chat_app_resumer is not None else None
+    return _chat_app_resumer[1](platform=route[0], target_id=route[1], **answer) if route else None
 
 
 async def _time_out(graph: Any, thread_id: str, timeout_s: float, task_action: str | None,
