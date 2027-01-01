@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -127,30 +128,36 @@ def test_the_texts_of_two_cards_sent_at_once_are_told_apart(chat, app):  # noqa:
     assert len(seen) >= 4 and all(("(a1b2)" in text, "(c3d4)" in text) == (" a-" in text, " b-" in text) for text in seen), "whose text is it?"
 
 
-@pytest.mark.parametrize("case", ["it arrives", "it is refused", "past 200 KB"])
-@pytest.mark.parametrize("app", APPS)
-def test_a_command_too_long_for_four_messages_comes_as_one_file(chat, apps, monkeypatch, app, case):  # noqa: F811
-    files, shared, usual = [], [], apps.answer
-    command = _command(210_000 if "past" in case else 170_000 if app == "slack" else 30_000, "s")
+@pytest.fixture
+def files(chat, apps, monkeypatch) -> SimpleNamespace:  # noqa: F811
+    """The files each app is ``sent``, and where Slack ``shared`` them; with ``refused`` the apps take none."""
+    files, usual = SimpleNamespace(sent=[], shared=[], refused=False), apps.answer
 
     async def answer(request: httpx.Request) -> httpx.Response:
         raw, path = await request.aread(), request.url.path
         if "getUploadURL" in path:
             return httpx.Response(200, json={"ok": True, "upload_url": "https://files.slack.com/upload/x", "file_id": "F1"})
         if "completeUpload" in path:
-            shared.append(json.loads(raw))
+            files.shared.append(json.loads(raw))
         elif b"filename=" in raw:
-            files.append(raw)
+            files.sent.append(raw)
         else:
             return await usual(request)
-        return httpx.Response(403 if "refused" in case else 200, json={"ok": True, "result": {"message_id": 1}, "id": "1"})
+        return httpx.Response(403 if files.refused else 200, json={"ok": True, "result": {"message_id": 1}, "id": "1"})
 
     monkeypatch.setattr(apps, "answer", answer)
-    chat.client.upload_media = AsyncMock(side_effect=lambda data, _mime, name: files.append(f'filename="{name}"'.encode() + data))
-    chat.client.send_media = AsyncMock(side_effect=lambda *_a, **_k: chat.client.taken("failed" if "refused" in case else "sent"))
+    chat.client.upload_media = AsyncMock(side_effect=lambda data, _mime, name: files.sent.append(f'filename="{name}"'.encode() + data))
+    chat.client.send_media = AsyncMock(side_effect=lambda *_a, **_k: chat.client.taken("failed" if files.refused else "sent"))
+    return files
+
+
+@pytest.mark.parametrize("case", ["it arrives", "it is refused", "past 200 KB"])
+@pytest.mark.parametrize("app", APPS)
+def test_a_command_too_long_for_four_messages_comes_as_one_file(chat, files, app, case):  # noqa: F811
+    command, files.refused = _command(210_000 if "past" in case else 170_000 if app == "slack" else 30_000, "s"), "refused" in case
     bodies = _send(chat, app, _card(command), **({"thread_ts": "111.222"} if app == "slack" else {}))
-    assert [command.encode() in file and b'filename="approval-te-1.txt"' in file for file in files] == [True] * ("past" not in case)
-    assert app != "slack" or case != "it arrives" or shared[0]["thread_ts"] == "111.222", "the file is not in the card's thread"
+    assert [command.encode() in file and b'filename="approval-te-1.txt"' in file for file in files.sent] == [True] * ("past" not in case)
+    assert app != "slack" or case != "it arrives" or files.shared[0]["thread_ts"] == "111.222", "the file is not in the card's thread"
     assert _says(app, bodies, "command_cut" if "past" in case else "whole_above" if "arrives" in case else "whole_not_confirmed")
 
 
