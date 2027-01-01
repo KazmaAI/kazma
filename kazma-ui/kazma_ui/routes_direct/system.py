@@ -847,8 +847,9 @@ def register_system_routes(self: Any) -> None:
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="invalid backup name")
         import sqlite3
-        from kazma_core.memory.backup import ForgetsPending, NotAMemoryBackup, RestoreNeedsSpace, memory_backup_path
+        from kazma_core.memory.backup import BrokenMemoryHeld, ForgetsPending, NotAMemoryBackup, RestoreNeedsSpace, memory_backup_path
         from kazma_core.paths import primary_memory_db
+        from kazma_ui import i18n
 
         # Only a backup of the memory database, never the operations
         # database's copy beside it: restored over the memory database, it
@@ -874,13 +875,16 @@ def register_system_routes(self: Any) -> None:
                 return JSONResponse({"detail": "forgets_pending", "forgets_pending": exc.pending}, status_code=409)
             except RestoreNeedsSpace as exc:
                 from fastapi import HTTPException
-
-                from kazma_ui import i18n
                 raise HTTPException(status_code=507, detail=i18n.t(
                     "memory.console.restore_space", i18n.current_language(), size=-(-exc.needed // 1024**2))) from None
             except NotAMemoryBackup:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=400, detail="not_a_memory_backup") from None
+            except BrokenMemoryHeld:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=409, detail=i18n.t("memory.page.restore_held", i18n.current_language(), file=dest.name)) from None
+            if caught_up.pop("broken_file_kept"):
+                caught_up["note"] = i18n.t("memory.page.restore_broken_kept", i18n.current_language(), file=f"{dest.name}.broken")
             # Count active beliefs in the restored DB for confirmation.
             conn = sqlite3.connect(str(dest))
             conn.row_factory = sqlite3.Row

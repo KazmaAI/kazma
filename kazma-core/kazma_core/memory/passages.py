@@ -237,7 +237,7 @@ def write_passages(conn: sqlite3.Connection, episode_id: str, *, lock: Any = Non
     hold = lock if lock is not None else contextlib.nullcontext()
     with hold:
         row = conn.execute(
-            "SELECT tenant_id, tier, user_text, assistant_text, summary_text FROM episodes WHERE id = ?",
+            "SELECT tenant_id, tier, user_text, assistant_text, summary_text, local_model FROM episodes WHERE id = ?",
             (episode_id,)).fetchone()
     if row is None or row[1] == "forgotten":
         return None
@@ -245,7 +245,7 @@ def write_passages(conn: sqlite3.Connection, episode_id: str, *, lock: Any = Non
     texts = {"question": question, "answer": answer}
     blobs: list[tuple[str, int, int, bytes]] = []
     for side, start, stop in missed_spans(question, answer, summary):
-        vec = encode_vector(texts[side][start:stop], embedder=embedder)
+        vec = encode_vector(texts[side][start:stop], embedder=embedder, local_model=row[5])
         if not vec:
             return None  # the embedder is down: the repair sweep tries again
         blobs.append((side, start, stop, serialize_f32_embedding(vec)))
@@ -285,12 +285,14 @@ def fill_passages(conn: sqlite3.Connection, *, budget: int = FILL_PER_PASS, seco
     if not in_use():
         return {"filled": 0, "passages": 0}
     from kazma_core.memory.vector_engine import RECALLABLE_TIERS
+    from kazma_core.memory.local_model import embedding_filter
 
     tiers = ",".join("?" for _ in RECALLABLE_TIERS)
     rows = conn.execute(
         "SELECT e.id FROM episodes e LEFT JOIN episode_passage_state s "
         "ON s.episode_id = e.id AND s.model = ? "
-        f"WHERE s.episode_id IS NULL AND e.tier IN ({tiers}) ORDER BY e.created_at DESC LIMIT ?",  # nosec B608 - '?' placeholders only
+        f"WHERE s.episode_id IS NULL AND e.tier IN ({tiers}){embedding_filter('episodes', embedder)} "
+        "ORDER BY e.created_at DESC LIMIT ?",
         (_current_model(), *RECALLABLE_TIERS, int(budget))).fetchall()
     deadline = clock() + seconds
     filled = written = 0

@@ -76,7 +76,7 @@ Items are marked:
 | Retry / timeout / output validation / bounded concurrency | ✅ | `reliability.py`. |
 | Pipeline HITL checkpoints with auto-reject timeout | ✅ | `checkpoint_manager.py`. |
 | Handoff cycle detection (depth 5, visits 2) | ✅ | `handoff_guards.py`. |
-| Worker autoscaling | ✅ | `dispatch_inner` spawns a worker from `swarm_templates.json` when none matches; idle workers are reaped after 5 minutes. |
+| Worker autoscaling | ✅ | When no worker matches, `dispatch_inner` can reuse an idle worker from a matching template or start a new one. Idle workers are reaped after 5 minutes. |
 | Prometheus metrics | ✅ | Optional `observability` extra (`prometheus-client`); `/metrics` endpoint in `kazma_ui/metrics.py`. |
 
 ---

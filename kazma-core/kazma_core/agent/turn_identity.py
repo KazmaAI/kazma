@@ -61,7 +61,7 @@ __all__ = [
 #: reply row (``kazma_ui.reply_sink``) and a log line's turn.
 KEY = "turn_uid"
 
-#: The flag of the note ``/compact`` leaves in the checkpoint: it is shorter on purpose.
+#: A deliberately shortened checkpoint, on the note or the oldest kept question.
 COMPACTED = "compacted"
 
 

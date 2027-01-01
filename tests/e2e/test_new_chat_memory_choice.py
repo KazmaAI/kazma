@@ -172,7 +172,7 @@ class Wire:
     def _setup_done(route: Any) -> None:
         # The harness has no real model, so the chat page's setup wall would
         # cover the composer and the choice; the server's answer, set up.
-        answer = route.fetch()
+        answer = route.fetch(max_retries=2)
         body = answer.json()
         body["ready"] = True
         route.fulfill(response=answer, json=body)

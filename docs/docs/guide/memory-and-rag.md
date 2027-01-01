@@ -700,9 +700,10 @@ A forgotten memory stays forgotten: nothing that rebuilds memory from your
 chat history brings it back.
 
 **Rewinding a chat rewinds what Kazma remembers of it.** `/undo`, `/edit`,
-restoring an earlier point in Time Travel and aborting a turn take the
-rewound turns out of memory as well -- the memory of each and the facts it
-taught -- so the old answer cannot come back as something Kazma "remembers".
+restoring an earlier point in Time Travel and aborting an open turn ask
+Kazma to forget those turns and the facts learned from them. Kazma tells
+you if forgetting will take a few minutes or if you need to forget the
+turns yourself on the **Memory** page.
 A fork starts a new chat and leaves the original's memory as it is.
 
 **What Forget cannot reach.** Copies made before you forgot keep it until
@@ -714,7 +715,8 @@ which hold the memory mirror's tables when memory has a Postgres copy),
 Postgres's archived write-ahead log and base backups and their offsite
 copies, Neo4j's own transaction logs when Neo4j holds the memory graph (two
 days by default), migration bundles until you delete them, the copy kept
-before an embedding rebuild, the copies the operator's repair scripts keep
+before an embedding rebuild, a damaged memory file a restore replaced
+(`backups/memory_state.db.broken`, with its write-ahead log beside it as `memory_state.db.broken-wal`; one is kept, and the next restore over a broken file replaces it), the copies the operator's repair scripts keep
 before they change the database (`memory_state.db.pre_entity_key`,
 `memory_state.db.pre_relabel`, `memory_state.db.pre_reopen`, until removed; a
 migration never carries them), volume archives from uninstall (`volume-*.tar`, until removed),

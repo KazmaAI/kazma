@@ -341,6 +341,17 @@ _TEXT_MIMES = frozenset(
 )
 
 
+_TEXT_PREVIEW_CHARS = 8000
+_TEXT_PREVIEW_TOTAL_CHARS = 16000
+
+
+def _is_plain_text_name(filename: str) -> bool:
+    name = (filename or "").lower()
+    if not name or name.endswith(".env") or is_secret_file_name(name):
+        return False
+    return "." in name and name.rsplit(".", 1)[-1] in _TEXT_EXTENSIONS
+
+
 def _text_preview(att: Attachment) -> tuple[str, int, str] | None:
     data = att.data
     if not data:
@@ -357,7 +368,7 @@ def _text_preview(att: Attachment) -> tuple[str, int, str] | None:
         return None
     if not text or re.search(r"[\x00-\x08\x0e-\x1a\x1c-\x1f]", text):  # no text file
         return None
-    return text[:2000], len(text), encoding
+    return text[:_TEXT_PREVIEW_CHARS], len(text), encoding
 
 
 def build_user_content(
@@ -397,6 +408,7 @@ def build_user_content(
     saw_image = False
 
     total_attachment_bytes = 0
+    text_chars_left = _TEXT_PREVIEW_TOTAL_CHARS
     for index, att in enumerate(attachments):
         if index >= MAX_ATTACHMENT_COUNT:
             logger.warning(
@@ -469,18 +481,34 @@ def build_user_content(
             if data is not None:
                 try:
                     # Discord gives only an address: the bytes are the ones just downloaded.
-                    path = _persist_attachment(replace(att, data=data))
+                    att_data = replace(att, data=data)
+                    path = _persist_attachment(att_data)
+                    name = att.filename or Path(path).name
+                    preview = _text_preview(att_data)
+                    # The name says it and the bytes read as text: a PDF named .csv has a layout to lose.
+                    is_plain = preview is not None and _is_plain_text_name(name)
                     if received is not None and data:
-                        received.append((path, att.filename or Path(path).name, hashlib.sha256(data).hexdigest()))
-                    preview = _text_preview(att)
-                    if preview is not None:
+                        received.append((path, name, hashlib.sha256(data).hexdigest(), is_plain))
+                    if preview is not None and text_chars_left > 0:
                         excerpt, total, encoding = preview
-                        text_parts.append(
-                            f"[Attached: {_stub_name(att, path)} — showing {len(excerpt):,} of "
-                            f"{count_noun(total, 'character')}{' (UTF-16)' if encoding == 'utf-16' else ''}.]"
-                        )
+                        excerpt = excerpt[:text_chars_left]
+                        text_chars_left -= len(excerpt)
+                        utf16 = " (UTF-16)" if encoding == "utf-16" else ""
+                        if len(excerpt) == total:
+                            head = f"the whole file, {count_noun(total, 'character')}{utf16}."
+                            tail = f"[Full document at: {path}]"
+                        else:
+                            head = f"showing {len(excerpt):,} of {count_noun(total, 'character')}{utf16}."
+                            tail = f"[Full document at: {path} — use file_read for complete content]"
+                        text_parts.append(f"[Attached: {_stub_name(att, path)} — {head}]")
                         text_parts.append(format_untrusted_block(excerpt, source="document_attachment"))
-                        text_parts.append(f"[Full document at: {path} — use file_read for complete content]")
+                        text_parts.append(tail)
+                        continue
+                    if text_chars_left == 0 and is_plain:
+                        text_parts.append(
+                            f"[Attached: {_stub_name(att, path)} ({file_label(att.mime)}) "
+                            f"— use file_read to open: {path}]"
+                        )
                         continue
                     # ── Auto-parse document attachments ──────────────
                     # For document types (PDF, DOCX, XLSX, PPTX), extract

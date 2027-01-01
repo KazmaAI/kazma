@@ -426,7 +426,7 @@ Known reads such as
 `git status` follow the usual tool rules. The exec denylist still
 refuses catastrophic commands. It does not raise the tool-round budget —
 `/long` does. Refused where `KAZMA_ALLOW_YOLO=0`, and in production unless
-`KAZMA_ALLOW_YOLO=1`, with the reason.
+`KAZMA_ALLOW_YOLO=1`, with the reason; an open window ends there too.
 
 **Usage:**
 ```

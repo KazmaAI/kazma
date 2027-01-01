@@ -3045,25 +3045,3 @@ class SwarmEngine:
     def summon(self, worker_name: str) -> SwarmWorker | None:
         """Instantiate a worker from the WorkerRegistry by name."""
         return self._phonebook.summon(worker_name)
-
-    async def dispatch_by_name(self, worker_name: str, task: str) -> dict[str, Any]:
-        """Dispatch *task* to one worker by name, through :meth:`dispatch`
-        (Swarm audit SW-E06: it ran a summoned worker outside admission, the
-        RUNNING row and cancellation). The task carries the fenced memory
-        context (:func:`phonebook.memory_context`); a name the engine does not
-        hold is summoned from the WorkerRegistry and registered first."""
-        from kazma_core.swarm.phonebook import memory_context
-
-        book = await asyncio.to_thread(saved_workers)
-        if refused := worker_refusal(worker_name, task, self):
-            return {"worker": worker_name, "task_id": "", "status": "failed", "output": "", "error": refused}
-        if book is not None and self.get_worker(worker_name) is None:
-            summoned = await asyncio.to_thread(self._phonebook.summon, worker_name)
-            if summoned is not None:
-                self._workers.setdefault(worker_name, summoned)
-        prompt = await memory_context(worker_name, task)
-        result = await self.dispatch(SwarmTask(prompt=prompt, workers=[worker_name]))
-        if result.worker_results:
-            return result.worker_results[0].to_dict()
-        return {"worker": worker_name, "task_id": result.task_id, "status": result.status,
-                "output": "", "error": result.error}

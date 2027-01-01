@@ -55,6 +55,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from kazma_core.documents.arabic import fold_for_search
 from kazma_core.product_knowledge import ARABIC_NAME_INPUTS
 
 logger = logging.getLogger(__name__)
@@ -85,7 +86,7 @@ class ToolFamily:
     ar: str  # the same in Arabic, for people and the gates
     tools: frozenset[str]
     words_en: tuple[str, ...]  # regex fragments, matched as whole words, any case
-    words_ar: tuple[str, ...]  # plain substrings (Arabic takes prefixes: ال، و، ب)
+    words_ar: tuple[str, ...]  # words, read with what Arabic writes onto them (:func:`_ar_forms`)
 
 
 def _family(key: str, en: str, ar: str, tools: Iterable[str],
@@ -115,7 +116,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         # Not "document" alone: "my uploaded document" is the library's
         # (documents.chat_reach); making one is the intent engine's act.
         ("بي دي اف", "pdf", "وورد", "اكسل", "إكسل", "جدول بيانات", "باوربوينت", "عرض تقديمي", "شرائح",
-         "تقرير", "حوّل", "حول الملف", "ادمج", "دمج", "قسّم", "نموذج", "فاتورة", "مسح ضوئي"),
+         "تقرير", "حول الملف", "ادمج", "دمج", "نموذج", "فاتورة", "مسح ضوئي"),
     ),
     _family(
         "x", "X (Twitter): draft, post, schedule, delete, read the account, followers and the X API",
@@ -126,7 +127,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
          "save_proposal", "list_proposals", "discard_proposal"),
         (r"twitter", r"tweet\w*", r"retweet\w*", r"repost\w*", r"x\.com", r"on\s+x", r"x\s+(?:post|account|api)",
          r"followers?", r"mentions", r"drafts?", r"post\s+(?:it|this|that|them)", r"posts", r"publish\w*"),
-        ("تويتر", "تغريد", "غرد", "إكس", "اكس", "منشور", "انشر", "نشر", "متابعين", "المتابعين",
+        ("تويتر", "تغريد", "غرد", "إكس", "اكس", "منشور", "انشر", "نشر", "تغريدة", "متابعين", "المتابعين",
          "ريتويت", "مسودة", "مسودات"),
     ),
     _family(
@@ -136,7 +137,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
          "github_follow_back", "github_list_issues", "github_merge_pr", "github_read", "github_unfollow"),
         (r"github", r"pull\s+requests?", r"prs?", r"issues?", r"repos?", r"repositor\w*", r"follow\s+back",
          r"unfollow"),
-        ("جيت هب", "جيتهب", "قيت هب", "طلب دمج", "مستودع"),
+        ("جيت هب", "جيت هاب", "جيتهب", "قيت هب", "قيت هاب", "طلب دمج", "مستودع"),
     ),
     _family(
         "code", "git in the workspace (status, diff, commit, branches, push, pull) and lint, format, unit tests",
@@ -146,7 +147,8 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         (r"git", r"commits?", r"branch\w*", r"diff", r"checkout", r"push", r"pull", r"lint\w*", r"format\w*",
          r"unit\s+tests?", r"pytest", r"run\s+(?:the\s+)?tests", r"refactor\w*", r"bugs?", r"code",
          r"function", r"repo"),
-        ("جيت", "كومت", "فرع", "الكود", "كود", "اختبار", "برمج", "دالة"),
+        ("جيت", "كومت", "فرع", "كود", "اختبار", "برمج", "مبرمج", "برمجية",
+         "دالة", "سكربت", "سكريبت", "ريبو", "بايثون"),
     ),
     _family(
         "mail", "e-mail: list, read, send, delete, sort and analyse messages",
@@ -154,7 +156,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         ("email_accounts", "email_analyze", "email_categorize", "email_delete", "email_get", "email_list",
          "email_send"),
         (r"e-?mails?", r"inbox", r"gmail", r"outlook", r"mailbox", r"mail"),
-        ("بريد", "ايميل", "إيميل", "الإيميل", "الايميل", "صندوق الوارد"),
+        ("بريد", "ايميل", "إيميل", "الإيميل", "الايميل", "بريدية", "صندوق الوارد"),
     ),
     _family(
         "calendar", "the calendar: events, meetings, free time",
@@ -169,7 +171,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         ("schedule_task", "list_scheduled", "edit_scheduled", "cancel_scheduled"),
         (r"remind\w*", r"reminders?", r"schedul\w*", r"every\s+(?:day|morning|evening|week|month|hour)",
          r"daily", r"weekly", r"monthly", r"tomorrow", r"later\s+today", r"cron"),
-        ("ذكرني", "ذكّرني", "تذكير", "جدول", "كل يوم", "كل صباح", "كل أسبوع", "بكرة", "باكر", "غداً", "غدا"),
+        ("ذكرني", "ذكريني", "تذكير", "جدول", "مجدول", "كل يوم", "كل صباح", "كل أسبوع", "بكرة", "باكر", "غداً", "غدا"),
     ),
     _family(
         "research", "deep research: plans, many sources, crawls, digests and a written report",
@@ -180,7 +182,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
          "read_research_chunk", "summarize_research_file", "synthesize_from_digests"),
         (r"research\w*", r"investigat\w*", r"sources", r"crawl\w*", r"deep\s+dive", r"literature",
          r"survey", r"papers?", r"compare"),
-        ("بحث", "ابحث", "مصادر", "دراسة", "تقرير مفصل", "قارن"),
+        ("بحث", "ابحث", "مصادر", "دراسة", "تقرير مفصل", "قارن", "مقارنة"),
     ),
     _family(
         "browser", "a real web browser: open pages, click, fill forms, screenshots; computer use",
@@ -214,7 +216,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         "خزنة الأسرار: حفظ سر أو قراءته أو عرضه أو حذفه",
         ("vault_delete", "vault_list", "vault_retrieve", "vault_store"),
         (r"vault", r"secrets?", r"api\s+keys?", r"tokens?", r"passwords?", r"credentials?"),
-        ("خزنة", "سر ", "مفتاح", "كلمة السر", "كلمة المرور", "توكن"),
+        ("خزنة", "سر", "مفتاح", "كلمة السر", "كلمة المرور", "توكن"),
     ),
     _family(
         "swarm", "the swarm and sub-agents: work split across workers in parallel",
@@ -232,7 +234,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
          "repository_metrics"),
         (r"config\w*", r"settings?", r"mcp", r"servers?", r"install\w*", r"packages?", r"pip", r"npm",
          r"cpu", r"ram", r"disk", r"process\w*", r"logs?", r"metrics", r"health", r"environment"),
-        ("اعدادات", "إعدادات", "الإعدادات", "سيرفر", "خادم", "ثبت", "ثبّت", "حزمة", "سجلات", "المعالج",
+        ("اعدادات", "إعدادات", "الإعدادات", "سيرفر", "خادم", "ثبت", "مثبت", "حزمة", "سجلات", "المعالج",
          "القرص", "صحة الجهاز"),
     ),
     _family(
@@ -248,14 +250,14 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         "قواعد البيانات: استعلامات SQL والمخططات (عدا مخازن كاظمه)",
         ("execute_db_query", "inspect_db_schema", "sqlite_query"),
         (r"databases?", r"sql\w*", r"postgres\w*", r"queries", r"query", r"schemas?", r"tables?", r"db"),
-        ("قاعدة بيانات", "قواعد البيانات", "استعلام"),
+        ("قاعدة بيانات", "قاعدة البيانات", "قواعد البيانات", "استعلام"),
     ),
     _family(
         "arabic_tools", "translation, Hijri dates and Arabic diacritics",
         "الترجمة والتاريخ الهجري وتشكيل النص العربي",
         ("arabic_translate", "hijri_convert", "insert_diacritics"),
         (r"translat\w*", r"hijri", r"diacritic\w*", r"tashkeel", r"harakat"),
-        ("ترجم", "ترجمة", "هجري", "تشكيل", "شكّل", "حركات"),
+        ("ترجم", "مترجم", "ترجمة", "هجري", "تشكيل", "حركات"),
     ),
     _family(
         "messaging", "sending a message or notification to a chat app (Telegram, Discord, Slack, WhatsApp)",
@@ -263,7 +265,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         ("send_message", "dispatch_notification", "send_approval_request"),
         (r"telegram", r"discord", r"slack", r"whats\s?app", r"send\s+(?:me|him|her|them|it|a)", r"notify",
          r"notifications?", r"message\s+(?:me|him|her|them)", r"dm"),
-        ("تيليجرام", "تلغرام", "تليجرام", "ديسكورد", "سلاك", "واتس", "أرسل", "ارسل", "ابعث", "نبهني",
+        ("تيليجرام", "تلغرام", "تليجرام", "ديسكورد", "سلاك", "واتس", "واتساب", "أرسل", "ارسل", "ابعث", "نبهني", "نبهيني",
          "إشعار", "تنبيه"),
     ),
     _family(
@@ -318,8 +320,58 @@ _WORDS_EN: dict[str, re.Pattern[str]] = {
     for f in FAMILIES.values() if f.words_en
 }
 
-#: The Arabic twin of :data:`_WORDS_EN`: plain substrings, read in the same pass.
-_WORDS_AR: dict[str, tuple[str, ...]] = {f.key: f.words_ar for f in FAMILIES.values() if f.words_ar}
+
+
+def _one_of(*forms: str) -> str:
+    return "(?:" + "|".join(forms) + ")?"
+
+
+#: What Arabic writes before a noun ("وبالكود", "هالكود", "عالواتس") and before a verb ("سأنشر", "تترجم").
+_AR_LEAD = _one_of("و", "ف") + _one_of("بال", "كال", "فال", "هال", "عال", "ال", "لل", "ب", "ل", "ك")
+_AR_VERB_LEAD = _one_of("و", "ف") + _one_of("س", "ب", "ل", "ح", "ه") + _one_of("ت", "ي", "ن", "ا")
+_AR_VERBS = frozenset(map(fold_for_search, (
+    "ادمج دمج غرد انشر نشر برمج ذكرني ذكريني جدول بحث ابحث قارن اضغط تتذكر احذف ارسل ابعث نبهني نبهيني "
+    "ارسم ثبت ترجم").split() + ["سجل دخول"]))
+#: Short words other words begin or end with: "فرعون", "رسمي", "الغدا", "إنسان", "كسر" and "فاكس" are none of them.
+_AR_FORMS: dict[str, str] = {
+    "فرع": _AR_LEAD + r"فرع(?!ون)\w*",
+    "رسم": _AR_LEAD + r"رسم(?!ي)\w*|" + _AR_VERB_LEAD + r"[تين]رسم\w*",
+    "غدا": _one_of("و") + "غدا",
+    "انس": _one_of("و", "ف") + "انس" + _one_of("ي", "وا", "و", "ا(?=ه)") + _one_of("ني", "ه", "ها", "هم"),
+    "تنسي": _one_of("و", "ف") + r"تنسي(?!ق)\w*",
+    "سر": _one_of("وال", "بال", "هال", "ال", "و", "ب") + "سر",
+    "اكس": _one_of("و") + _one_of("بال", "عال", "ال", "لل", "ب", "ل") + "اكس",
+    "ارسل": _one_of("و", "ف") + _one_of("س", "ب", "ل", "ح", "ه") + r"[اتين]رسل\w*",
+    "ابعث": _one_of("و", "ف") + _one_of("س", "ب", "ل", "ح", "ه") + r"[اتين]بعث\w*",
+    "داله": _one_of("و") + _one_of("ال", "هال", "لل", "ل") + r"دال(?:ه|ات|ت(?=\w))\w*",
+    "ريبو": _AR_LEAD + r"ريبو(?!رت)\w*",
+    "جيت": _one_of("و", "ف") + "(?:(?:بال|عال|ال|لل)جيت|(?:حاله|سجل|اوامر|تغييرات|تعديلات) جيت|جيت "
+           "(?:اد|بوش|بول|ديف|فيتش|ميرج|ستاتس|ستاتوس|لوج|لوق|ستاش|كلون|ريبيس|ريسيت|برانش|تشيك))",
+}
+
+
+def _ar_forms(entry: str) -> str:
+    """The pattern of the forms of the Arabic word or phrase *entry*, for folded text: strict where it
+    begins, open where it ends ("أرسلهالي"), except for an adjective made of a noun ("اجتماعية")."""
+    word = fold_for_search(entry)
+    if word in _AR_FORMS:
+        return _AR_FORMS[word]
+    if word in _AR_VERBS:
+        return f"(?:{_AR_LEAD}|{_AR_VERB_LEAD}){word}\\w*"
+    if entry.endswith("ة"):  # "صورة": "صورتي", "صورتين"
+        return _AR_LEAD + re.escape(word[:-1]) + r"(?:ه|ات|ت(?=\w))\w*"
+    return _AR_LEAD + re.escape(word) + r"(?!ي(?:ه|ا|ات)(?!\w))\w*"
+
+
+#: The Arabic twin of :data:`_WORDS_EN`, read on the folded text.
+_WORDS_AR: dict[str, re.Pattern[str]] = {
+    f.key: re.compile(r"(?<![^\W_])(?:" + "|".join(dict.fromkeys(map(_ar_forms, f.words_ar))) + r")(?![^\W_])")
+    for f in FAMILIES.values() if f.words_ar
+}
+#: Told from another word ("حول", "قسم", "شكل") only by the doubled letter's mark, which folding takes away.
+_MARKED_AR = {"office": ("حوّل", "قسّم"), "arabic_tools": ("شكّل",)}
+#: Words that folding makes one with another: "I forget" and the name Anas («انس»), poems («إشعار»).
+_OTHER_WORDS = re.compile("[أآ]نس|أشعار")
 
 #: How many of the latest user messages are read for a family's words.
 RECENT_USER_MESSAGES = 3
@@ -346,7 +398,9 @@ def families_named(text: str) -> set[str]:
     if not t.strip():
         return set()
     found = {key for key, pattern in _WORDS_EN.items() if pattern.search(t)}
-    found |= {key for key, words in _WORDS_AR.items() if any(w in t for w in words)}
+    folded = fold_for_search(_OTHER_WORDS.sub(" ", t))
+    found |= {key for key, pattern in _WORDS_AR.items() if pattern.search(folded)}
+    found |= {key for key, words in _MARKED_AR.items() if any(w in t for w in words)}
     if names_my_documents(t):
         found.add("documents")
     if is_research_intent(t):

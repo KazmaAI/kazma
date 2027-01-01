@@ -446,7 +446,7 @@ class LocalToolRegistry:
         from kazma_core.skills.switches import switched_off_reason
 
         definitions: list[dict[str, Any]] = []
-        for tool in self._tools.values():
+        for tool in list(self._tools.values()):
             if switched_off_reason(tool.name, tool.skill_id):
                 continue  # switched off: its skill on Skills, or itself on Settings > Tools
             definitions.append(
@@ -518,9 +518,13 @@ class LocalToolRegistry:
                 "is_error": True,
                 "refused": True,
             }
-        from kazma_core.skills.switches import switched_off_reason
+        from kazma_core.skills.switches import switched_off_reason, switches_due
 
-        if (refusal := switched_off_reason(tool_name, tool.skill_id)) is not None:
+        if switches_due(tool_name, tool.skill_id):
+            refusal = await asyncio.to_thread(switched_off_reason, tool_name, tool.skill_id, calling=True)
+        else:
+            refusal = switched_off_reason(tool_name, tool.skill_id, calling=True)
+        if refusal is not None:
             return {"content": refusal, "is_error": True, "refused": True}
         # A host tool does not exist in a space that may not have it (Spaces
         # S1-20), nor a tool of a feature that is off for the person (S2-11):
@@ -767,22 +771,11 @@ class LocalToolRegistry:
         # Refuse incomplete calls before any card. The old placement below
         # HITL asked the person to approve an invocation that could not run.
         if sig is not None:
-            required = [
-                param.name
-                for param in sig.parameters.values()
-                if param.default is _inspect.Parameter.empty
-                and param.kind in (
-                    _inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    _inspect.Parameter.KEYWORD_ONLY,
-                )
-            ]
-            missing = [param for param in required if param not in arguments]
-            if missing:
-                schema_hint = tool.input_schema or {}
+            incomplete = self.cannot_start(tool_name, arguments)
+            if incomplete:
                 logger.warning(
-                    "Tool '%s' called without required args %s — argument lengths: %s",
+                    "Tool '%s' called without required args — argument lengths: %s",
                     tool_name,
-                    missing,
                     args_for_log(arguments),
                 )
                 await asyncio.to_thread(
@@ -791,18 +784,7 @@ class LocalToolRegistry:
                     arguments,
                     success=False,
                 )
-                return {
-                    "content": (
-                        f"Error: Tool '{tool_name}' was called with missing required "
-                        f"argument(s): {', '.join(missing)}. "
-                        f"Expected parameters: "
-                        f"{json.dumps(schema_hint, ensure_ascii=False)[:800]}. "
-                        "Re-issue the tool call with ALL required arguments as valid JSON."
-                    ),
-                    "is_error": True,
-                    "refused": True,
-                }
-
+                return {"content": incomplete, "is_error": True, "refused": True}
 
         # ── Safety check — gate danger-tier tools (HITL) ───────────
         # Use the async check() so a real bus adapter can post an approval
@@ -1068,6 +1050,23 @@ class LocalToolRegistry:
     def get_tool(self, name: str) -> LocalTool | None:
         """Get a specific tool by name."""
         return self._tools.get(name)
+
+    def cannot_start(self, name: str, arguments: Any) -> str | None:
+        """Why a call of *name* cannot start (an argument it needs is missing), or None. Asked before
+        any card; *arguments* None: a hook still has its say about them."""
+        tool = self.get_tool(name)
+        try:
+            params = inspect.signature(tool.func).parameters.values() if tool and arguments is not None else ()
+        except (ValueError, TypeError):
+            return None
+        given = arguments if isinstance(arguments, dict) else {}
+        missing = [p.name for p in params if p.default is p.empty and p.name not in given
+                   and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+        if not missing:
+            return None
+        return (f"Error: Tool '{name}' was called with missing required argument(s): {', '.join(missing)}. "
+                f"Expected parameters: {json.dumps(tool.input_schema or {}, ensure_ascii=False)[:800]}. "
+                "Re-issue the tool call with ALL required arguments as valid JSON.")
 
     @property
     def tool_count(self) -> int:
