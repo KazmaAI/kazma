@@ -144,6 +144,8 @@ async def _argument_refusal(name: str, args: dict[str, Any], *, chat: bool) -> A
     if name in FILE_PATHS:
         from kazma_core.safety.file_preflight import path_refusal
         why = await asyncio.to_thread(path_refusal, str(args.get("path") or ""))
+    elif name == "generate_image":
+        why = _picture_refusal(args)
     elif name == "computer_use":
         from kazma_core.tools.computer_use import computer_use_enabled
         why = why if computer_use_enabled() else "computer_use is disabled (KAZMA_COMPUTER_USE=0)."
@@ -206,6 +208,16 @@ async def _policy_refusal(name: str, args: dict[str, Any], said: Any, *, chat: b
         return await asyncio.to_thread(
             grant_refusal, str(args.get("path") or ""), str(args.get("mode") or "read"))
     return None
+
+
+def _picture_refusal(args: dict[str, Any]) -> str | None:
+    """Why ``generate_image`` would draw nothing, or not with the service named."""
+    from kazma_core.tools.image_backends.router import provider_refusal
+    from kazma_core.tools.image_gen import DEFAULT_HEIGHT, DEFAULT_WIDTH, request_problem
+
+    said = {key: value for key, value in args.items() if value is not None}  # null: the tool's default
+    return (request_problem(said.get("prompt"), said.get("width", DEFAULT_WIDTH), said.get("height", DEFAULT_HEIGHT))
+            or provider_refusal(str(said.get("provider") or "")))
 
 
 #: The tools that name a recipient (``side_effects.OUTBOUND_TARGET_FIELDS``)

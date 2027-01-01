@@ -21,7 +21,7 @@ from kazma_gateway.adapters.message_parts import markdown_parts
 from kazma_gateway.adapters.whatsapp import WhatsAppAdapter
 from kazma_gateway.agent_handler import hitl
 from kazma_gateway.agent_handler.graph import create_graph_handler
-from kazma_gateway.agent_handler.store import _InMemoryStore
+from kazma_gateway.agent_handler.store import _build_target_id, _InMemoryStore
 from kazma_gateway.gateway import GatewayManager, IncomingMessage
 from tests import test_chat_app_cards_arrive as arrive
 
@@ -67,6 +67,8 @@ CARDS = {
                       [NAMED, *SHOWN]),
     "a file with odd line ends": ({"tool": "file_write", "args": {"path": "run.sh", "content": "\n".join(ODD)}}, ODD_SHOWN),
     "a file added to": ({"tool": "file_append", "args": {"path": "run.sh", "content": "\r\n".join(ODD)}}, ODD_SHOWN),
+    "a file with both line ends": ({"tool": "file_write", "args": {"path": "run.sh", "content": "echo \\\r\necho a\necho b\r\n"}},
+                                   ["echo \\⟨U+000D⟩\necho a\necho b⟨U+000D⟩"]),
     "a changed place": ({"tool": "file_apply_patch", "args": {
         "path": "run.sh", "old_string": ODD[0], "new_string": "\n".join(ODD[1:])}},
                         ["- " + ODD_SHOWN[0], *("+ " + line for line in ODD_SHOWN[1:])]),
@@ -122,7 +124,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
     manager.add_adapter(WhatsAppAdapter("demo", "1", allow_all=True, client=client))
 
     def place(app: str) -> dict:
-        return {"chat_id": arrive.CHATS["telegram"], "channel_id": arrive.CHATS.get(app, "96555"), "user_id": "7"}
+        return {"chat_id" if app in ("telegram", "whatsapp") else "channel_id": arrive.CHATS.get(app, "96555"), "user_id": "7"}
 
     def got(app: str) -> list[dict]:
         bodies = [p["body"] for p in apps.taken(app)] if app != "whatsapp" else list(whatsapp)
@@ -149,7 +151,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
     async def ask(app: str, payload: dict) -> tuple[list[dict], str, list[str]]:
         hitl._recent_cards.clear()
         first, thread = await say(app, "اكتب", payload), f"gw-{app}-7"
-        await hitl._deliver_resume(manager, platform=app, target_id=f"{app}:{place(app)['channel_id']}", ctx=place(app),
+        await hitl._deliver_resume(manager, platform=app, target_id=_build_target_id(app, place(app)), ctx=place(app),
                                    thread_id=thread, result_state={}, chained={**payload, "interrupt_id": "gate-1"},
                                    fallback_text="")
         assert first and first == got(app), "a resumed turn's card is not the card a turn asks with"
@@ -158,7 +160,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
         return first, f"{thread}~gate-1", pressed[-1]
 
     return SimpleNamespace(card=lambda app, payload: asyncio.run(ask(app, payload)), got=got, say=say, manager=manager,
-                           discord=discord)
+                           discord=discord, place=place)
 
 
 @pytest.mark.parametrize("kind", CARDS)
@@ -250,6 +252,24 @@ def test_a_workers_name_task_and_output_make_no_link_and_no_ping(apps, app):
         assert not re.findall(arrive.LIVE[app], text), f"{app} draws a worker's words as a link, a ping or hidden"
 
 
-@pytest.mark.parametrize("text", ["", "\n", "a", "a\n", "a\n\n", "\n a \n", "a\r\nb\r\n", "a\n\r\nb"])
+@pytest.mark.parametrize("text", ["", "\n", "a", "a\n", "a\n\n", "\n a \n", "a\r\nb\r\n"])
 def test_ordinary_text_has_the_lines_it_always_had(text: str) -> None:
     assert hitl._written_lines(text) == text.splitlines()
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("text, shown, windows", [
+    ("a\r\nb\r\n", "a\nb", True), ("echo \\\r\necho b\r\nc", "echo \\⟨U+000D⟩\necho b\nc", True),  # a shell reads a CR after \ as a character
+    ("a\r\n\nb\r\n", "a⟨U+000D⟩\n\nb⟨U+000D⟩", False), ("a\r\nb\n", "a⟨U+000D⟩\nb", False),
+    ("a \\\nb\r", "a \\\nb⟨U+000D⟩", False), ("a", "a", False)])
+def test_a_card_says_where_a_text_has_windows_line_ends(text: str, shown: str, windows: bool, lang: str) -> None:
+    said = hitl.say_key("gateway.hitl.windows_line_ends", lang)
+    for tool, args, sign in (("file_write", {"content": text}, ""), ("file_apply_patch", {"patch": text}, ""),
+                             ("file_apply_patch", {"old_string": "", "new_string": text}, "+ ")):
+        card = hitl._format_args_for_approval(tool, {"path": "run.sh", **args}, lang=lang)
+        assert ("\n" + "\n".join(sign + line for line in shown.split("\n")) in card, card.count(said)) == (True, int(windows)), card
+
+
+def test_a_change_of_the_line_ends_is_seen() -> None:
+    card = hitl._format_args_for_approval("file_apply_patch", {"path": "a", "old_string": "a\r\nb", "new_string": "a\nb"})
+    assert "\n- a⟨U+000D⟩\n- b\n+ a\n+ b" in card and hitl.say_key("chat.hitl_hidden_marks", "en") in card

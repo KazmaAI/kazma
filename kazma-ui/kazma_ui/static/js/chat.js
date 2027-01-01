@@ -4771,6 +4771,10 @@
     text_missing: function () {
       return ti('hitl_note_text_missing', "Part of this request's text is missing here, so it can only be denied.");
     },
+    hidden_with_key: function () {
+      return ti('hitl_note_hidden_with_key', 'Kazma cannot tell that what is hidden here is only a key or a password, so this card may not ' +
+        'show all that would run. Ask for it again with the key read by its name from the environment.');
+    },
     repeat_unread: function () {
       return ti('hitl_note_repeat_unread', 'Kazma could not check whether this repeats something done earlier ' +
         'in this chat, so it will not run it now; it asks again once it can check.');
@@ -4826,6 +4830,10 @@
     var reason = Object.prototype.hasOwnProperty.call(_HITL_REASONS, note.code) ? _HITL_REASONS[note.code] : null;
     // A reason with no value is its code: drawn from it, kept or not.
     if (reason) return _hitlNoteLine(escapeHtml(reason()), note);
+    if (note.code === 'hidden_parts') {
+      if (!(note.count > 0)) return '';
+      return _hitlNoteLine(escapeHtml(window.kazmaCount('chat.hitl_note_hidden_parts', note.count)), note);
+    }
     // A note as the chat keeps it (card_notes.card_for_storage): its code
     // alone, drawn when the card is shown, from the pending list
     // (_hitlFillForgetExamples) -- a forget's forms and a repository's
@@ -5000,7 +5008,7 @@
     var notes = Array.isArray(data && data.card_notes) ? data.card_notes : [];
     // A reason with no value is drawn from its reference (_HITL_REASONS).
     return notes.some(function (n) {
-      return n && n.ref && !Object.prototype.hasOwnProperty.call(_HITL_REASONS, n.code);
+      return n && n.ref && n.code !== 'hidden_parts' && !Object.prototype.hasOwnProperty.call(_HITL_REASONS, n.code);
     });
   }
 

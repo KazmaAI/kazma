@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -185,6 +186,20 @@ async def settle_callback(adapter: Any, payload: dict[str, Any], reply_id: str |
     return True
 
 
+@contextlib.contextmanager
+def keeping_an_answer(adapter: Any, ctx: dict[str, Any]) -> Iterator[int]:
+    """One of the five answers :func:`send` may give this command is kept for after the block; how many others are left."""
+    entry = adapter._native_replies.get(str(ctx.get("native_reply_id") or ""))
+    if entry is None:
+        yield 0
+        return
+    entry.kept += 1
+    try:
+        yield 5 - entry.sent - entry.kept
+    finally:
+        entry.kept -= 1
+
+
 async def send(adapter: Any, outbound: OutboundMessage) -> bool:
     """Slack permits five response-url messages for thirty minutes."""
     entry = adapter._native_replies.get(str(outbound.context_metadata.get("native_reply_id") or ""))
@@ -200,7 +215,7 @@ async def send(adapter: Any, outbound: OutboundMessage) -> bool:
         text += "\n\nFiles cannot be delivered privately through Slack slash commands. Open this chat in Kazma web, or request the file using an ordinary message command."
     chunks = chunk_message(sanitize_outbound(text))
     async with entry.lock:
-        if entry.sent + len(chunks) > 5:
+        if entry.sent + entry.kept + len(chunks) > 5:
             logger.warning("[slack] native reply exceeds Slack's five-message limit; nothing sent")
             return False
         for chunk_index, chunk in enumerate(chunks):

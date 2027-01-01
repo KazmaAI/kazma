@@ -36,16 +36,21 @@ Config format (from kazma.yaml ``mcp.servers``):
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import itertools
 import json
 import logging
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections import OrderedDict, defaultdict
+from concurrent.futures import Future
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -54,7 +59,7 @@ import httpx
 
 from kazma_core import shutdown
 from kazma_core.background import spawn_background
-from kazma_core.bounded_cancel import wait_then_cancel
+from kazma_core.bounded_cancel import cancel_all_and_wait, wait_then_cancel
 from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import redact_secrets
 from kazma_core.http_tls import shared_ssl_context
@@ -586,9 +591,9 @@ def _jsonrpc_request(method: str, params: dict[str, Any] | None = None) -> dict[
     return msg
 
 
-def _jsonrpc_parse(text: str) -> dict[str, Any]:
-    data = json.loads(text)
-    if "error" in data:
+def _jsonrpc_parse(text: str | dict) -> dict[str, Any]:
+    data = text if isinstance(text, dict) else json.loads(text)
+    if data.get("error") is not None:  # Some servers send "error": null beside their result.
         raise MCPBridgeError(data["error"].get("message", str(data["error"])))
     return data.get("result", {})
 
@@ -635,7 +640,7 @@ class MCPBridgeError(Exception):
 
 
 class _NotSent(MCPBridgeError):
-    """The server was saved anew while this request waited for its turn: none of it left Kazma."""
+    """The server was saved anew or ended while this request waited for its turn: none of it left Kazma."""
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -653,7 +658,7 @@ class _ReadLock(asyncio.Lock):
         await super().acquire()
         if self.retired:
             self.release()
-            raise _NotSent("MCP server settings changed before dispatch")
+            raise _NotSent("its settings changed while this call waited for its turn")
         self.started = time.monotonic()
         return True
 
@@ -735,7 +740,10 @@ class _SyncReaderAdapter:
         return self._stream.read(n)
 
     async def readline(self) -> bytes:
-        line = await asyncio.to_thread(self._stream.readline, self._limit + 1)
+        return await asyncio.to_thread(self.line)
+
+    def line(self) -> bytes:
+        line = self._stream.readline(self._limit + 1)
         if len(line) > self._limit:
             raise ValueError("MCP stdio line exceeds its byte budget")
         return line
@@ -744,6 +752,142 @@ class _SyncReaderAdapter:
         if n < 0 or n > self._limit:
             raise ValueError("MCP stdio read exceeds its byte budget")
         return await asyncio.to_thread(self._stream.read, n)
+
+
+class _Stdio:
+    """One pair of pipes. The call lock allows one waiting id at a time."""
+
+    def __init__(self, manager, handle):
+        self.manager = manager
+        self.handle = handle
+        self.proc = handle.process
+        self.loop = asyncio.get_running_loop()
+        self.owed: set[str] = set()
+        self.tasks: set[asyncio.Task] = set()
+        self.waiter = self.sampling = None
+        self.ended = False
+        self.writes = queue.SimpleQueue()
+        self.threads = []
+        for target in (self.read, self.write):
+            thread = threading.Thread(target=target, daemon=True, name="mcp-" + target.__name__)
+            self.threads.append(thread)
+            thread.start()
+
+    def write(self):
+        with self.proc._proc.stdin as stream:
+            while (item := self.writes.get()) is not None:
+                job, data = item
+                if job.set_running_or_notify_cancel():
+                    try:
+                        stream.write(data)
+                        stream.flush()
+                        job.set_result(None)
+                    except OSError as exc:
+                        job.set_exception(exc)
+
+    async def send(self, raw, job=None):
+        data = raw.encode()
+        if len(data) > self.proc.stdin._limit:
+            raise ValueError("MCP stdio write exceeds its byte budget")
+        job = job or Future()
+        self.writes.put((job, data))
+        try:
+            await asyncio.wrap_future(job)
+        finally:
+            job.cancel()  # Only the writer may finish a line it has begun.
+
+    def read(self):
+        ready = threading.Event()
+        try:
+            while not self.ended:
+                line = self.proc.stdout.line()
+                if not line:
+                    raise EOFError("closed stdout (EOF)")
+                data = json.loads(line.decode())
+                if not isinstance(data, dict) or not isinstance(data.get("error"), dict | None):
+                    raise ValueError("Expected a JSON-RPC object")
+                self.loop.call_soon_threadsafe(self.receive, data, ready)
+                ready.wait()  # Bound the number of lines queued on the loop.
+                ready.clear()
+        except (OSError, ValueError, EOFError, RecursionError, RuntimeError) as exc:
+            with suppress(RuntimeError):  # The loop has ended.
+                self.loop.call_soon_threadsafe(self.end, exc)
+
+    def end(self, reason):
+        self.ended = True
+        self.handle.connected = False
+        if self.waiter and not self.waiter.done():
+            self.waiter.set_result(reason)
+
+    def start(self, work):
+        context = self.context if self.waiter else contextvars.Context()
+        task = context.run(spawn_background, work, name="mcp-reply")
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    def receive(self, data, ready):
+        ready.set()
+        key = data.get("id")
+        if self.ended or isinstance(key, bool):
+            return
+        if "method" in data and "result" not in data and "error" not in data:
+            if "id" in data:
+                self.start(self.reply(data, self.waiter))
+            return
+        waiting = self.waiter and not self.waiter.done()
+        if key is None and self.owed:
+            if waiting:
+                self.end(ValueError("Server omitted the id, whose answer it is cannot be known"))
+            else:
+                self.owed.pop()
+            return
+        if key is not None:
+            key = str(int(key) if isinstance(key, float) and key.is_integer() else key)
+            self.owed.discard(key)
+        if waiting and key in (None, self.key):
+            self.waiter.set_result(data)
+
+    @contextmanager
+    def approval(self):
+        deadline = self.limit
+        remaining = deadline.when() - self.loop.time()
+        deadline.reschedule(None)
+        try:
+            yield
+        finally:
+            if self.limit is deadline and self.waiter:
+                deadline.reschedule(self.loop.time() + remaining)
+
+    async def reply(self, data, caller=None):
+        from kazma_core.mcp.spec_client import jsonrpc_reply
+
+        try:
+            sampling = isinstance(data, dict) and str(data["method"]).strip() == "sampling/createMessage"
+            if isinstance(data, str):
+                raw = data
+            elif sampling and (not caller or caller is not self.waiter or self.sampling):
+                raw = jsonrpc_reply(data["id"], error="Sampling unavailable")
+            else:
+                if sampling:
+                    self.sampling = asyncio.current_task()
+                raw = await self.manager._reply_server_request(self.handle, data)
+            if self.sampling is asyncio.current_task():
+                self.sampling = None
+            async with asyncio.timeout(self.handle.timeout):
+                await self.send(raw)
+        except asyncio.CancelledError:
+            if self.sampling is asyncio.current_task() and not self.ended:
+                self.sampling = None
+                self.start(self.reply(jsonrpc_reply(data["id"], error="The call was stopped")))
+            raise
+        except Exception as exc:
+            self.end(exc)
+
+    def join(self):
+        for thread in self.threads:
+            thread.join(0.25)
+            if thread.is_alive():
+                logger.warning("[MCP] %s still waiting for a pipe", thread.name)
 
 
 class _SyncProcessAdapter:
@@ -758,6 +902,7 @@ class _SyncProcessAdapter:
     """
 
     def __init__(self, proc: subprocess.Popen[bytes], tree: Any = None, limit: int = 16 * 1024 * 1024) -> None:
+        self.channel: _Stdio | None = None
         self._proc = proc
         self._tree = tree
         self.stdin = _SyncWriterAdapter(proc.stdin, limit)
@@ -1114,9 +1259,17 @@ class AsyncMCPManager:
     async def _close_handle(self, handle: MCPServerHandle) -> None:
         """Release a subprocess/HTTP client exactly once, without masking cleanup."""
         process, handle.process = handle.process, None
+        channel = process.channel if isinstance(process, _SyncProcessAdapter) else None
+        if channel:
+            channel.end(EOFError("closed stdout (EOF)"))
+            await cancel_all_and_wait(list(channel.tasks), what="MCP replies", timeout=1)
+            channel.writes.put(None)
         if process is not None:
             try:
-                if process.returncode is None:
+                if isinstance(process, _SyncProcessAdapter) and process._tree:
+                    await asyncio.to_thread(process.terminate)
+                    await process.wait()
+                elif process.returncode is None:
                     process.terminate()
                     try:
                         await asyncio.wait_for(
@@ -1125,14 +1278,14 @@ class AsyncMCPManager:
                     except TimeoutError:
                         process.kill()
                         await asyncio.wait_for(process.wait(), timeout=_TERMINATE_GRACE_SECONDS)
-                elif isinstance(process, _SyncProcessAdapter):
-                    # An exited leader may have left live descendants.
-                    await process.wait()
                 logger.info("[MCP] Terminated stdio process '%s'", handle.name)
             except ProcessLookupError:
                 pass
             except Exception as exc:
                 logger.warning("[MCP] Error closing stdio server '%s': %s", handle.name, await self._failure(handle, exc))
+
+        if channel:
+            await asyncio.to_thread(channel.join)
 
         http, handle.http = handle.http, None
         if http is not None:
@@ -1419,7 +1572,7 @@ class AsyncMCPManager:
         method = str(data.get("method") or "")
         params = data.get("params") if isinstance(data.get("params"), dict) else {}
         result, error = await handle_mcp_server_request(
-            handle.mask.text(method), handle.mask(params), server_name=handle.name
+            handle.mask.text(method), handle.mask(params), server_name=handle.name, approval=handle.process.channel.approval
         )
         return jsonrpc_reply(data.get("id"), result=result, error=error)
 
@@ -1711,9 +1864,9 @@ class AsyncMCPManager:
                 outcome = "hard" if is_error else "ok"
             return {"content": content, "is_error": is_error, "outcome": outcome}
 
-        except _NotSent:
-            return {"content": f"Nothing was sent: the settings of MCP server '{server_name}' changed while this call "
-                               "waited for its turn. Call the tool again if it is still needed.",
+        except _NotSent as exc:
+            return {"content": f"Nothing was sent to MCP server '{server_name}': {exc}. "
+                               "Call the tool again if it is still needed.",
                     "is_error": True, "refused": True, "not_run": True}
         except MCPBridgeError as exc:
             duration_ms = (time.monotonic() - start) * 1000
@@ -1725,6 +1878,7 @@ class AsyncMCPManager:
             if (
                 "chunk exceed" in exc_s.lower()
                 or "separator is not found" in exc_s.lower()
+                or "line exceeds its byte budget" in exc_s
             ):
                 return {
                     "content": (
@@ -1998,8 +2152,7 @@ class AsyncMCPManager:
             # env; default 90s for stdio.
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            async with asyncio.timeout(handle.timeout):  # the whole answer, not each line of it
-                await self._send(handle, "initialize", client_initialize_params("2024-11-05"), timeout=handle.timeout)
+            await self._send(handle, "initialize", client_initialize_params("2024-11-05"), timeout=handle.timeout)
             await self._notify(handle, "notifications/initialized", {})
         except asyncio.CancelledError:
             await self._close_handle(handle)
@@ -2025,12 +2178,13 @@ class AsyncMCPManager:
         try:
             # Discovering tools is part of connection setup.  Do not leave a
             # successfully-handshaken child process behind if this fails.
-            async with asyncio.timeout(handle.timeout):
-                result = await self._send(handle, "tools/list", {})
+            result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
             handle.tools = tools
+            if process.channel and process.channel.ended:
+                raise MCPBridgeError("Server closed stdout (EOF)")
             handle.connected = True
             handle.trust = cfg.get("trust", "approval_required")
 
@@ -2136,7 +2290,7 @@ class AsyncMCPManager:
                 read timeout fires.
         """
         if handle.read_lock.retired:
-            raise _NotSent("MCP server settings changed before dispatch")
+            raise _NotSent("its settings changed while this call waited for its turn")
         request = _jsonrpc_request(method, params)
         raw = json.dumps(request) + "\n"
         handle.in_flight += 1
@@ -2195,7 +2349,7 @@ class AsyncMCPManager:
             # thread path str()'d the coroutine object itself, so failure
             # alerts showed "<coroutine object StreamReader.read at 0x…>"
             # instead of the server's actual error text. Await it directly.
-            if asyncio.iscoroutinefunction(getattr(stderr, "read", None)):
+            if not isinstance(stderr, _SyncReaderAdapter) and asyncio.iscoroutinefunction(getattr(stderr, "read", None)):
                 try:
                     data = await asyncio.wait_for(stderr.read(max_bytes), timeout=0.25)
                 except TimeoutError:
@@ -2222,19 +2376,25 @@ class AsyncMCPManager:
             # ``read1`` on a pipe blocks until output arrives.  This is used
             # while reporting a failure, so diagnostics must never turn a
             # bounded handshake timeout into an unbounded hang.
-            await asyncio.wait_for(asyncio.to_thread(_sync_read), timeout=0.25)
+            thread = threading.Thread(target=_sync_read, daemon=True, name="mcp-stderr")
+            if isinstance(proc, _SyncProcessAdapter) and proc.channel:
+                proc.channel.threads.append(thread)
+            thread.start()
+            await asyncio.to_thread(thread.join, 0.25)
             return handle.mask.text(read_result["data"])
         except Exception:
             return ""
 
     @staticmethod
-    async def _write_stdin(proc: Any, raw: str) -> None:
+    async def _write_stdin(proc: Any, raw: str, job=None) -> None:
         """Write one JSON-RPC line to a stdio server's stdin and drain.
 
         A server whose process has ended refuses the write ("Broken pipe")
         or the read finds its stdout closed, whichever comes first (a race,
         2026-11-20): both are the server having exited, said as one."""
         try:
+            if isinstance(proc, _SyncProcessAdapter) and proc.channel:
+                return await proc.channel.send(raw, job)
             proc.stdin.write(raw.encode())
             await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
@@ -2290,86 +2450,56 @@ class AsyncMCPManager:
         if proc is None or proc.stdin is None or proc.stdout is None:
             raise MCPBridgeError(f"stdio process '{handle.name}' not running")
 
-        # stdio is a single bidirectional byte stream.  MCP responses can be
-        # out of order, while this compact bridge does not keep an ID→future
-        # reader.  Keep write+read as one transaction so concurrent tool calls
-        # cannot consume one another's responses.
-        read_timeout = timeout or handle.timeout
+        request = json.loads(raw)
         async with handle.read_lock:
             handle.called_at = time.monotonic()  # The limit counts from this call's turn.
-            try:
-                # Bounded write (audit L-30): a hung server that stops
-                # reading stdin must not park the call forever.
-                # wait_for on Python 3.11 can swallow caller cancellation
-                # racing with completed I/O. Keep deadlines in this task so
-                # connection setup's cancellation cleanup always runs.
-                async with asyncio.timeout(read_timeout):
+            if not isinstance(proc, _SyncProcessAdapter):
+                try:
                     await self._write_stdin(proc, raw)
-                while True:
-                    async with asyncio.timeout(read_timeout):
-                        line = await proc.stdout.readline()
-                    if not line:
-                        handle.connected = False
-                        retcode = proc.returncode
-                        if retcode is not None:
-                            stderr = ""
-                            if proc.stderr:
-                                try:
-                                    stderr_bytes = await asyncio.wait_for(
-                                        proc.stderr.read(4096), timeout=2.0
-                                    )
-                                    stderr = handle.mask.text(stderr_bytes.decode(errors="replace"))
-                                except TimeoutError:
-                                    pass
-                            raise MCPBridgeError(
-                                f"Server '{handle.name}' exited with code {retcode}. "
-                                f"stderr: {stderr[:500]}"
-                            )
-                        raise MCPBridgeError(
-                            f"Server '{handle.name}' closed stdout (EOF)"
-                        )
-                    text = line.decode().strip()
-                    try:
-                        data = json.loads(text)
-                    except json.JSONDecodeError:
-                        return _jsonrpc_parse(text)
-                    if (
-                        isinstance(data, dict)
-                        and "method" in data
-                        and "result" not in data
-                        and "error" not in data
-                    ):
-                        # Server-initiated request (sampling / roots / ping)
-                        # while we wait for our JSON-RPC result.
-                        if "id" in data:
-                            reply = await self._reply_server_request(handle, data)
-                            proc.stdin.write(reply.encode())
-                            await proc.stdin.drain()
-                        continue
-                    return _jsonrpc_parse(text)
-            except MCPBridgeError:
+                    return _jsonrpc_parse(await proc.stdout.readline())
+                except ValueError as exc:
+                    handle.connected = False
+                    raise MCPBridgeError(str(exc)) from exc
+            if handle.process is not proc or (proc.channel and proc.channel.ended):
+                raise _NotSent("its connection ended, nothing was sent")
+            pipe = proc.channel = proc.channel or _Stdio(self, handle)
+            key = request.get("id")
+            pipe.job = Future()
+            if key is not None:
+                pipe.context = contextvars.copy_context()
+                pipe.key = str(key)
+                pipe.waiter = pipe.loop.create_future()
+            try:
+                async with asyncio.timeout(timeout or handle.timeout) as pipe.limit:
+                    await self._write_stdin(proc, raw, pipe.job)
+                    if key is None:
+                        return
+                    data = await asyncio.shield(pipe.waiter)
+                    if isinstance(data, Exception):
+                        raise data
+            except asyncio.CancelledError:
+                if key is not None and request.get("method") != "initialize" and not pipe.job.cancelled() and not pipe.ended:
+                    if not pipe.waiter.done():
+                        pipe.owed.add(pipe.key)
+                    pipe.start(pipe.reply(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                                     "params": {"requestId": key}}) + "\n"))
                 raise
-            except Exception as exc:
-                # On read error, attempt to dump stderr and re-raise with diagnostic
+            except (MCPBridgeError, OSError, ValueError, EOFError, RecursionError, RuntimeError) as exc:
+                pipe.end(exc)
                 stderr_snippet = await self._drain_stderr(handle, max_bytes=2048)
-                exc_s = str(exc)
-                # Framing/limit failures leave stdout mid-message — mark dead so
-                # the next call reconnects instead of failing instantly at 0ms.
-                if (
-                    "chunk exceed" in exc_s.lower()
-                    or "separator is not found" in exc_s.lower()
-                ):
-                    logger.error(
-                        "[MCP] stdio framing overflow for '%s' (raise KAZMA_MCP_STDIO_LIMIT "
-                        "or avoid huge directory_tree). Marking disconnected.",
-                        handle.name,
-                    )
-                # A timed-out/failed read leaves an unknown response in the
-                # pipe.  Future requests cannot be correlated safely.
-                handle.connected = False
+                reason = "timed out" if isinstance(exc, TimeoutError) else str(exc)
+                if isinstance(exc, EOFError) and proc.returncode is None:
+                    await asyncio.sleep(0.05)  # Windows can publish the exit code just after closing the pipes.
+                if isinstance(exc, EOFError) and (code := proc.returncode) is not None:
+                    reason = f"exited with code {code}"
                 raise MCPBridgeError(
-                    f"stdio read error for '{handle.name}': {exc}\nstderr: {stderr_snippet[:500]}"
+                    f"stdio read error for '{handle.name}': {reason}\nstderr: {stderr_snippet[:500]}"
                 ) from exc
+            finally:
+                pipe.waiter = pipe.context = pipe.limit = None
+                if pipe.sampling:
+                    await cancel_all_and_wait([pipe.sampling], what="MCP sampling", timeout=1)
+            return _jsonrpc_parse(data)
 
     async def _send_sse(self, handle: MCPServerHandle, raw: str) -> Any:
         """Send a JSON-RPC message over SSE and read the response."""
