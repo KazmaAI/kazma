@@ -17,7 +17,7 @@ from tests.test_cut_command_deny_only import _card, _offers_approve, _prompt
 from tests.test_outside_text_fetch import gate_on  # noqa: F401 - a fixture
 from tests.test_swarm_card_says_why import _ask, _local  # noqa: F401 - a fixture
 
-TWO = "PASSWORD=apple1 ./x; PASSWORD=pear2 ./x"
+TWO = "PASSWORD=apple1 SECRET=pear2 ./x"
 DRAFT = {"items": [{"id": "1", "text": "password=apple1"}, {"id": "2", "text": "****"}]}
 
 WORDS = {
