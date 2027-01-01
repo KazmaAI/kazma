@@ -352,9 +352,9 @@ def _is_plain_text_name(filename: str) -> bool:
     return "." in name and name.rsplit(".", 1)[-1] in _TEXT_EXTENSIONS
 
 
-def _text_preview(att: Attachment, *, max_chars: int = _TEXT_PREVIEW_CHARS) -> tuple[str, int, str] | None:
+def _text_preview(att: Attachment) -> tuple[str, int, str] | None:
     data = att.data
-    if not data or max_chars <= 0:
+    if not data:
         return None
     name = (att.filename or "").lower()
     if name.endswith(".env") or is_secret_file_name(name):
@@ -368,7 +368,7 @@ def _text_preview(att: Attachment, *, max_chars: int = _TEXT_PREVIEW_CHARS) -> t
         return None
     if not text or re.search(r"[\x00-\x08\x0e-\x1a\x1c-\x1f]", text):  # no text file
         return None
-    return text[:max_chars], len(text), encoding
+    return text[:_TEXT_PREVIEW_CHARS], len(text), encoding
 
 
 def build_user_content(
@@ -484,16 +484,14 @@ def build_user_content(
                     att_data = replace(att, data=data)
                     path = _persist_attachment(att_data)
                     name = att.filename or Path(path).name
-                    is_plain = _is_plain_text_name(name)
+                    preview = _text_preview(att_data)
+                    # The name says it and the bytes read as text: a PDF named .csv has a layout to lose.
+                    is_plain = preview is not None and _is_plain_text_name(name)
                     if received is not None and data:
                         received.append((path, name, hashlib.sha256(data).hexdigest(), is_plain))
-                    preview = (
-                        _text_preview(att_data, max_chars=min(_TEXT_PREVIEW_CHARS, text_chars_left))
-                        if text_chars_left > 0
-                        else None
-                    )
-                    if preview is not None:
+                    if preview is not None and text_chars_left > 0:
                         excerpt, total, encoding = preview
+                        excerpt = excerpt[:text_chars_left]
                         text_chars_left -= len(excerpt)
                         utf16 = " (UTF-16)" if encoding == "utf-16" else ""
                         if len(excerpt) == total:

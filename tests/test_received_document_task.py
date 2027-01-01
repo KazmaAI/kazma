@@ -285,6 +285,7 @@ async def _plain_turn(monkeypatch, tmp_path, incoming, plan, *, active=None):
 
 _CSV = Attachment(kind="file", mime="text/csv", filename="spend.csv", data=b"supplier,amount\nAcme,100\n")
 _PDF = Attachment(kind="file", mime="application/pdf", filename="exam.pdf", data=b"%PDF-1.4\n")
+_ZIP = Attachment(kind="file", mime="text/csv", filename="renamed.csv", data=b"PK\x03\x04\x00\x01")
 _TXT = Attachment(kind="file", mime="text/plain", filename="notes.txt", data=b"a,1\n")
 _XLSX = [("generate_xlsx", {"title": "Spend", "sheets": []})]
 
@@ -310,7 +311,7 @@ async def test_plain_turn_still_asks_for_other_tools(gate_on, monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("incoming", [[_PDF], [_CSV, _PDF]])
+@pytest.mark.parametrize("incoming", [[_PDF], [_CSV, _PDF], [_ZIP]])
 async def test_pdf_or_mixed_turn_still_asks_for_generate_xlsx(gate_on, monkeypatch, tmp_path, incoming):
     cards, ran, received = await _plain_turn(monkeypatch, tmp_path, incoming, _XLSX)
     card, = cards
