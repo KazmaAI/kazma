@@ -126,9 +126,9 @@ def test_what_one_card_showed_opens_no_other_card(chat):  # noqa: F811
 
 
 def test_the_whole_text_hides_credentials_and_marks_what_no_app_draws(chat):  # noqa: F811
-    args = {"command": f"\u202e{LONG}", "password": "demo-secret"}
+    args = {"command": f"PASSWORD=apple1 ./x \u202e{LONG}"}
     bodies, _ident, _pressed = chat.card("telegram", {"tool": "shell_exec", "args": args, "interrupt_id": "gate-1"})
-    assert "⟨U+202E⟩" in whole("telegram", bodies) and "demo-secret" not in str(bodies)
+    assert "⟨U+202E⟩" in whole("telegram", bodies) and "apple1" not in str(bodies)
 
 
 END = "the last words"
