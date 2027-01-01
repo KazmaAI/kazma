@@ -92,6 +92,7 @@ def classify_failure(message: str) -> str:
 class _ServerState:
     started_at: float | None = None
     short_run: bool = False
+    lost: bool = False
     revision: int | None = None
     attempts: int = 0
     next_attempt_at: float = 0.0
@@ -146,7 +147,8 @@ class MCPReconnector:
             # Straight to the cap: only a config edit will fix it, and the
             # sweep will still pick that up without a restart.
             return BACKOFF_LADDER_S[-1]
-        idx = min(max(st.attempts - 1, 0), len(BACKOFF_LADDER_S) - 1)
+        # A server that was reached and got lost is asked every minute.
+        idx = min(max(st.attempts - 1, 0), 1 if st.lost else len(BACKOFF_LADDER_S) - 1)
         return BACKOFF_LADDER_S[idx]
 
     def _due(self, name: str) -> bool:
@@ -295,28 +297,17 @@ class MCPReconnector:
                 continue
             if self._stopping() or before.get(name) != revisions.get(name):
                 continue
-            if not self._due(name):
+            lost, busy = getattr(self._manager, "lost_server", lambda _: (False, False))(name)
+            if busy or not self._due(name):
                 continue
 
             st = self._state.setdefault(name, _ServerState(revision=before.get(name)))
             st.attempts += 1
+            st.lost |= bool(lost and url)
             st.last_error = str(errors.get(name, "") or st.last_error)
             st.kind = classify_failure(st.last_error)
 
-            try:
-                await self._manager.connect_from_config([cfg])
-                ok = name in await asyncio.to_thread(self._connected_names)
-                if not ok:
-                    st.last_error = str(
-                        dict(getattr(self._manager, "connection_errors", {}) or {})
-                        .get(name, st.last_error)
-                    )
-                    st.kind = classify_failure(st.last_error)
-            except Exception as exc:  # noqa: BLE001
-                st.last_error = str(exc)
-                st.kind = classify_failure(st.last_error)
-                ok = False
-
+            ok = await self._try_start(name, cfg, st)
             if self._stopping() or before.get(name) != revisions.get(name):
                 continue
             if ok:
@@ -324,7 +315,7 @@ class MCPReconnector:
                 st.kind = "transient"
                 recovered += 1
                 logger.info("[MCP-reconnect] '%s' reconnected", name)
-                if st.short_run or (name not in errors and name not in owed):
+                if (st.short_run and name in owed) or (name not in errors and name not in owed):
                     continue
                 await asyncio.to_thread(self._alert,
                     "mcp.server_recovered",
@@ -341,6 +332,19 @@ class MCPReconnector:
                 st.kind = "hopeless"
             await self._failed(name, st, time.monotonic())
         return recovered
+
+    async def _try_start(self, name: str, cfg: dict[str, Any], st: _ServerState) -> bool:
+        """One attempt; *st* keeps why it failed."""
+        try:
+            await self._manager.connect_from_config([cfg])
+            if name in await asyncio.to_thread(self._connected_names):
+                return True
+            errors = dict(getattr(self._manager, "connection_errors", {}) or {})
+            st.last_error = str(errors.get(name, st.last_error))
+        except Exception as exc:  # noqa: BLE001
+            st.last_error = str(exc)
+        st.kind = classify_failure(st.last_error)
+        return False
 
     async def _failed(self, name: str, st: _ServerState, since: float) -> None:
         if not self._stopping():

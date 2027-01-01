@@ -225,16 +225,17 @@ def _check_slow(conn: sqlite3.Connection, rows: list[Any], now: float) -> None:
                   severity="success", cooldown_s=0.0)
 
 
-def memory_looked_at(found: str, words: str, *, rebuilt: bool = False) -> None:
-    """Page what a run of ``memory/backup.py`` *found*; *rebuilt*: it cured the index. Blocking; never raises."""
+def memory_looked_at(found: str, words: str, *, rebuilt: bool = False, untold: bool = False) -> None:
+    """Page what a run of ``memory/backup.py`` *found*; *rebuilt*: it cured the index; *untold*: not every copy
+    could be judged, so *words* can't name the one to go back to. Blocking; never raises."""
     now = time.time()
     try:
         with closing(ops_conn()) as conn:
             if found == "damaged":
                 _open(conn, "file_damaged", now, words)
                 # Whoever moves the time pages: once a day, across restarts and processes.
-                due = conn.execute("UPDATE memory_incidents SET paged = ? WHERE name = 'file_damaged' AND paged <= ?",
-                                   (int(now), int(now) - 86400)).rowcount
+                due = conn.execute("UPDATE memory_incidents SET paged = ?, detail = ? WHERE name = 'file_damaged' AND paged <= ?",
+                                   (int(now), words, int(now) - 86400)).rowcount
                 conn.commit()
                 if due:
                     ops_alerts.alert("memory.file_damaged", "Memory's file is damaged", words, severity="error")
@@ -242,7 +243,12 @@ def memory_looked_at(found: str, words: str, *, rebuilt: bool = False) -> None:
             if lasted := _close(conn, "file_damaged", now):
                 ops_alerts.alert("memory.file_whole", "Memory's file is whole again", f"It lasted {lasted}.", severity="success")
             if found == "index" and not rebuilt:
-                if _open(conn, "index_damaged", now, words):
+                due = _open(conn, "index_damaged", now, words)
+                if not untold:  # said once more when it can name the copy now and could not the first time
+                    due |= conn.execute("UPDATE memory_incidents SET paged = ?, detail = ? WHERE name = 'index_damaged' AND paged = 1",
+                                        (int(now), words)).rowcount == 1
+                    conn.commit()
+                if due:
                     ops_alerts.alert("memory.index_damaged", "Memory's search index is damaged", words, severity="warn")
             elif (lasted := _close(conn, "index_damaged", now)) or rebuilt:
                 ops_alerts.alert("memory.index_rebuilt", "Memory's search index is whole again",

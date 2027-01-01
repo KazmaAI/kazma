@@ -249,6 +249,7 @@ def _file_apply_patch_sync(
         _touch_index(p)
         return f"Created {path} ({len(new.encode('utf-8'))} bytes) via file_apply_patch"
 
+    note_made(p, "before")
     try:
         # Exact text: newline translation on read is what kept the CRLF
         # handling in apply_search_replace from ever seeing a CRLF file.

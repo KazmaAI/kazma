@@ -1,16 +1,14 @@
 """Resolve email provider → backend (auto / sandbox / gmail / microsoft / imap / pop).
 
-The sandbox mailbox answers only when nothing was named and nothing is
-connected, or when the sandbox itself was asked for. A provider or account
-named explicitly -- in the call, by ``EMAIL_DEFAULT_PROVIDER``, or as an
-account alias -- that is not connected raises :class:`EmailNotConnectedError`
-instead: "Sandbox sent to …" after asking for Gmail is a send that did not
-happen, reported as one that did (the AGENTS.md §34 rule, already Calendar's).
+The sandbox mailbox answers only when asked for by name: ``provider=sandbox``,
+``EMAIL_DEFAULT_PROVIDER=sandbox``, or an account whose ``TYPE`` is ``sandbox``.
+With nothing connected, ``auto`` raises :class:`EmailNotConnectedError` instead.
 """
 
 from __future__ import annotations
 
-import logging
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from kazma_skills.native.email_manager.backends.sandbox import SandboxBackend
@@ -20,12 +18,17 @@ from kazma_skills.native.email_manager.credentials import (
     gmail_auth_mode,
     list_account_aliases,
     microsoft_auth_mode,
+    microsoft_mail_tokens,
     vault_retrieve,
 )
 from kazma_skills.native.email_manager.presets import get_preset
 
-logger = logging.getLogger(__name__)
-
+EMAIL_NOT_CONNECTED = (
+    "No mailbox is connected, so nothing was read or sent. Tell the person: "
+    "Settings → Email → Connect with Google or Microsoft, or set an address "
+    "and password for IMAP/POP. The practice mailbox (provider=sandbox) "
+    "reaches nobody: use it only when the person asks for it."
+)
 GMAIL_NOT_CONNECTED = (
     "Gmail is not connected. Settings → Email → Connect with Google, or set an "
     "app password for IMAP/POP."
@@ -48,7 +51,7 @@ _KNOWN_PROVIDERS = (
 
 
 class EmailNotConnectedError(RuntimeError):
-    """An email provider or account was named explicitly and is not connected."""
+    """No mailbox is connected, or the one named is not connected."""
 
     def __init__(self, target: str, hint: str) -> None:
         super().__init__(hint)
@@ -87,13 +90,6 @@ def _gmail_password_ready() -> bool:
     )
 
 
-def _ms_oauth_ready() -> bool:
-    return bool(
-        cred("EMAIL_MS_ACCESS_TOKEN", "email.microsoft.access_token")
-        or cred("EMAIL_MS_REFRESH_TOKEN", "email.microsoft.refresh_token")
-    )
-
-
 def _ms_password_ready() -> bool:
     return bool(
         cred("EMAIL_MS_ADDRESS", "email.microsoft.address")
@@ -126,47 +122,27 @@ def generic_mailbox() -> tuple[str, str] | None:
 
 
 def detect_available_provider() -> str:
-    """Return first real provider with credentials, else sandbox."""
-    mode = gmail_auth_mode()
-    if mode == "oauth" and _gmail_oauth_ready():
-        return "gmail"
-    if mode in ("imap", "pop") and _gmail_password_ready():
-        return "gmail"
+    """Pick a complete real mailbox, or explain the first incomplete alias."""
     if _gmail_oauth_ready() or _gmail_password_ready():
         return "gmail"
 
-    ms_mode = microsoft_auth_mode()
-    if ms_mode == "oauth" and _ms_oauth_ready():
-        return "microsoft"
-    if ms_mode in ("imap", "pop") and _ms_password_ready():
-        return "microsoft"
-    if _ms_oauth_ready() or _ms_password_ready():
+    if any(microsoft_mail_tokens()) or _ms_password_ready():
         return "microsoft"
 
     generic = generic_mailbox()
     if generic is not None:
         return generic[0]
 
+    incomplete = None
     for alias in list_account_aliases():
-        cfg = account_config(alias)
-        t = (cfg.get("type") or "").lower()
-        if t == "gmail" and (
-            cfg.get("password") or cfg.get("access_token") or cfg.get("refresh_token")
-        ):
-            return f"account:{alias}"
-        if t in ("microsoft", "microsoft_graph", "outlook") and (
-            cfg.get("access_token")
-            or cfg.get("refresh_token")
-            or (cfg.get("address") and cfg.get("password"))
-        ):
-            return f"account:{alias}"
-        if t == "imap" and cfg.get("address") and cfg.get("password") and cfg.get("imap_host"):
-            return f"account:{alias}"
-        if t == "pop" and cfg.get("address") and cfg.get("password") and (
-            cfg.get("pop_host") or cfg.get("imap_host")
-        ):
-            return f"account:{alias}"
-    return "sandbox"
+        try:
+            if _validated_account_type(alias, account_config(alias)) != "sandbox":
+                return f"account:{alias}"
+        except EmailNotConnectedError as exc:
+            incomplete = incomplete or exc
+    if incomplete:
+        raise incomplete
+    return ""
 
 
 def resolve_provider(provider: str | None = None, account: str | None = None) -> str:
@@ -180,7 +156,10 @@ def resolve_provider(provider: str | None = None, account: str | None = None) ->
             raise EmailNotConnectedError(str(account).strip(), str(exc)) from None
     p = _requested_provider(provider)
     if p in ("", "auto"):
-        return detect_available_provider()
+        found = detect_available_provider()
+        if not found:
+            raise EmailNotConnectedError("email", EMAIL_NOT_CONNECTED)
+        return found
     if p.startswith("account:"):
         return p
     aliases = list_account_aliases()
@@ -211,7 +190,7 @@ def _imap_backend(
 ) -> Any:
     from kazma_skills.native.email_manager.backends.imap_smtp import ImapSmtpBackend
 
-    return ImapSmtpBackend(
+    return partial(ImapSmtpBackend,
         name=name,
         address=address,
         password=password,
@@ -236,7 +215,7 @@ def _pop_backend(
 ) -> Any:
     from kazma_skills.native.email_manager.backends.pop_smtp import PopSmtpBackend
 
-    return PopSmtpBackend(
+    return partial(PopSmtpBackend,
         name=name,
         address=address,
         password=password,
@@ -255,7 +234,7 @@ def _gmail_oauth_backend(name: str = "gmail_oauth") -> Any:
     refresh = cred("EMAIL_GMAIL_REFRESH_TOKEN", "email.gmail.refresh_token")
     if not access and not refresh:
         return None
-    return GmailApiBackend(
+    return partial(GmailApiBackend,
         access_token=access or "pending_refresh",
         refresh_token=refresh,
         client_id=cred("EMAIL_GMAIL_CLIENT_ID", "email.gmail.client_id")
@@ -266,15 +245,7 @@ def _gmail_oauth_backend(name: str = "gmail_oauth") -> Any:
     )
 
 
-def _unconnected(target: str, hint: str, explicit: bool) -> Any:
-    """The sandbox for an auto choice; a refusal for an explicit one."""
-    if explicit:
-        raise EmailNotConnectedError(target, hint)
-    logger.info("[email] %s not connected → sandbox (nothing was named)", target)
-    return SandboxBackend()
-
-
-def _gmail_backend(explicit: bool = True) -> Any:
+def _gmail_backend() -> Any:
     mode = gmail_auth_mode()
     # Explicit IMAP/POP wins over OAuth when user chose protocol
     if mode in ("imap", "pop") and _gmail_password_ready():
@@ -323,10 +294,10 @@ def _gmail_backend(explicit: bool = True) -> Any:
         )
     if oauth_b is not None:
         return oauth_b
-    return _unconnected("gmail", GMAIL_NOT_CONNECTED, explicit)
+    raise EmailNotConnectedError("gmail", GMAIL_NOT_CONNECTED)
 
 
-def _microsoft_backend(explicit: bool = True) -> Any:
+def _microsoft_backend() -> Any:
     mode = microsoft_auth_mode()
     if mode in ("imap", "pop") and _ms_password_ready():
         address = cred("EMAIL_MS_ADDRESS", "email.microsoft.address")
@@ -369,15 +340,11 @@ def _microsoft_backend(explicit: bool = True) -> Any:
             ),
         )
 
-    from kazma_skills.native.email_manager.backends.microsoft_graph import (
-        MicrosoftGraphBackend,
-        graph_token_from_env,
-    )
+    from kazma_skills.native.email_manager.backends.microsoft_graph import MicrosoftGraphBackend
 
-    token = graph_token_from_env() or vault_retrieve("email.microsoft.access_token")
-    refresh = cred("EMAIL_MS_REFRESH_TOKEN", "email.microsoft.refresh_token")
+    token, refresh = microsoft_mail_tokens()
     if token or refresh:
-        return MicrosoftGraphBackend(
+        return partial(MicrosoftGraphBackend,
             access_token=token or "pending_refresh",
             refresh_token=refresh,
             client_id=cred("EMAIL_MS_CLIENT_ID", "email.microsoft.client_id"),
@@ -402,13 +369,17 @@ def _microsoft_backend(explicit: bool = True) -> Any:
             smtp_port=int(preset.get("smtp_port") or 587),
         )
 
-    return _unconnected("microsoft", MICROSOFT_NOT_CONNECTED, explicit)
+    raise EmailNotConnectedError("microsoft", MICROSOFT_NOT_CONNECTED)
 
 
 def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
     """The backend of an extra account from its settings (*cfg*, as
     ``account_config`` gives them). Also how a new password account is
     tried before Settings keeps it (``POST /api/email/accounts``)."""
+    return _account_factory(alias, cfg)()
+
+
+def _validated_account_type(alias: str, cfg: dict[str, str]) -> str:
     t = (cfg.get("type") or "").lower()
     if not t:
         # No TYPE: a typo'd alias, or one set up without it. Both used to
@@ -422,15 +393,29 @@ def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
                 if configured else "is not configured",
             ),
         )
+    if t not in _KNOWN_PROVIDERS:
+        raise EmailNotConnectedError(alias, _account_hint(alias, f"has an unknown type '{t}'"))
+    if t == "sandbox" or (t not in ("imap", "pop") and (cfg.get("access_token") or cfg.get("refresh_token"))):
+        return t
+    missing = [key for key in ("address", "password") if not cfg.get(key)]
+    if t in ("imap", "pop") and not (cfg.get("imap_host") or (t == "pop" and cfg.get("pop_host"))):
+        missing.append(t.upper() + " host")
+    if missing:
+        raise EmailNotConnectedError(alias, _account_hint(alias, f"({t}) is missing {', '.join(missing)}"))
+    return t
+
+
+def _account_factory(alias: str, cfg: dict[str, str]) -> Callable[[], Any]:
+    t = _validated_account_type(alias, cfg)
     if t == "sandbox":
-        return SandboxBackend()
+        return SandboxBackend
     if t == "gmail":
         if cfg.get("access_token") or cfg.get("refresh_token"):
             from kazma_skills.native.email_manager.backends.gmail_api import (
                 GmailApiBackend,
             )
 
-            return GmailApiBackend(
+            return partial(GmailApiBackend,
                 access_token=cfg.get("access_token") or "pending_refresh",
                 refresh_token=cfg.get("refresh_token") or "",
                 client_id=cfg.get("client_id")
@@ -439,10 +424,6 @@ def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
                 or cred("EMAIL_GMAIL_CLIENT_SECRET", "email.gmail.client_secret"),
                 email_address=cfg.get("address") or "",
                 account_alias=alias,
-            )
-        if not cfg.get("address") or not cfg.get("password"):
-            raise EmailNotConnectedError(
-                alias, _account_hint(alias, "(Gmail) has no token and no address/password")
             )
         # Optional: TYPE=gmail with POP_HOST → pop
         if cfg.get("pop_host") and not cfg.get("imap_host"):
@@ -472,7 +453,7 @@ def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
                 MicrosoftGraphBackend,
             )
 
-            return MicrosoftGraphBackend(
+            return partial(MicrosoftGraphBackend,
                 access_token=token or "pending_refresh",
                 refresh_token=refresh,
                 client_id=cfg.get("client_id")
@@ -485,7 +466,7 @@ def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
                 account_alias=alias,
                 address=cfg.get("address") or "",
             )
-        if cfg.get("address") and cfg.get("password"):
+        else:
             if cfg.get("pop_host") and not cfg.get("imap_host"):
                 return _pop_backend(
                     name=f"microsoft_pop:{alias}",
@@ -510,14 +491,7 @@ def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
                 or "smtp.office365.com",
                 smtp_port=int(cfg.get("smtp_port") or "587"),
             )
-        raise EmailNotConnectedError(
-            alias, _account_hint(alias, "(Microsoft) has no token and no address/password")
-        )
     if t == "imap":
-        if not cfg.get("address") or not cfg.get("password") or not cfg.get("imap_host"):
-            raise EmailNotConnectedError(
-                alias, _account_hint(alias, "(IMAP) needs an address, password and IMAP host")
-            )
         return _imap_backend(
             name=f"imap:{alias}",
             address=cfg["address"],
@@ -530,10 +504,6 @@ def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
         )
     if t == "pop":
         host = cfg.get("pop_host") or cfg.get("imap_host") or ""
-        if not cfg.get("address") or not cfg.get("password") or not host:
-            raise EmailNotConnectedError(
-                alias, _account_hint(alias, "(POP) needs an address, password and POP host")
-            )
         return _pop_backend(
             name=f"pop:{alias}",
             address=cfg["address"],
@@ -549,32 +519,29 @@ def backend_for_account(alias: str, cfg: dict[str, str]) -> Any:
 
 
 def get_backend(provider: str | None = None, account: str | None = None) -> Any:
-    """Return the backend for *provider* / *account*. Explicit choices fail closed.
+    return select_backend(provider, account)()
 
-    Explicit = an account alias, or a provider other than ``auto`` named in the
-    call or by ``EMAIL_DEFAULT_PROVIDER``. Only ``auto`` with nothing connected,
-    or ``sandbox`` itself, answers from the sandbox mailbox.
-    """
-    requested = _requested_provider(provider)
-    explicit = bool(account and str(account).strip()) or requested not in ("", "auto")
+
+def select_backend(provider: str | None = None, account: str | None = None) -> Callable[[], Any]:
+    """Validate the choice and defer construction until execution."""
     name = resolve_provider(provider, account)
 
     if name == "sandbox":
-        return SandboxBackend()
+        return SandboxBackend
 
     if name.startswith("account:"):
         alias = name.split(":", 1)[1]
-        return backend_for_account(alias, account_config(alias))
+        return _account_factory(alias, account_config(alias))
 
     if name == "gmail":
-        return _gmail_backend(explicit)
+        return _gmail_backend()
 
     if name == "imap":
         address = cred("EMAIL_ADDRESS") or vault_retrieve("email.generic.address")
         password = cred("EMAIL_PASSWORD", "email.imap.password")
         host = _env("EMAIL_IMAP_HOST")
         if not address or not password or not host:
-            return _unconnected("imap", IMAP_NOT_CONNECTED, explicit)
+            raise EmailNotConnectedError("imap", IMAP_NOT_CONNECTED)
         return _imap_backend(
             name="imap",
             address=address,
@@ -591,7 +558,7 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
         password = cred("EMAIL_PASSWORD", "email.imap.password")
         host = _env("EMAIL_POP_HOST")
         if not address or not password or not host:
-            return _unconnected("pop", POP_NOT_CONNECTED, explicit)
+            raise EmailNotConnectedError("pop", POP_NOT_CONNECTED)
         return _pop_backend(
             name="pop",
             address=address,
@@ -604,7 +571,7 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
         )
 
     if name == "microsoft":
-        return _microsoft_backend(explicit)
+        return _microsoft_backend()
 
     raise EmailNotConnectedError(name, f"Unknown email provider '{name}'.")
 

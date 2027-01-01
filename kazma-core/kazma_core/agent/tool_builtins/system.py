@@ -304,7 +304,7 @@ def register_system_tools(registry: Any) -> None:
             manager = AsyncMCPManager()
             try:
                 count = await manager.connect_from_config(
-                    [dict(target)], raise_on_error=True
+                    [dict(target)], raise_on_error=True, quiet=True
                 )
                 tools = [
                     str((t.get("function") or {}).get("name") or t.get("name") or "")
@@ -320,9 +320,9 @@ def register_system_tools(registry: Any) -> None:
                 )
             finally:
                 try:
-                    await manager.disconnect_all()
-                except Exception:
-                    pass
+                    await manager.shutdown()
+                except Exception as exc:
+                    logger.warning("[MCP] Test shutdown failed (%s)", type(exc).__name__)
         except Exception as exc:
             # raise_on_error surfaces the real handshake error (401, spawn
             # failure, etc.) — report it verbatim; that's the whole point.

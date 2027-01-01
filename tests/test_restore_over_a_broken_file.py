@@ -173,7 +173,8 @@ def test_a_private_copy_that_fails_on_the_way_changes_nothing(live, monkeypatch,
                 return super().backup(target, **how)
             reset = CAN and target.getconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE)
             try:
-                super().backup(target, pages=20, progress=lambda *_: os.truncate(path, 40960))
+                # Only after pages have been copied. A refused first step also calls progress.
+                super().backup(target, pages=20, progress=lambda status, *_: os.truncate(path, 40960) if status == sqlite3.SQLITE_OK else None)
             except sqlite3.DatabaseError as exc:
                 steps.append((reset, exc.sqlite_errorname))
                 raise

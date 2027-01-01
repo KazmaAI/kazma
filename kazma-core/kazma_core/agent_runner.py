@@ -304,6 +304,12 @@ def compose_system_prompt(configured: str) -> str:
     return prompt
 
 
+def _mcp_revisions(tools: Any) -> dict[str, int]:
+    """How often each MCP server was stopped or saved."""
+    revisions = getattr(getattr(tools, "_mcp", None), "revisions", None)
+    return revisions if isinstance(revisions, dict) else {}
+
+
 class KazmaAgent:
     """Main agent class — ReAct loop with LLM and MCP tool execution.
 
@@ -584,6 +590,8 @@ class KazmaAgent:
         from kazma_core.db.pg_helpers import store_errors
         from kazma_core.mcp.command_key import initialize
 
+        revisions = _mcp_revisions(self.tools)
+        before = revisions.copy()
         try:
             await asyncio.to_thread(lambda: initialize(get_config_store(), self.stored_mcp_servers))
         except store_errors() as exc:
@@ -602,7 +610,10 @@ class KazmaAgent:
                     server_cfg.get("name", "unnamed"),
                 )
                 continue
-            count = await self.tools.connect_server(server_cfg)
+            name = str(server_cfg.get("name"))
+            if before.get(name) != revisions.get(name):
+                continue  # stopped, saved or removed since: these settings are old
+            count = await self.tools.connect_server(server_cfg, automatic=True)
             total += count
             if count > 0:
                 logger.info("MCP server '%s': %d tools", server_cfg.get("name"), count)
@@ -751,12 +762,15 @@ class KazmaAgent:
         keeps a spawn or handshake failure in ``connection_errors`` and
         returns 0, which Start used to report as "ok".
         """
+        revisions = _mcp_revisions(self.tools)
+        before = revisions.get(name)
         servers = await asyncio.to_thread(self.get_mcp_servers_config)
         server_cfg = next((s for s in servers if s.get("name") == name), None)
         if server_cfg is None:
             return {"status": "error", "error": f"Server '{name}' not found in config"}
         try:
-            count = await self.tools.connect_server(server_cfg)
+            # Old settings when it was stopped, saved or removed since.
+            count = await self.tools.connect_server(server_cfg) if before == revisions.get(name) else 0
         except Exception as exc:  # noqa: BLE001 -- reported to the page that asked
             from kazma_core.errors import redact_secrets
 
