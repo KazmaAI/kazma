@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any
 
@@ -645,3 +646,27 @@ def _ensure_environment_note(messages: list[dict[str, Any]], block: str) -> list
     msgs.insert(at, {"role": "system", "content": block})
     return msgs
 
+
+def answers_for_calls_not_run(
+    state: Any,
+    pending: list[Any],
+    words: Callable[[str], str],
+) -> dict[str, Any]:
+    """Tool messages and tool_results entries for calls stopped before running."""
+    tool_messages: list[dict[str, Any]] = []
+    results = dict(state.get("tool_results") or {})
+    for p in pending:
+        call_id = p.get("id") or ""
+        name = p.get("name") or ""
+        content = words(name)
+        tool_messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
+        results[call_id] = {
+            "tool_call_id": call_id,
+            "name": name,
+            "content": content,
+            "is_error": True,
+            "outcome": "policy",
+            "refused": True,
+            "not_run": True,
+        }
+    return {"messages": tool_messages, "tool_results": results}

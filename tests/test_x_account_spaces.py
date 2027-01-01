@@ -354,15 +354,15 @@ def test_a_booked_post_whose_owner_cannot_be_read_is_held(matrix, enforced, monk
     assert ran == [] and held == [("op1", Matrix.SPACE_A)]
 
 
-def _legacy_post_fired(monkeypatch) -> list[tuple[str, str]]:
-    """One due legacy scheduled post of A's space through the legacy fire
+def _legacy_post_fired(monkeypatch, tenant: str = Matrix.SPACE_A) -> list[tuple[str, str]]:
+    """One due legacy scheduled post of *tenant* (A's space) through the legacy fire
     loop; what the store was told."""
     import kazma_core.x_api.publication_service as service
     import kazma_core.x_api.scheduled_fire as scheduled_fire
     from kazma_core.x_api.schedule import STATUS_PENDING
 
     told: list[tuple[str, str]] = []
-    post = type("Post", (), {"id": "p1", "tenant_id": Matrix.SPACE_A})()
+    post = type("Post", (), {"id": "p1", "tenant_id": tenant})()
 
     class _Legacy:
         def list_due(self) -> list[Any]:
@@ -389,6 +389,12 @@ def _legacy_post_fired(monkeypatch) -> list[tuple[str, str]]:
     monkeypatch.setattr(scheduled_fire, "_fire_post_inner", sent)
     asyncio.run(scheduled_fire._fire_due_posts())
     return told
+
+
+def test_a_legacy_post_of_no_space_fails_and_is_never_sent(matrix, enforced, monkeypatch) -> None:
+    assert _legacy_post_fired(monkeypatch) == [("sent", "p1")]
+    why = "no space of this install holds this post"
+    assert _legacy_post_fired(monkeypatch, "no-such-space") == [("failed", why)]
 
 
 def test_a_legacy_post_waits_while_the_database_is_away(matrix, enforced, monkeypatch) -> None:

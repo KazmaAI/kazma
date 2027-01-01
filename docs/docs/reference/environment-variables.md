@@ -23,7 +23,7 @@ description: Master reference for Kazma environment variables (dev, single-opera
 | `KAZMA_LITELLM` | `1` | `0` disables the LiteLLM proxy even if a URL is set |
 | `KAZMA_LITELLM_LOCAL` | (unset) | `1` also routes loopback Ollama/LM Studio through the proxy |
 | `KAZMA_LITELLM_FALLBACK_DIRECT` | (unset) | `1` retries the original provider URL if the proxy is unreachable |
-| `LITELLM_MASTER_KEY` / `LITELLM_API_KEY` / `KAZMA_LITELLM_KEY` | | Bearer key sent to the proxy. With none set, here or in `llm.gateway.api_key`, an eligible gateway call reuses the provider's key only for a host Kazma classifies as local; otherwise the call goes straight to the provider. |
+| `LITELLM_MASTER_KEY` / `LITELLM_API_KEY` / `KAZMA_LITELLM_KEY` | | Bearer key sent to the proxy. With none set, here or in `llm.gateway.api_key`, an eligible gateway call reuses the provider's key only for a proxy on the same computer as Kazma (`localhost`, `127.0.0.1`, `::1`, or `0.0.0.0` as LiteLLM prints it; on Windows write `127.0.0.1` instead, nothing there can connect to `0.0.0.0`); otherwise the call goes straight to the provider. |
 | `LIVEKIT_URL` | (unset) | LiveKit WebRTC URL for web duplex voice (e.g. `wss://…livekit.cloud`) |
 | `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | | LiveKit API credentials (room tokens). All three required to enable duplex |
 | `KAZMA_VOICE_DUPLEX` | `1` | `0` disables LiveKit duplex even if credentials are set |

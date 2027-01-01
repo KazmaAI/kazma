@@ -225,7 +225,7 @@ def rows_at(registry: Any, entry: dict[str, Any], *, exclude: str = "") -> list[
     """The rows that already are *entry*'s provider at its address, the ones
     in use first: ``{"name", "display_name", "enabled", "has_key", "keys",
     "env_key", "local"}`` -- never a key."""
-    from kazma_core.runtime.live_llm import url_is_local
+    from kazma_core.runtime.live_llm import url_needs_no_key
 
     here = _identity_of(entry)
     if here is None:
@@ -243,7 +243,7 @@ def rows_at(registry: Any, entry: dict[str, Any], *, exclude: str = "") -> list[
             "name": name, "display_name": str(row.get("display_name") or name),
             "enabled": bool(row.get("enabled")), "has_key": keys > 0, "keys": keys,
             "in_use": name == active, "env_key": _on_env_key(registry, row),
-            "local": url_is_local(str(row.get("base_url") or "")),
+            "local": url_needs_no_key(str(row.get("base_url") or "")),
         })
     return sorted(out, key=lambda r: (not r["in_use"], not r["enabled"], not r["has_key"], r["name"]))
 

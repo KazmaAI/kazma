@@ -41,6 +41,35 @@
         location.href = "/login?next=" + next + "&reason=session_expired";
     }
 
+    // An upstream sign-in redirect and a broken connection both reject
+    // fetch. Check a read-only endpoint without replaying the failed request.
+    var nextCheck = 0;
+    var gateReported = false;
+    async function checkGate(input) {
+        try {
+            var now = Date.now();
+            if (gateReported || now < nextCheck) return;
+            var url = (input && input.url) || input;
+            if (!window.KazmaSpaceScope.sameOrigin(url, location.origin)) return;
+            nextCheck = now + 30000;
+            var status = await _fetch.call(window, "/api/auth/status", { redirect: "manual" });
+            if (status.type !== "opaqueredirect" || gateReported) return;
+            gateReported = true;
+            function notify() {
+                if (typeof window.showToast === "function") {
+                    window.showToast(window.t("auth.gate_expired"), "warning", 0);
+                }
+            }
+            // The guard loads before app.js and the Alpine toast store.
+            if (typeof document !== "undefined" && document.readyState !== "complete"
+                    && !window.Alpine?.store("toast")) {
+                document.addEventListener("DOMContentLoaded", notify, { once: true });
+            } else {
+                notify();
+            }
+        } catch (e) { /* No redirect confirmed. Keep the caller's own error. */ }
+    }
+
     window.fetch = function (input, init) {
         return _fetch.call(this, input, init).then(function (res) {
             // Only intercept the unauthorized responses. Never touch the body
@@ -69,6 +98,9 @@
                 }
             }
             return res;
+        }, function (error) {
+            if (error instanceof TypeError) checkGate(input);
+            throw error;
         });
     };
 })();

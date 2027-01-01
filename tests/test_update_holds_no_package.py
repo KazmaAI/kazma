@@ -120,6 +120,23 @@ def test_a_record_without_its_contents_is_removed(tmp_path, monkeypatch):
     assert sorted(p.name for p in site.iterdir()) == ["half-2.0.dist-info", "other-1.0.dist-info", "pyyaml-6.0.5.dist-info"]
 
 
+def test_only_kazmas_half_removed_packages_are_cleared(tmp_path, monkeypatch):
+    """pip renames what it is removing (``kazma_core`` to ``~azma_core``). The cleanup deletes folders with all their
+    files, in the folder that holds every package of this Python."""
+    from kazma_cli import update
+
+    site = tmp_path / "site-packages"
+    stay = ["kazma_core", "~umpy", "~umpy-2.3.0.dist-info", "kazma_core-0.41.0.dist-info"]
+    for folder in ("~azma_core", "~azma_core-0.40.0.dist-info", "~AZMA_ui", *stay):
+        (site / folder / "inside").mkdir(parents=True)
+        (site / folder / "inside" / "held.py").write_text("x = 1\n", encoding="utf-8")
+    (site / "~azma.pth").write_text("a file\n", encoding="utf-8")
+    monkeypatch.setattr(update, "_site_packages_dir", lambda: site)
+    update._cleanup_broken_distributions()
+    assert sorted(p.name for p in site.iterdir()) == sorted([*stay, "~azma.pth"])
+    assert all((site / folder / "inside" / "held.py").read_text(encoding="utf-8") == "x = 1\n" for folder in stay)
+
+
 # ── the deploy puts the packages right before it gives up ────────────────
 
 

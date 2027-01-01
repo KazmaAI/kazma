@@ -165,7 +165,7 @@ class TestBug07_BusinessAppropriateUsesTestableHour:
 
 
 class TestBug08_DBPathAligned:
-    """kazma.yaml storage.path must match CHECKPOINT_DB in agent.py."""
+    """The shipped configuration and the agent must use the same checkpoint file."""
 
     def test_paths_aligned(self, tmp_path, monkeypatch):
         """kazma.yaml and the code default must name the SAME database.
@@ -190,12 +190,17 @@ class TestBug08_DBPathAligned:
 
         monkeypatch.delenv("KAZMA_DATA_DIR", raising=False)
         monkeypatch.setattr(paths, "_project_root", tmp_path)
-        with open("kazma.yaml") as f:
+        with open("kazma.yaml", encoding="utf-8") as f:
             cfg = yaml.safe_load(f)
-        yaml_path = (tmp_path / cfg["storage"]["path"]).resolve()
+        # A default install has no override. A change of working directory
+        # must not move its checkpoints.
+        monkeypatch.chdir(tmp_path.parent)
+        default = tmp_path / "kazma-data" / "checkpoints.db"
+        yaml_path = Path(cfg.get("storage", {}).get("checkpoint_path", default)).resolve()
         code_path = Path(paths.checkpoints_db()).resolve()
         # The constant is that function's answer at import time.
         assert "CHECKPOINT_DB = str(_checkpoints_db())" in inspect.getsource(agent_runner)
+        assert 'get("checkpoint_path", CHECKPOINT_DB)' in inspect.getsource(agent_runner.KazmaAgent._ensure_graph)
         assert yaml_path == code_path, (
             f"YAML path '{yaml_path}' != code path '{code_path}' — kazma.yaml "
             "and the code default resolve to different checkpoint databases"

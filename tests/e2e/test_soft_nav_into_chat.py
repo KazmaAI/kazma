@@ -43,11 +43,11 @@ def _soft_nav(pg, href: str) -> None:
     pg.wait_for_function("(p) => location.pathname === p", arg=href, timeout=20000)
 
 
-def test_a_turn_sent_after_reaching_chat_from_another_page_paints_live(tmp_path):
+def test_a_turn_sent_after_reaching_chat_from_another_page_paints_live():
     from playwright.sync_api import sync_playwright
 
     script = Script(steps=[Step(tool="file_write",
-                                args={"path": str(tmp_path / "out.txt"), "content": "x"},
+                                args={"path": "out.txt", "content": "x"},
                                 narration="Writing the file.")])
     with unified_turn_server(script) as h, sync_playwright() as p:
         browser = p.chromium.launch()
