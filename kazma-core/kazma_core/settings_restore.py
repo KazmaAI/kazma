@@ -1027,12 +1027,27 @@ class _Planner:
         keeps = _hides_a_key(value) if isinstance(value, list) else self._secretish(label, value) or self._secretish(label, held)
         return held if keeps and _present(held) else value
 
+    def _keys_lead_elsewhere(self, label: str, filled: dict[str, Any], now: dict[str, Any], place: str, ours: frozenset[str]) -> bool:
+        """Whether a key of the provider *filled* was typed for another address than *place*."""
+        from kazma_core.provider_check import STORED_SECRET_FIELDS
+        from kazma_core.providers import is_vertex_key
+
+        names = [name for name in STORED_SECRET_FIELDS if is_vault_ref(filled.get(name))] or ["api_key"]
+        slots = {name: f"cfg:{self._reference(label)}.{name}" for name in names}
+        notes = [self.remembered(slot) for name, slot in slots.items()
+                 if self.remembered(slot) or self.vault_has(slot) is not False or self._holds_key(now.get(name))]
+        if ours:  # nor does it go to the provider's own
+            return not ours.issuperset(filter(None, notes))
+        if notes:
+            return any(note != place for note in notes)
+        # Without a key: a server of this PC, or a cloud row that signs in by itself.
+        vertex_key = is_vertex_key(str(filled.get("preset") or filled.get("name")).lower())
+        return not (url_is_this_pc(filled.get("base_url")) or cloud_host(filled) and not vertex_key)
+
     def _settled(self, base: str, label: str, item: dict[str, Any], now: dict[str, Any]) -> dict[str, Any] | None:
         """*now*, the entry held here, as *item* of the file is merged into it: without the keys that do not belong to
         the address the entry then has. None: the entry stays as it is here, or is not taken."""
         from kazma_core.mcp.secrets import _secret_paths
-        from kazma_core.provider_check import STORED_SECRET_FIELDS
-        from kazma_core.providers import is_vertex_key
 
         listed = base in ENTRIES
         filled = self._filled(label, item, now)
@@ -1058,16 +1073,7 @@ class _Planner:
                     slot = f"cfg:{self._reference(label)}.command.{index}"
                     stays |= word.partition("vault://")[2] != slot or not self.vault_has(slot) or self.remembered(slot) != place
         elif base == "providers.list" and not same:
-            names = [name for name in STORED_SECRET_FIELDS if is_vault_ref(filled.get(name))] or ["api_key"]
-            slots = {name: f"cfg:{self._reference(label)}.{name}" for name in names}
-            notes = [self.remembered(slot) for name, slot in slots.items()
-                     if self.vault_has(slot) is not False or self._holds_key(now.get(name))]
-            if ours:  # a key typed for another address does not go to the provider's own either
-                stays = not ours.issuperset(filter(None, notes))
-            else:
-                keyless = url_is_this_pc(filled.get("base_url")) or cloud_host(filled) and not is_vertex_key(
-                    str(filled.get("preset") or filled.get("name")).lower())  # the other cloud rows sign in by themselves
-                stays = any(note != place for note in notes) if notes else not keyless
+            stays = self._keys_lead_elsewhere(label, filled, now, place, ours)
         elif base == "email.accounts":
             alias = label.partition(":")[2]
             keys = [f"email.account.{alias}.{one}" for one in ("refresh_token", "password")]

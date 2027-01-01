@@ -118,6 +118,19 @@ def test_a_model_profile_has_its_address(store):
     assert store.vault.place_of("cfg:models.saved.fast.api_key") == key_places.entry_place("models.saved.fast", profile)
 
 
+@pytest.mark.parametrize(("key", "value", "name", "place"), [
+    ("mcp.servers", [{**DOCS, "headers": {"Authorization": "made-up-key"}}], "mcp.servers.docs.headers.Authorization", key_places.entry_place("mcp.servers", DOCS)),
+    ("providers.list", [_provider()], "providers.list.work.api_key", _place()),
+    ("proxy.password", "made-up", "proxy.password", ""),
+])
+def test_a_spaces_own_key_has_its_address_too(store, key, value, name, place):
+    store.set("tenant.space1.proxy.host", "proxy.example")
+    store.set(f"tenant.space1.{key}", value)
+    found = store.vault.place_of(f"cfg:tenant.space1.{name}")
+    assert found and (found == place or not place and found != key_places.group_place(key_places.group_of(key)[0], store.get))
+    assert store.vault.place_of(f"cfg:{name}") == ""  # the owner's key of that name has none
+
+
 def test_what_a_file_brings_is_not_written_down(store):
     _save(store, _provider())
     moved = {**store._stored_raw("providers.list")[0], "base_url": OTHER}
