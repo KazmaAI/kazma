@@ -396,7 +396,14 @@ async def _decide_once(hitl_decide: Any, payload: dict[str, Any], on_event: Any)
     earlier one) takes its own answers, once: "always" is never a tool
     grant there -- it decides nothing, and the card is asked again; still
     "always", it is denied (the review-6 finding L5, the web's rule)."""
+    from kazma_core.safety.card_notes import NOTE_TEXT, text_missing
+
     decision = await _ask_decider(hitl_decide, payload)
+    if decision.get("approved") and text_missing(payload):
+        # A card missing any of its text can only be denied, here too.
+        _emit(on_event, {"event": "hitl_refused", "tool": payload.get("tool"),
+                         "message": "\n".join(NOTE_TEXT["text_missing"].values())})
+        return {"approved": False}
     if not isinstance(payload.get("effect_card"), dict):
         return decision
     for _ in range(_REPEAT_ASKS):

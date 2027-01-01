@@ -1601,6 +1601,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Part of this request's text is missing here, so it can only be denied.",
         "ar": "جزء من نص هذا الطلب غير موجود هنا، فلا يمكن إلا رفضه.",
     },
+    "chat.hitl_note_hidden_with_key": {
+        "en": "A secret in this command is hidden together with more than the secret itself, so this card does not show all that would run. Ask for the command again with the secret written on its own.",
+        "ar": "في هذا الأمر سرٌّ أُخفي ومعه ما هو أكثر من السر نفسه، فلا تعرض هذه البطاقة كل ما سيُنفَّذ. اطلب الأمر من جديد والسر مكتوب وحده.",
+    },
     "chat.hitl_note_reason_of": {
         "ar": "{reason} ({tools})",
         "en": "{reason} ({tools})",

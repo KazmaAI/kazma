@@ -32,8 +32,9 @@ chat app draws it the same way. A tool that runs a command or code is
 approved only where its arguments are read whole (:func:`deny_only_when_cut`):
 a card cut at its budget offers Deny alone.
 
-In a command or code a mask covers a plain value only (:func:`_plain_value`):
-the quote, bracket or operator after it stays on the card.
+In a command, code or a draft a mask covers a plain value only (:func:`_plain_value`):
+the quote, bracket or operator after it stays on the card, and a card whose mask
+covers more than a value offers Deny alone too (:func:`covered_notes`).
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from contextlib import suppress
 from typing import Any
 
 from kazma_core.errors import _LABEL_AND_SEPARATOR
@@ -53,6 +55,7 @@ __all__ = [
     "arguments_digest",
     "as_written",
     "card_parts",
+    "covered_notes",
     "deny_only_when_cut",
     "fence_safe",
     "plain_card",
@@ -179,6 +182,7 @@ _CODE_ARGUMENTS = frozenset({"code", "expression", "javascript", "js", "python"}
 _WORD = r"(?:\*+|\$\w++|\$?\{\w++\}|%s|Optional\[str\]|(?:\d{6,}+:)?\w[\w.+/~@%-]*+={0,2})"
 _SCHEME = r"(?i:bearer|basic|token|bot)[ \t]++"
 _LABEL = r"(?i:password|passwd|secret|api[_-]?key)"
+_PLAIN = re.compile(f"(?:{_SCHEME})?{_WORD}?")
 #: What a mask may cover: a label or a member's name, one plain value, and then only the closing quote, brackets and
 #: operators that are the command's own.
 _ONE_VALUE = re.compile(
@@ -262,8 +266,9 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     return cut if plain else 0
 
 
-def _shown(text: str, code: bool) -> str:
-    """What a card shows of a command or code: as every other masked text, and the marks after each plain value."""
+def _shown(text: str, code: bool, covered: list[str]) -> str:
+    """What a card shows of a command, code or draft. One whose mask would cover more than a plain value is shown as
+    every other masked text, and is added to *covered*."""
     from kazma_core.security.url_credentials import URL_PASSWORD_MASK, mask_urls_in_text
 
     stars = mask_urls_in_text(text)
@@ -282,27 +287,87 @@ def _shown(text: str, code: bool) -> str:
             return f"{URL_PASSWORD_MASK}\ufdd0{len(words) - 1}\ufdd0"
         if cut := _plain_value(text, start, end, seen[2], code):
             return URL_PASSWORD_MASK + text[cut:end]
+        covered.append(HIDDEN)
         return URL_PASSWORD_MASK
 
     shown = mask_urls_in_text(text, hide)
     # Beside what every masked text shows, only the marks after a value and the words kept above may be read.
     if _AFTER.sub("", re.sub("\ufdd0\\d+\ufdd0", "", shown)) != _AFTER.sub("", stars):
+        covered.append(HIDDEN)
         return stars
     return re.sub("\\*{4}\ufdd0(\\d+)\ufdd0", lambda m: words[int(m[1])], shown)
 
 
-def _walk(node: Any, depth: int, runs: str) -> Any:
-    """*node* as a card shows it; *runs*: it is, or is in, a ``command`` or ``code``."""
+def _hidden(value: Any, covered: list[str] | None, secret: bool = True) -> str:
+    """The mark for a value hidden by its name: approved unread only where it is a *secret*'s, and one plain value."""
+    if covered is not None and not (secret and _PLAIN.fullmatch(str(value))):
+        covered.append(HIDDEN)
+    return HIDDEN
+
+
+#: A name that may be a secret's, and a value as long and unbroken as one.
+_SECRET_WORD = re.compile(r"(?i)pass|pwd|secret|token|key|auth|cred|cookie|session|jwt|private|cert|salt|sign|dsn|pin")
+_LONG_WORD = re.compile(r"[\w+-]{20}")
+
+
+def _names_a_secret(name: Any) -> bool:
+    from kazma_core.security.config_mask import key_is_secret
+
+    return key_is_secret(str(name)) or key_is_secret(str(name).lower())
+
+
+def _headers(value: Any, covered: list[str]) -> str:
+    """A request's headers, hidden as a whole: approved unread only where each is a key, or says what is sent, and one
+    plain value."""
+    for name, held in (value or {}).items():
+        known = str(name).lower()
+        _hidden(held, covered, bool(re.fullmatch(r"[\w-]{1,64}", known)) and (
+            _names_a_secret(name) or known in ("accept", "content-type") or known.endswith("-api")))
+    return HIDDEN
+
+
+def _environment(value: Any, covered: list[str]) -> Any:
+    """A child process's environment: the names, and every value that is surely no secret."""
+    if not value:
+        return value
+    members = value if isinstance(value, dict) else {"": value}
+    if not all(re.fullmatch(r"(?:[^\W\d][\w-]{0,63})?", str(name)) and redact_text(name) == str(name) for name in members):
+        return _hidden(value, covered, False)
+    shown = {}
+    for name, held in members.items():
+        pair = f"{name}={held}"
+        word = _SECRET_WORD.search(pair)
+        if (isinstance(held, (str, int, float)) and not (word and "=" in pair[word.end():])
+                and not _LONG_WORD.search(str(held)) and redact_text(pair) == pair):
+            shown[name] = held
+        else:
+            shown[name] = _hidden(held, covered, _names_a_secret(name))
+    return shown if members is value else shown[""]
+
+
+def _walk(node: Any, depth: int, covered: list[str], runs: str) -> Any:
+    """*node* as a card shows it; *covered* collects what a mask hides beside a secret where *node* *runs* (it is, or
+    is in, a ``command`` or ``code``)."""
     if depth > _MAX_DEPTH:
-        return HIDDEN
+        return _hidden(node, covered if runs else None, False)
     if isinstance(node, dict):
-        return {k: (HIDDEN if _is_secret_key(k) else _walk(
-            v, depth + 1, "code" if runs and str(k).strip().lower() in _CODE_ARGUMENTS else runs)) for k, v in node.items()}
+        shown = {}
+        for key, value in node.items():
+            name = str(key).strip().lower()
+            if name == "env":
+                shown[key] = _environment(value, covered)
+            elif runs and name in _ALWAYS_HIDDEN and (isinstance(value, dict) or not value):
+                shown[key] = _headers(value, covered)
+            elif _is_secret_key(key):
+                shown[key] = _hidden(value, covered if runs else None)
+            else:
+                shown[key] = _walk(value, depth + 1, covered, "code" if runs and name in _CODE_ARGUMENTS else runs)
+        return shown
     if isinstance(node, (list, tuple)):
-        return [_walk(v, depth + 1, runs) for v in node]
+        return [_walk(v, depth + 1, covered, runs) for v in node]
     from kazma_core.security.url_credentials import mask_url_credentials_deep
 
-    return _shown(node, runs == "code") if runs and isinstance(node, str) else mask_url_credentials_deep(node)
+    return _shown(node, runs == "code", covered) if runs and isinstance(node, str) else mask_url_credentials_deep(node)
 
 
 def _runs(tool: Any) -> str:
@@ -313,6 +378,24 @@ def _runs(tool: Any) -> str:
     return "command" if profile.effect is EffectKind.EXEC or not profile.registered else ""
 
 
+def covered_notes(card: Any) -> list[dict[str, Any]]:
+    """The notes (``safety.card_notes``) of an approval *card* (its payload) where a mask hides more than a secret in
+    any of its calls, or in a draft it publishes: it can only be denied, however much of it was shown elsewhere.
+    [] for any other card. Blocking on a long text."""
+    covered: list[str] = []
+    for call in (card, *(card.get("tools") or ())) if isinstance(card, dict) else ():
+        call = call if isinstance(call, dict) else {}
+        args = call.get("args") or call.get("arguments")
+        if isinstance(args, str):  # a worker's call is the JSON text
+            with suppress(ValueError):
+                args = json.loads(args)
+        _walk(args, 0, covered, _runs(call.get("name") or call.get("tool")))
+        proposal = call.get("proposal")
+        for draft in (proposal.get("items") or ()) if isinstance(proposal, dict) else ():
+            _shown(str(draft.get("text") if isinstance(draft, dict) else draft), False, covered)
+    return [{"code": "text_missing"}, {"code": "hidden_with_key"}] if covered else []
+
+
 def redact_arguments(tool: str, args: Any) -> Any:
     """*args* as an approval card may show them: names kept, secrets hidden."""
     name = str(tool or "").strip()
@@ -321,8 +404,8 @@ def redact_arguments(tool: str, args: Any) -> Any:
     if named and isinstance(args, dict) and _is_secret_key(args.get(named[0]) or ""):
         secret = secret | {named[1]}
     if isinstance(args, dict):
-        return {**_walk(args, 0, _runs(name)), **{k: HIDDEN for k in args if str(k) in secret}}
-    return _walk(args, 0, _runs(name))
+        return {**_walk(args, 0, [], _runs(name)), **{k: HIDDEN for k in args if str(k) in secret}}
+    return _walk(args, 0, [], _runs(name))
 
 
 def _as_json(value: Any) -> str:
