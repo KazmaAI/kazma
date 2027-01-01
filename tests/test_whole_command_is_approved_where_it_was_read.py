@@ -236,11 +236,11 @@ def test_a_long_files_text_comes_as_one_file():
 
 @pytest.mark.parametrize("length", [5_000, 30_000])
 def test_the_card_says_that_a_secret_is_hidden_in_the_text_above(chat, files, length):  # noqa: F811
-    args = {"command": _command(length), "password": "demo-secret"}
+    args = {"command": f"PASSWORD=apple1 ./x {_command(length)}"}
     bodies, _ident, pressed = chat.card("telegram", {"tool": "shell_exec", "args": args, "card_lang": "ar"})
     assert [_says("telegram", bodies, key) for key in ("whole_above_hidden", "whole_above")] == [True, False]
     assert _says("telegram", bodies, "whole_file_hidden") is bool(files.sent) is (length > 20_000)
-    assert "approve" in [b.split(":")[1] for b in pressed] and b"demo-secret" not in b"".join(files.sent)
+    assert "approve" in [b.split(":")[1] for b in pressed] and b"apple1" not in b"".join(files.sent)
 
 
 @pytest.mark.parametrize("trouble", [KeyError("x"), AttributeError("x"), ValueError("x")])
