@@ -1,9 +1,7 @@
 """Calendar Native Skill — list/create/update/delete events + find free slots.
 
-Backends are selected by the router (``router.py``): Google Calendar and
-Microsoft Outlook when a vault/env OAuth token is configured. Explicit
-``provider=google`` / ``outlook`` fail closed (no silent sandbox). Auto
-falls back to the in-memory sandbox when no account is connected.
+Ask for the practice calendar by name or set it as the default.
+Without a connected calendar, auto explains how to connect one.
 All tools return human-readable ``str`` results.
 """
 

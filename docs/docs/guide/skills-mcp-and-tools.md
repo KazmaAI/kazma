@@ -267,7 +267,7 @@ Each server's card has **Start** or **Stop**, **Test** (connects once and report
 
 **Settings → MCP** lists the same servers with an on/off switch. The switch decides whether a server starts with Kazma, and applies at once: off stops the server and takes its tools from the agent, on starts it. If a server cannot start, the switch stays on and the message says why. The dot beside the name is the server's state now (running or stopped). **Test** is the MCP page's Test. `/config tools toggle <name>` in a chat app does the same as the switch. Start and Stop on the MCP page only start or stop the server for now; the switch is what decides the next start. Until 2026-10-02 the switch only saved the setting, could not show a server as off, and the dot was always red.
 
-**Kazma retries enabled servers that fail to start or whose process ends.** Repeated failures increase the wait between attempts. Kazma never repeats an interrupted tool call. **Stop** closes a running server in every folder, and it stays closed until you press **Start** or restart Kazma. To end the retries of a server that is down, turn its switch off in **Settings → MCP**.
+**Kazma retries enabled servers that fail to start or lose their connection.** Repeated failures increase the wait between attempts. Kazma never repeats an interrupted tool call. **Stop** closes a running server in every folder, and it stays closed until you press **Start** or restart Kazma. To end the retries of a server that is down, turn its switch off in **Settings → MCP**.
 
 ### 5.5 Tool name namespacing
 

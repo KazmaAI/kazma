@@ -47,6 +47,14 @@ def _send(chat, app: str, payload: dict, **place: str) -> list[dict]:  # noqa: F
     return chat.got(app)
 
 
+@pytest.mark.parametrize("why", ["", "whole_above", "whole_not_confirmed"])
+def test_a_cut_command_names_the_page_that_shows_it_whole(monkeypatch, why):
+    monkeypatch.setenv("KAZMA_PUBLIC_URL", "https://kazma.example.org")
+    said = say_key(f"gateway.hitl.{why}", "ar", mark="te-1") if why else ""
+    text = whole_command.hitl._build_approval_prompt(_card(_command(4400)), "t", cut_why=said)["text"]
+    assert text.count("https://kazma.example.org/dashboard") == 1 and "".join(said.split()) in "".join(text.split())
+
+
 @pytest.mark.parametrize("app", APPS)
 def test_every_call_the_card_cuts_arrives_whole_above_it(chat, app):  # noqa: F811
     calls = [("shell_exec", {"command": _command(4400)}), ("file_write", {"path": "a.md", "content": "x"}),

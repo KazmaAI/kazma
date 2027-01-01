@@ -111,7 +111,7 @@ def test_disconnecting_google_calendar_disconnects_it(vault: dict[str, str]) -> 
     assert result["ok"] is True
     assert not cal.google_connected()
     assert cal.google_access_token() == "" and cal.google_refresh_token() == ""
-    assert detect_available_provider() == "sandbox"
+    assert detect_available_provider() == ""
     assert cal.status_summary()["google_connected"] is False
     assert "calendar.google.access_token" not in vault
     # Gmail itself is untouched.

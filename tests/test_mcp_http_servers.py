@@ -14,10 +14,12 @@ import http.server
 import json
 import logging
 import threading
+from types import SimpleNamespace
 
 import pytest
 
-from kazma_core.mcp.manager import AsyncMCPManager, set_active_mcp_manager
+from kazma_core.mcp.manager import AsyncMCPManager, _MCPClient, set_active_mcp_manager
+from kazma_core.mcp.reconnect import MCPReconnector
 from kazma_core.mcp.spec_tools import mcp_get_prompt
 from kazma_core.mcp_client import MCPClient, MCPConnectionError, MCPServerConfig
 from kazma_core.safety.prompt_fence import outside_fences
@@ -155,6 +157,63 @@ async def test_a_server_is_asked_at_the_address_the_owner_wrote(
     server.moved = {asked: 404}  # once connected this is the server's answer: the call may have run
     assert (await manager.execute_mcp_tool("notes", "read_note", {}))["is_error"]
     assert [a["method"] for a in server.asked].count("tools/call") == 1, "a call was sent a second time"
+
+
+@pytest.mark.parametrize("transport", WAYS)
+async def test_a_server_that_ended_the_session_is_connected_again(servers, manager, transport):
+    server = servers()
+    entry = _entry("notes", server, transport)
+    assert await manager.connect_from_config([entry]) == 1
+    server.moved = {WAYS[transport][1]: 404}  # what it says after a restart
+    both = await asyncio.gather(*(manager.execute_mcp_tool("notes", "read_note", {}) for _ in range(2)))
+    assert both[0]["is_error"] and both[1]["is_error"]
+    server.moved = {}
+    with_session = transport == "streamable_http"
+    assert await MCPReconnector(manager, lambda: [entry]).sweep_once() == with_session
+    assert [a["method"] for a in server.asked].count("initialize") == 1 + with_session
+    assert "tools/call" not in [a["method"] for a in server.asked], "a call was sent a second time"
+    assert not (await manager.execute_mcp_tool("notes", "read_note", {}))["is_error"]
+
+
+@pytest.mark.parametrize("minutes", [10, 30, 60])
+@pytest.mark.parametrize("transport", WAYS)
+async def test_after_an_outage_the_server_answers(servers, manager, monkeypatch, transport, minutes):
+    server, now = servers(), 0
+    monkeypatch.setattr("kazma_core.mcp.reconnect.time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
+    entry = _entry("notes", server, transport)
+    sweep = MCPReconnector(manager, lambda: [entry]).sweep_once
+    assert await manager.connect_from_config([entry]) == 1
+    server.says = dict.fromkeys(("initialize", "tools/call"), "hangs up")
+    assert (await manager.execute_mcp_tool("notes", "read_note", {}))["is_error"]
+    for now in range(30, minutes * 60 + 1, 30):
+        await sweep()
+    server.says = {}
+    for now in (now + 30, now + 60) if transport == "sse" else ():  # it is asked every minute
+        await sweep()
+    assert not (await manager.execute_mcp_tool("notes", "read_note", {}))["is_error"]
+    assert [a["method"] for a in server.asked].count("tools/call") == 2, "a call was sent a second time"
+
+
+@pytest.mark.parametrize("folder", [False, True])
+@pytest.mark.parametrize("transport", WAYS)
+async def test_a_cancelled_start_closes_its_connection(servers, manager, monkeypatch, tmp_path, transport, folder):
+    server, made = servers(), []
+
+    def client(**options):
+        made.append(_MCPClient(**options))
+        return made[-1]
+
+    monkeypatch.setattr("kazma_core.mcp.manager._MCPClient", client)
+    server.says = {"initialize": "never ends"}
+    entry = manager._server_templates["notes"] = _entry("notes", server, transport, workspace_bound=True)
+    start = asyncio.create_task(manager._get_or_spawn_scoped("notes", tmp_path) if folder else
+                                manager.connect_from_config([entry], root=tmp_path))
+    while not server.asked:
+        await asyncio.sleep(0.01)
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    assert made[0].is_closed and not manager.is_starting("notes")
 
 
 @pytest.mark.parametrize("written, answer, found", [

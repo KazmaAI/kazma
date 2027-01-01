@@ -127,8 +127,10 @@ def test_another_space_does_not_get_the_owners_default_provider(
     with _owner():
         assert router.resolve_provider("auto") == "microsoft"
     with matrix.as_a():
-        assert router.resolve_provider("auto") == "sandbox"
-        assert router.get_backend("auto").name == "sandbox"
+        with pytest.raises(router.EmailNotConnectedError):
+            router.resolve_provider("auto")
+        with pytest.raises(router.EmailNotConnectedError):
+            router.get_backend("auto")
         credentials.set_account_env("EMAIL_DEFAULT_PROVIDER", "imap")
         assert router.resolve_provider("auto") == "imap"
     with _owner():
@@ -508,12 +510,12 @@ async def _calendars(matrix: Matrix, monkeypatch) -> dict[str, list[str]]:
     monkeypatch.setattr(calendar_credentials, "microsoft_connected", lambda: False)
     monkeypatch.setattr(calendar_router, "_sandbox_instances", {})
     with matrix.as_a():
-        calendar = calendar_router.get_backend("auto")
+        calendar = calendar_router.get_backend("sandbox")
     await calendar.create_event("A's meeting", "2026-12-01T10:00:00+00:00", "2026-12-01T11:00:00+00:00")
     listed: dict[str, list[str]] = {}
     for who, bound in (("a", matrix.as_a), ("b", matrix.as_b)):
         with bound():
-            calendar = calendar_router.get_backend("auto")
+            calendar = calendar_router.get_backend("sandbox")
         events = await calendar.list_events("2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00")
         listed[who] = [e["summary"] for e in events]
     return listed

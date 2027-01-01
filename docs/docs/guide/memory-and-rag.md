@@ -707,7 +707,8 @@ turns yourself on the **Memory** page.
 A fork starts a new chat and leaves the original's memory as it is.
 
 **What Forget cannot reach.** Copies made before you forgot keep it until
-they are replaced: the memory backups (ten, one every six hours), Kazma's
+they are replaced: the memory backups (ten, one every six hours; while memory is damaged
+its last whole one stays longer), Kazma's
 full backups (seven), the offsite backups (up to twelve monthly), the backup
 copy in a folder you chose (Settings, Backup: the newest copies kept there),
 the memory export written every six hours, Kazma's Postgres dumps (three unless you change the count,
@@ -1262,13 +1263,20 @@ not hold), and whether you corrected a shown fact within two days (you
 replaced or forgot it). Memory health shows the last week, with what was
 added and replaced; the daily digest has a "Memory:" line.
 
-Three problems page once each, and once more when they are over:
+Five problems page once each, and once more when they are over:
 
 | Page | When |
 |------|------|
 | The model's reading of turns is failing | Three deep passes failed since the last that worked, the first ten minutes back or more |
 | Recall cannot search by meaning | At least 8 in 10 of the last twenty recalls degraded or failed (only the last six hours count, and at least ten recalls are needed) |
 | Recall is slow | The slowest of the last twenty recalls took over 8 seconds (all twenty within six hours) |
+| Memory's search index is damaged | A copy of memory showed it, and Kazma could not rebuild the index. The copy holds every memory and restores, but new memories may not be saved until a copy with a whole index is back |
+| Memory's file is damaged | A copy of memory showed damaged memories. It pages again each day, with the day of the last whole copy |
+
+Cleanup keeps the newest copy that restores and the newest with a whole index, whatever their age.
+Under **Health and maintenance**, open **Backups and upkeep**, then **Show backups** and **Restore**.
+If a copy has damaged facts, Restore leaves readable memory unchanged and asks you to choose another copy.
+If Kazma cannot open your memory, it can restore a partly damaged copy and tells you about the damage.
 
 While the first is open, a deep pass given up on does not page again.
 
