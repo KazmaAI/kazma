@@ -2,16 +2,18 @@
 
 A command, code, a draft or a login list its card cuts goes first, in up to four numbered messages or as a text file:
 the card's own text without its limit (credentials masked, hidden characters as marks). The parts and the card carry one
-mark. The card says that the whole text stands above only when the app confirmed every part. No part is sent twice, and
-whatever goes wrong here, the card still goes out, with Deny.
+mark. The card offers Approve only when the app confirmed every part and the gate's row keeps one hash of these very calls
+and this chat; a press on a cut card is asked for the same hash, after a restart too. No part is sent twice, and whatever
+goes wrong here, the card still goes out, with Deny alone.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import sqlite3
-import sys
 from bisect import bisect_right
 from dataclasses import replace
 from typing import Any
@@ -19,6 +21,7 @@ from typing import Any
 import httpx
 from kazma_core.tools.send_message import SendResult
 
+from kazma_gateway.adapters import discord_send, slack_send, telegram_send
 from kazma_gateway.adapters.discord_send import DISCORD_MAX_MESSAGE_LEN
 from kazma_gateway.adapters.markup import card_message, drawn
 from kazma_gateway.adapters.slack_commands import answers_left
@@ -39,27 +42,26 @@ _LIMITS = {"telegram": TELEGRAM_MAX_MESSAGE_LEN, "discord": DISCORD_MAX_MESSAGE_
 _MAX_PARTS, _MAX_FILE_BYTES = 4, 200 * 1024
 #: How long the card waits for all its parts together (an app may answer "try again in 15 minutes" to each).
 _PARTS_S = 60.0
+#: Everything a card's approval runs or publishes.
+_CALL_KEYS = ("tool", "args", "arguments", "tools", "proposal", "login_lines")
+#: The chat each app's own sender puts a message in.
+_CHAT = {"telegram": telegram_send.resolve_chat_id, "discord": discord_send.resolve_channel_id,
+         "slack": slack_send.resolve_channel_id}
 _TROUBLE = (httpx.HTTPError, sqlite3.Error, OSError, ValueError, LookupError, TypeError, AttributeError, RuntimeError)
 
 
 def _cut_texts(payload: dict[str, Any], lang: str) -> list[tuple[str, str]]:
-    """``(what it is, its whole text)`` of everything the card cuts, when one of them may only be approved read whole."""
-    tools = payload.get("tools")
-    many = isinstance(tools, list) and len(tools) > 1
-    budget, found, needed = hitl._MULTI_BUDGET if many else hitl._ARGS_BUDGET, [], False
-    for number, call in enumerate(tools if many else [payload], 1):
-        call = call if isinstance(call, dict) else {}
-        name = str((call.get("name") if many else "") or call.get("tool") or "")
-        if hitl._CLIP_MARK in (shown := hitl._call_text(name, call, lang, budget=budget)):
-            needed = needed or hitl._command_card_cut(name, shown) or hitl._follow_card_clipped(name, shown)
+    """``(what it is, its whole text)`` of everything the card cuts."""
+    calls, tools, found = hitl._card_calls(payload), payload.get("tools"), []
+    for number, (name, call, budget) in enumerate(calls, 1):
+        if hitl._CLIP_MARK in hitl._call_text(name, call, lang, budget=budget):
             what = hitl.visible_marks(name)[0]
-            found.append((f"{number}. {what}" if many else what, hitl._call_text(name, call, lang, budget=sys.maxsize)))
-    whole = hitl._proposal_lines(payload, tools, lang, budget=sys.maxsize)
+            found.append((f"{number}. {what}" if len(calls) > 1 else what, hitl._call_text(name, call, lang, budget=hitl.WHOLE)))
+    whole = hitl._proposal_lines(payload, tools, lang, budget=hitl.WHOLE)
     for i, shown in enumerate(hitl._proposal_lines(payload, tools, lang)):
         if hitl._CLIP_MARK in shown:  # the line before it names the drafts
-            needed = True
             found.append((whole[i - 1].rstrip(":"), plain_card(whole[i])))
-    return found if needed else []
+    return found
 
 
 def _cut_at(platform: str, text: str, room: int) -> int:
@@ -125,21 +127,41 @@ async def _arrived(manager: Any, part: OutboundMessage) -> bool:
     return outcome == "sent"
 
 
+def was_shown(payload: dict[str, Any], target_id: str, ctx: dict[str, Any], *, keep: bool = False) -> bool:
+    """Whether the chat of *target_id* and *ctx* was shown the REAL calls of this live card whole, by its row (an empty
+    *target_id*: any chat); *keep* notes that there. Blocking."""
+    from kazma_core.safety.hitl_gates import gate_for, note_shown_whole
+
+    gate, app = str(payload.get("interrupt_id") or ""), target_id.partition(":")[0]
+    try:
+        calls = json.dumps([gate, {key: payload.get(key) for key in _CALL_KEYS}], sort_keys=True, default=str)
+        chat = f"{app}:{_CHAT[app](ctx, target_id)}" if app in _CHAT else target_id
+        anywhere, here = (hashlib.sha256((where + calls).encode()).hexdigest() for where in ("", chat))
+        if keep:
+            return bool(gate) and note_shown_whole(gate, anywhere + here)
+        kept = getattr(gate_for(gate), "shown_whole", "") if gate else ""
+        return kept == anywhere + here if target_id else kept.startswith(anywhere)
+    except _TROUBLE as exc:
+        logger.warning("[HITL] the record of a command shown whole is not available: %s", type(exc).__name__)
+        return False
+
+
 async def send_card(manager: Any, platform: str, target_id: str, payload: dict[str, Any], thread_id: str,
                     ctx: dict[str, Any]) -> bool:
     """Send the approval card of *payload*, after the whole text of what it cuts; whether the card was sent."""
     lang, mark = lang_of(payload), str(payload.get("interrupt_id") or "")[-4:]  # the end of the id its answers carry
-    why = say_key("gateway.hitl.whole_not_confirmed", lang)
+    why, above = say_key("gateway.hitl.whole_not_confirmed", lang), ""
     try:
         parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, _room(manager, platform, ctx), mark)
         why = why if parts else ""
         async with asyncio.timeout(_PARTS_S):
             while parts and await _arrived(manager, parts[0]):
                 parts.pop(0)
-        if why and not parts:
-            why = say_key("gateway.hitl.whole_above", lang, mark=mark)
+        if why and not parts and await asyncio.to_thread(was_shown, payload, target_id, ctx, keep=True):
+            above = say_key("gateway.hitl.whole_above", lang, mark=mark)
     except _TROUBLE as exc:
         logger.warning("[HITL] the whole text of a long command was not sent: %s", type(exc).__name__)
     # The card reads the HITL settings and the gate registry (AUD-111): off the loop.
-    prompt = await asyncio.to_thread(hitl._build_approval_prompt, payload, thread_id, platform=platform, cut_why=why)
+    prompt = await asyncio.to_thread(
+        hitl._build_approval_prompt, payload, thread_id, platform=platform, above=above, cut_why=why)
     return await manager.send(card_message(platform, target_id, prompt, ctx))

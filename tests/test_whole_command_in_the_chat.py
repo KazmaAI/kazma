@@ -11,7 +11,10 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from kazma_ui.hitl_gate_bridge import gate_pending_from_payload
 
+from kazma_core.safety import hitl_gates
+from kazma_gateway.adapters.platform_callbacks import parse_callback_data
 from kazma_gateway.adapters.whatsapp_api import WhatsAppError
 from kazma_gateway.agent_handler import whole_command
 from kazma_gateway.agent_handler.store import _build_target_id
@@ -39,7 +42,12 @@ def _offers(app: str, body: dict) -> list[str]:
 
 def _send(chat, app: str, payload: dict, **place: str) -> list[dict]:  # noqa: F811
     place = {**chat.place(app), **place}
-    assert asyncio.run(whole_command.send_card(chat.manager, app, _build_target_id(app, place), payload, "t", place))
+
+    async def send() -> bool:
+        await gate_pending_from_payload({**payload, "thread_id": f"gw-{app}-7"})
+        return await whole_command.send_card(chat.manager, app, _build_target_id(app, place), payload, f"gw-{app}-7", place)
+
+    assert asyncio.run(send())
     return chat.got(app)
 
 
@@ -54,7 +62,7 @@ def test_every_call_the_card_cuts_arrives_whole_above_it(chat, app):  # noqa: F8
         assert call.endswith("(te-1)") and ("تتمة" in head) == (not before.get(call, "\n").endswith("\n")), head
         texts[call], before[call] = texts.get(call, "") + text, text
     assert {call.split()[1]: json.JSONDecoder().raw_decode(text)[0] for call, text in texts.items()} == dict(calls[::2])
-    assert _says(app, bodies, "whole_above") and [b.split(":")[1] for b in pressed] == ["deny"]
+    assert _says(app, bodies, "whole_above") and "approve" in [b.split(":")[1] for b in pressed]
 
 
 @pytest.mark.parametrize("app, how", [*((a, h) for a in APPS for h in ("refused", "unknown")), ("whatsapp", "failed a moment later")])
@@ -86,6 +94,8 @@ def test_the_texts_of_two_cards_sent_at_once_are_told_apart(chat, app):  # noqa:
     place, cards = chat.place(app), [_card(_command(6000, "a"), "0f3-a1b2"), _card(_command(6000, "b"), "0f3-c3d4")]
 
     async def both() -> None:
+        for card in cards:
+            await gate_pending_from_payload({**card, "thread_id": card["interrupt_id"]})
         await asyncio.gather(*(whole_command.send_card(
             chat.manager, app, _build_target_id(app, place), card, "t", place) for card in cards))
 
@@ -119,6 +129,11 @@ def test_a_command_too_long_for_four_messages_comes_as_one_file(chat, apps, monk
     assert [command.encode() in file and b'filename="approval-te-1.txt"' in file for file in files] == [True] * ("past" not in case)
     assert app != "slack" or case != "it arrives" or shared[0]["thread_ts"] == "111.222", "the file is not in the card's thread"
     assert _says(app, bodies, "command_cut" if "past" in case else "whole_above" if "arrives" in case else "whole_not_confirmed")
+    sent = bodies[-1]["buttons"] if app == "whatsapp" else arrive.buttons(app, bodies[-1])
+    pressed = [parse_callback_data(b).text for b in sent if ":approve:" in b] or [f"/hitl approve gw-{app}-7~gate-1"]
+    assert ("approve" in _offers(app, bodies[-1])) is (case == "it arrives")
+    asyncio.run(chat.say(app, pressed[0], _card(command)))
+    assert (hitl_gates.gate_for("gate-1").state != "pending") is (case == "it arrives")
 
 
 @pytest.mark.parametrize("used, size, texts", [(0, 100_000, 3), (0, 150_000, 0), (3, 5_000, 1), (3, 60_000, 0), (4, 5_000, 0)])
@@ -127,7 +142,7 @@ def test_a_private_slack_answer_keeps_room_for_its_card(chat, used, size, texts)
     slack._http = httpx.AsyncClient()
     slack._native_replies.put("k", "https://hooks.slack.com/x", "", place["user_id"], place["channel_id"]).sent = used
     bodies = _send(chat, "slack", _card(_command(size, "s")), native_reply_id="k")
-    assert [_offers("slack", body) for body in bodies] == [[]] * texts + [["deny"]]
+    assert [_offers("slack", body)[:1] for body in bodies] == [[]] * texts + [["approve" if texts else "deny"]]
 
 
 @pytest.mark.parametrize("app", APPS)
