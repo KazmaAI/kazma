@@ -61,15 +61,6 @@ def _refusal(resp: Any) -> LocalApiRefused | None:
     return LocalApiRefused(str(detail), resp.status_code) if detail else None
 
 
-def _is_loopback(url: str) -> bool:
-    low = (url or "").lower()
-    return (
-        "://127.0.0.1" in low
-        or "://localhost" in low
-        or "://[::1]" in low
-    )
-
-
 def candidate_api_bases() -> list[str]:
     """Deduped API roots for in-process mouths (TUI / CLI).
 
@@ -82,13 +73,14 @@ def candidate_api_bases() -> list[str]:
     is for browsers/OAuth and typically 302s to a login HTML page.
     """
     from kazma_core.server_port import local_url
+    from kazma_core.url_utils import url_is_this_pc
 
     found: list[str] = [local_url()]
     raw = (os.environ.get("KAZMA_BASE_URL") or "").strip().rstrip("/")
     if raw:
         found.append(raw)
-    loopback = [u for u in found if _is_loopback(u)]
-    remote = [u for u in found if not _is_loopback(u)]
+    loopback = [u for u in found if url_is_this_pc(u)]
+    remote = [u for u in found if not url_is_this_pc(u)]
     out: list[str] = []
     for u in loopback + remote:
         if u not in out:

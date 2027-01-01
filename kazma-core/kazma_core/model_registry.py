@@ -483,10 +483,10 @@ class ModelRegistry:
         return key_is_usable(key)
 
     @staticmethod
-    def _url_is_local(url: str) -> bool:
-        from kazma_core.runtime.live_llm import url_is_local
+    def _needs_no_key(url: str) -> bool:
+        from kazma_core.runtime.live_llm import url_needs_no_key
 
-        return url_is_local(url)
+        return url_needs_no_key(url)
 
     def _first_ready_provider(
         self, *, exclude: str = "",
@@ -795,7 +795,7 @@ class ModelRegistry:
                 # A boot-time client can carry the right URL and an empty key.
                 # Returning it forever is the self-improvement 401 after a
                 # working chat hop (2026-09-11). Rebuild from the store.
-                if self._key_is_usable(cached_key) or self._url_is_local(cached_url):
+                if self._key_is_usable(cached_key) or self._needs_no_key(cached_url):
                     return cached, ("usable", provider_name)
                 logger.warning(
                     "Dropping cached client for %s — unusable key against %s",
@@ -816,7 +816,7 @@ class ModelRegistry:
             # to a keyless cloud URL is a 401. If this profile has no key and
             # is not local, use a provider that actually has one.
             outcome: tuple[str, ...] = ("usable", provider_name)
-            if not self._key_is_usable(api_key) and not self._url_is_local(base_url):
+            if not self._key_is_usable(api_key) and not self._needs_no_key(base_url):
                 outcome = ("unusable",)
                 ready = self._first_ready_provider(exclude=provider_name)
                 if ready is not None:
@@ -864,7 +864,7 @@ class ModelRegistry:
             client._without_row = entry is None  # no provider a person keeps a key for
 
             if model is None and (
-                self._key_is_usable(api_key) or self._url_is_local(base_url)
+                self._key_is_usable(api_key) or self._needs_no_key(base_url)
             ):
                 self._clients[self._client_slot(provider_name, entry)] = client
 

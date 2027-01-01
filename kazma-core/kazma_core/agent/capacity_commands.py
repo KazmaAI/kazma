@@ -398,7 +398,8 @@ def _capacity_fields(
     from kazma_core.spaces.scope import bound_asker, spaces_enforced
 
     # These are offers, never authorization. The command checks again when
-    # used. An existing window can outlive permission to start another.
+    # used. An open window can outlast the right to start another (a person
+    # whose cards go to approvers), never YOLO being switched off.
     personal = not spaces_enforced() or bool(bound_asker())
     try:
         voice_allowed = personal and not feature_refusal("images_voice")

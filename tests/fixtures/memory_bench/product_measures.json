@@ -1,6 +1,6 @@
 {
  "what": "The product measures every memory change is gated on: Kazma's benchmark in English and Arabic, the tokens the recall block adds to a turn, recall's time, the small store. Written by scripts/memory_product_measures.py; times are this PC's.",
- "made_on": "2026-12-11",
+ "made_on": "2026-12-31",
  "first_token": {
   "p50_s": 0.115,
   "p95_s": 0.12,
@@ -17,6 +17,7 @@
   "en": {
    "questions": 137,
    "answered": 0.9565,
+   "answer_shown": 0.9391,
    "mrr": 0.7672,
    "precision": 0.4772,
    "abstained": 0.0,
@@ -25,8 +26,9 @@
   "ar": {
    "questions": 46,
    "answered": 0.9048,
+   "answer_shown": 0.881,
    "mrr": 0.6833,
-   "precision": 0.4303,
+   "precision": 0.4343,
    "abstained": 0.0,
    "unanswerable": 4
   }
@@ -38,6 +40,7 @@
     "p50": 675,
     "p95": 995,
     "max": 1270,
+    "sum": 95336,
     "none": 0.0
    },
    "ar": {
@@ -45,6 +48,7 @@
     "p50": 557,
     "p95": 790,
     "max": 1074,
+    "sum": 26905,
     "none": 0.0
    },
    "all": {
@@ -52,6 +56,7 @@
     "p50": 640,
     "p95": 982,
     "max": 1270,
+    "sum": 122241,
     "none": 0.0
    }
   },
@@ -61,6 +66,7 @@
     "p50": 706,
     "p95": 1175,
     "max": 1325,
+    "sum": 101151,
     "none": 0.0
    },
    "ar": {
@@ -68,6 +74,7 @@
     "p50": 564,
     "p95": 880,
     "max": 1086,
+    "sum": 27325,
     "none": 0.0217
    },
    "all": {
@@ -75,6 +82,7 @@
     "p50": 679,
     "p95": 1086,
     "max": 1325,
+    "sum": 128476,
     "none": 0.0055
    }
   },
@@ -84,6 +92,7 @@
     "p50": 1080,
     "p95": 1481,
     "max": 1495,
+    "sum": 145483,
     "none": 0.0
    },
    "ar": {
@@ -91,6 +100,7 @@
     "p50": 1084,
     "p95": 1476,
     "max": 1500,
+    "sum": 48638,
     "none": 0.0
    },
    "all": {
@@ -98,6 +108,7 @@
     "p50": 1084,
     "p95": 1481,
     "max": 1500,
+    "sum": 194121,
     "none": 0.0
    }
   }
@@ -109,6 +120,7 @@
     "p50": 658,
     "p95": 999,
     "max": 1245,
+    "sum": 86683,
     "mean": 672.0
    },
    "weak": {
@@ -116,6 +128,7 @@
     "p50": 626,
     "p95": 982,
     "max": 1270,
+    "sum": 18523,
     "mean": 661.5
    },
    "no_answer": {
@@ -123,6 +136,7 @@
     "p50": 637,
     "p95": 937,
     "max": 968,
+    "sum": 17035,
     "mean": 655.2
    }
   },
@@ -132,6 +146,7 @@
     "p50": 1135,
     "p95": 1481,
     "max": 1500,
+    "sum": 142447,
     "mean": 1104.2
    },
    "weak": {
@@ -139,6 +154,7 @@
     "p50": 881,
     "p95": 1328,
     "max": 1434,
+    "sum": 24790,
     "mean": 885.4
    },
    "no_answer": {
@@ -146,24 +162,26 @@
     "p50": 1061,
     "p95": 1492,
     "max": 1495,
+    "sum": 26884,
     "mean": 1034.0
    }
   }
  },
  "recall_ms": {
-  "p50": 48.4,
-  "p95": 51.7
+  "p50": 52.9,
+  "p95": 59.3
  },
  "recall_ms_scale": {
-  "p50": 115.5,
-  "p95": 120.4
+  "p50": 134.2,
+  "p95": 217.1
  },
  "recall_ms_long": {
-  "p50": 64.3,
-  "p95": 79.7
+  "p50": 72.2,
+  "p95": 90.9
  },
  "small_store": {
   "questions": 164,
+  "answer_shown": 0.9638,
   "answered": 0.9638,
   "precision": 0.6771,
   "abstained": 0.0385,

@@ -39,7 +39,13 @@ from kazma_core.reasoning_text import (
     thinking_text,
 )
 from kazma_core.token_usage import cache_write_tokens, token_counts
-from kazma_core.url_utils import get_dummy_api_key, is_openrouter_url, normalize_model_name, normalize_provider_url
+from kazma_core.url_utils import (
+    get_dummy_api_key,
+    is_openrouter_url,
+    normalize_model_name,
+    normalize_provider_url,
+    url_is_this_pc,
+)
 
 __all__ = [
     "LLMConfig",
@@ -1064,7 +1070,7 @@ class LLMProvider:
     def _resolve_api_key(self) -> None:
         """The registry supplies row credentials. Direct clients know only their address."""
         from kazma_core.providers import GOOGLE_API_KEY_HEADER
-        from kazma_core.runtime.live_llm import coerce_api_key, url_is_local
+        from kazma_core.runtime.live_llm import coerce_api_key, url_needs_no_key
 
         key = coerce_api_key(self.config.api_key)
         if not key and type(self) is LLMProvider and self.config.auth_header != GOOGLE_API_KEY_HEADER:
@@ -1074,7 +1080,7 @@ class LLMProvider:
                 key = coerce_api_key(os.getenv("KAZMA_API_KEY", ""))
         # Local servers need a non-empty header; cloud empty stays empty so
         # chat() can refuse instead of sending ``Bearer not-needed``.
-        if not key and url_is_local(self.config.base_url or ""):
+        if not key and url_needs_no_key(self.config.base_url or ""):
             key = "not-needed"
         self.config.api_key = key
 
@@ -1302,7 +1308,7 @@ class LLMProvider:
             return False
         if port == 4000 or "litellm" in host:
             return False
-        return host in ("localhost", "127.0.0.1", "0.0.0.0") or "lm-studio" in host or "lmstudio" in host
+        return url_is_this_pc(base_url) or "lm-studio" in host or "lmstudio" in host
 
     def _require_usable_key(self, native_env: str = "") -> str:
         return _usable_key(self, self.config, native_env=native_env)
