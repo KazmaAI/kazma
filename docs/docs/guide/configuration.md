@@ -52,7 +52,7 @@ flowchart LR
 
 **Restore settings backup…** (and **Import/Export → Import**, which can restore chosen sections) shows what will change. **Restore** applies preferences such as language, appearance, names, shortcuts and the time zone.
 
-For other settings, compare the current and proposed values. A new chat destination appears at the top. Tick what you want, choose **Restore the ticked settings** and confirm your choices. Secrets appear as stars.
+For other settings, compare the current and proposed values. A new chat destination appears at the top. Tick what you want, choose **Restore the ticked settings** and confirm your choices. Secrets appear as stars. On a new computer, you can tick an entire group. Only accounts and keys relevant to the selected settings count for this choice.
 
 | What the backup holds | What a restore does |
 |---|---|

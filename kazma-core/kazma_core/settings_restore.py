@@ -659,6 +659,7 @@ class RestorePlan:
     sections: list[str] = field(default_factory=list)
     waiting: list[tuple[str, Any, str]] = field(default_factory=list, repr=False)
     shown: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    new_computer: bool = False
     messages: list[dict[str, str]] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
     reviewed: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -689,9 +690,9 @@ class RestorePlan:
     def waiting_digest(self) -> str:
         return self._digest("waiting", self.waiting)
 
-    def _digest(self, step, writes, *also) -> str:
+    def _digest(self, step: str, writes: list[tuple[str, Any, str]], *also: str) -> str:
         keys = {key for key, _, _ in writes}.union(also)
-        payload = json.dumps([step, self.file, self.sections, self.messages, self.shown, writes,
+        payload = json.dumps([step, self.file, self.sections, self.messages, self.new_computer, self.shown, writes,
                               {k: v for k, v in self.reviewed.items() if k in keys}], default=str, sort_keys=True)
         return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -701,6 +702,7 @@ class RestorePlan:
             "waiting": self.shown,
             "waiting_digest": self.waiting_digest,
             "messages": self.messages,
+            "new_computer": self.new_computer,
             "changed": spelled(sorted(self.changed)),
             "lists": spelled(self.lists),
             "unchanged": self.unchanged,
@@ -859,6 +861,7 @@ class _Planner:
         self.vault_has = functools.cache(vault_has)
         self.sections = sections
         self.plan = RestorePlan()
+        self.local_reference = False
         self.names = names
         self.staying: dict[str, str] = {}
         # Per entry or standalone key: destination digest, built-in match and safe preview text.
@@ -925,6 +928,7 @@ class _Planner:
         if not comes:
             self._ask(label)
             return current
+        self.local_reference |= is_vault_ref(backup)
         plan.keys_restored.append(label)
         return backup
 
@@ -1303,20 +1307,70 @@ def _vault_status(name: str) -> bool | None:
         return None
 
 
-def _changes(key, current, merged):
+def _members(value: Any) -> dict[str, Any] | None:
+    """The fields of a mapping or the named entries of a list, {} for nothing. None: shown whole, so two entries
+    of one name never stand for each other."""
+    inner, named = _decode(value)[0], _named_entries(value)
+    if named:
+        pairs = [(f":{_entry_name(item, named[1])}", item) for item in named[0]]
+    elif isinstance(inner, dict):
+        pairs = [(f".{name}", one) for name, one in inner.items()]
+    else:
+        return None if _present(inner) else {}
+    return found if len(found := dict(pairs)) == len(pairs) else None
+
+
+def _shown_value(value: Any, name: str, secret: bool) -> str:
+    from kazma_core.security.config_mask import MASK, key_is_secret, mask_deep
+
+    if value is _MISSING:
+        return ""
+    value = _decode(value)[0]
+    if _present(value) and (secret or is_vault_ref(value) or key_is_secret(name) and not (
+        isinstance(value, bool) or name.endswith(("_path", "_limit", "_budget", "_tokens"))
+    )):
+        return MASK
+    safe = mask_deep(value)
+    return plain(safe if isinstance(safe, str) and safe else json.dumps(safe, ensure_ascii=False, default=str))
+
+
+def _field_changes(at: str, old: Any, new: Any, name: str, secret: bool = False) -> Iterator[dict[str, str]]:
+    """Walk mappings and lists by name. Preserve a change of order and distinguish empty from absent."""
+    from kazma_core.security.config_mask import key_is_secret
+
+    if _same(old, new):
+        return
+    before, after = _members(old), _members(new)
+    label = plain(at, name=True)
+    if before is None or after is None or not (before or after):
+        was, then = (_shown_value(one, name, secret) for one in (old, new))
+        if was == then and was.strip("*"):
+            was, then = (json.dumps(v, ensure_ascii=False) if isinstance(raw, str) else v
+                         for raw, v in ((old, was), (new, then)))
+        yield {"at": label, "old": was, "new": then}
+        return
+    hide = secret or key_is_secret(name)
+    for part in {**before, **after}:
+        yield from _field_changes(at + part, before.get(part, _MISSING), after.get(part, _MISSING),
+                                  part[1:] if part.startswith(".") else "", hide)
+    was_order, next_order = ([p[1:] for p in a if p.startswith(":") and p in b]
+                             for a, b in ((before, after), (after, before)))
+    if was_order != next_order:
+        yield {"at": label, "old": plain(", ".join(was_order), name=True), "new": plain(", ".join(next_order), name=True)}
+
+
+def _changes(key: str, current: Any, merged: Any) -> list[dict[str, str]]:
     from kazma_core.mcp.secrets import masked
-    from kazma_core.security.config_mask import mask_deep
 
     def display(value):
-        if value is _MISSING:
-            return ""
         inner = _decode(value)[0]
         if base_key(key) == mcp.CONFIG_KEY and isinstance(inner, list):
-            inner = [masked(row) if isinstance(row, dict) else row for row in inner]
-        safe = mask_deep(inner) if isinstance(inner, (bool, int, float)) else mask_deep({base_key(key): inner})[base_key(key)]
-        return plain(safe if isinstance(safe, str) and safe else json.dumps(safe, ensure_ascii=False, default=str))
+            return [masked(row) if isinstance(row, dict) else row for row in inner]
+        return inner
 
-    return [{"at": plain(key, name=True), "old": display(current), "new": display(merged)}]
+    old, new = display(current), display(merged)
+    return list(_field_changes(key, old, new, base_key(key))) or [
+        {"at": plain(key, name=True), "old": _shown_value(old, key, False), "new": _shown_value(new, key, False)}]
 
 
 def _beside(key: str, waiting: set[str]) -> list[str]:
@@ -1329,18 +1383,18 @@ def _beside(key: str, waiting: set[str]) -> list[str]:
     return sorted(found - {key})
 
 
-def _destinations(plan, effective):
+def _destinations(plan: RestorePlan, effective: dict[str, Any]) -> None:
     """Report accepted chat addresses, including a row selected through a model reference."""
     from urllib.parse import urlsplit
 
-    from kazma_core.providers import get_base_url
+    from kazma_core.providers import get_base_url, is_vertex_key, vertex_key_base_url
 
     for key, value, _ in plan.waiting:
         base = base_key(key)
         before, after = (_decode(v)[0] for v in (effective.get(key), value))
         if base == "providers.list":
             rows = after
-            here = {r.get("name"): r for r in (before or []) if isinstance(r, dict)}
+            here = {_entry_name(r, "name"): r for r in before} if isinstance(before, list) else {}
         elif base.startswith("models.saved.") and isinstance(after, dict):
             name = base.removeprefix("models.saved.")
             rows, here = [{**after, "name": name}], {name: before}
@@ -1351,11 +1405,16 @@ def _destinations(plan, effective):
         else:
             continue
         for row in rows:
-            name = str(row.get("name") or "")
+            if not isinstance(row, dict):
+                continue
+            name = _entry_name(row, "name")
             place, old = entry_place("providers.list", row), here.get(name)
             if built_in(row, place) or isinstance(old, dict) and entry_place("providers.list", old) == place:
                 continue
-            url = str(row.get("base_url") or get_base_url(str(row.get("preset") or row.get("provider") or name)))
+            preset = str(row.get("preset") or row.get("provider") or name).lower()
+            url = str(row.get("base_url") or get_base_url(preset))
+            if is_vertex_key(preset):
+                url = vertex_key_base_url(str(row.get("project_id") or ""), str(row.get("location") or ""))
             if url:
                 try:
                     host = urlsplit(url if "://" in url else "//" + url).hostname
@@ -1363,13 +1422,79 @@ def _destinations(plan, effective):
                     host = None
                 if not host:
                     host = display_address(url)
-                plan.messages.append({"host": plain(host), "name": plain(name, name=True)})
+                plan.messages.append({"host": plain("://" + host)[3:], "name": plain(name, name=True)})
 
 
-def _address_is_shipped(base, after):
+def _address_is_shipped(base: str, after: Any) -> bool:
     from kazma_core.settings_validation import shipped_values
 
     return _same_place(after, shipped_values().get(base))
+
+
+def _provider_held(planner: _Planner, key: str, row: dict[str, Any]) -> bool:
+    from kazma_core.env_files import env_credential
+    from kazma_core.llm_provider import LLMProvider, provider_key_env
+    from kazma_core.provider_endpoints import vendor_of
+    from kazma_core.providers import PROVIDER_PRESETS, is_vertex_key, vertex_key_from_environment
+
+    name, url = str(row["name"]), str(row.get("base_url") or "")
+    if planner.vault_has(f"cfg:{key}.{name}.api_key") is not False:
+        return True
+    preset = str(row.get("preset") or name).lower()
+    if is_vertex_key(preset):
+        return bool(vertex_key_from_environment()[0])
+    vendor = vendor_of(preset, name, url)
+    spec = PROVIDER_PRESETS.get(vendor, {})
+    address = spec.get("base_url")
+    native = {"google": "GEMINI_API_KEY", "azure": "AZURE_OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+    variables = [provider_key_env(name, url), native.get(str(PROVIDER_PRESETS.get(preset, {}).get("api_style")), "")]
+    if address and url.lower().startswith("https://") and (vendor == "openai" or LLMProvider._host_of(url) == LLMProvider._host_of(address)):
+        variables.append(provider_key_env(vendor, url))
+    if spec.get("auth_header", "Bearer") == "Bearer":
+        variables.append("KAZMA_API_KEY")
+    return any(env_credential(n) for n in variables if n)
+
+
+def _new_computer(planner: _Planner, source: dict[str, Any]) -> bool:
+    """Count only owners and credentials relevant to entries in the selected sections."""
+    from kazma_core.env_files import env_credential
+    from kazma_core.spaces.chat_links import PLATFORMS, known_owner_ids
+
+    if planner.plan.kept_keys or planner.plan.left_out or planner.local_reference:
+        return False
+    for key, value in source.items():
+        base = base_key(key)
+        if planner.sections and base.split(".")[0] not in planner.sections or _held_by_another_space(key):
+            continue
+        if classify(base) != SETTING or base not in planner.names and not takes_free_names(base):
+            continue
+        held, entry = (_decode(one)[0] for one in (planner.effective.get(key), value))
+        if base in ENTRIES and isinstance(entry, list):
+            ident = ENTRIES[base]
+            names = {_entry_name(r, ident) for r in entry}
+            if isinstance(held, list):
+                held = [r for r in held if _entry_name(r, ident) in names]
+            if base == "email.accounts" and any(planner.vault_has(f"email.account.{alias}.{field}") is not False
+                                                 for alias in names for field in ("refresh_token", "password")):
+                return False
+            if base == "providers.list" and any(_provider_held(planner, key, r) for r in entry if _entry_name(r, ident)):
+                return False
+        if _present(held) and (_WHO_MAY.fullmatch(base) or _holds_secret(key, held) or vaulted_paths(key, held)):
+            return False
+        if base.startswith(("connectors.", "guard.")):
+            app = base.split(".")[1]
+            if app in PLATFORMS and (known_owner_ids(planner.effective, app) or planner._connected(app)
+                                     or _present(planner.effective.get(f"connectors.{app}.allowed_users"))):
+                return False
+        parent = base.rpartition(".")[0]
+        if is_sensitive_config_key(base) and planner.vault_has(f"cfg:{key}") is not False:
+            return False
+        if any(env_credential(n) for n in _KEY_BESIDE.get(parent, ((), ()))[1]):
+            return False
+        for fields, keys in _ADDRESSES:
+            if base in fields + keys and any(planner._has_secret(name) for name in keys):
+                return False
+    return True
 
 
 def _plan_restore(
@@ -1404,6 +1529,7 @@ def _plan_restore(
     for one in plan.shown:
         one["with"] = _beside(one["key"], waiting)
     _destinations(plan, effective)
+    plan.new_computer = _new_computer(planner, source)
     keys = {key for key, _, _ in plan.writes + plan.waiting} | {UNDO_KEY}
     planner.plan.reviewed = {key: (rows[key], categories[key]) for key in keys if key in rows}
     return planner.plan
