@@ -1,6 +1,7 @@
 """A chat app's approval card on the web: the install's owner answers it, signed in to this session themselves.
-Before Spaces it is a card of their own chat; then the card's own rule says whose (``hitl_answerers``), and the person
-it names to approve for someone else answers it here too. Switching asking off in such a chat is the owner's alone."""
+Before Spaces it is a card of their own chat, or a worker's for anyone's chat; then the card's own rule says whose
+(``hitl_answerers``), and the person it names to approve for someone else answers it here too. Switching asking off in
+such a chat is the owner's alone."""
 
 from __future__ import annotations
 
@@ -30,8 +31,10 @@ def app_of(thread_id: str, state: Any = None) -> str:
     return app if app in PLATFORM_LABELS else ""
 
 
-def _may_answer(request: Request, thread_id: str, app: str, card: tuple[str, dict[str, Any]] | None) -> bool:
-    """Whether the caller is surely the owner, of their own chat, or whom *card*'s rule names to approve. Blocking."""
+def _may_answer(request: Request, thread_id: str, app: str, card: tuple[str, dict[str, Any]] | None,
+                worker: bool) -> bool:
+    """Whether the caller is surely the owner, of their own chat (a *worker*'s card: of any), or whom *card*'s rule
+    names to approve. Blocking."""
     from kazma_core.spaces.approvals import answer_refusal
     from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, spaces_enforced
     from kazma_ui import auth, sign_in_api, space_binding
@@ -42,7 +45,8 @@ def _may_answer(request: Request, thread_id: str, app: str, card: tuple[str, dic
         return False
     account = space_binding.account_of(principal)
     if account == OWNER_ACCOUNT_ID:
-        return auth.admin_decision(request) == "ok" and (spaces_enforced() or owners_own_chat(app, thread_id))
+        return auth.admin_decision(request) == "ok" and (
+            worker or spaces_enforced() or owners_own_chat(app, thread_id))
     if not (account and card and spaces_enforced()):
         return False
     whose = whose_card(thread_id, *card)
@@ -51,16 +55,16 @@ def _may_answer(request: Request, thread_id: str, app: str, card: tuple[str, dic
 
 
 def refusal(request: Request, thread_id: str, app: str,
-            card: tuple[str, dict[str, Any]] | None = None) -> JSONResponse | None:
+            card: tuple[str, dict[str, Any]] | None = None, *, worker: bool = False) -> JSONResponse | None:
     """Why this caller answers no card of *thread_id*, a chat of *app*, here, or None. *card*: the live one's id and
-    payload. What cannot be read is a refusal. Blocking."""
+    payload. *worker*: it is a worker's. What cannot be read is a refusal. Blocking."""
     from kazma_core.db.pg_helpers import store_errors
     from kazma_core.sessions.directory import ThreadOwnerUnavailable
     from kazma_core.spaces.identity import IdentityUnavailable
     from kazma_ui.i18n import current_language, t
 
     try:
-        if _may_answer(request, thread_id, app, card):
+        if _may_answer(request, thread_id, app, card, worker):
             return None
     except (*store_errors(), ThreadOwnerUnavailable, IdentityUnavailable):
         logger.warning("[HITL] whose %s card this is could not be read", app, exc_info=True)
@@ -97,6 +101,8 @@ def worker_refused(request: Request, gate_id: str) -> JSONResponse | None:
     try:
         asked = shared_approvals.get(gate_id) or {}
         gate = gate_for(gate_id) if gate_registry_enabled() else None
+        if not asked and gate is not None:  # no chat app shows it, so nothing but its gate record was opened
+            asked = {**gate.payload(), "space": gate.tenant_id, "asker": gate.asker, "tool": gate.tool}
         thread_id = str(asked.get("thread") or getattr(gate, "thread_id", ""))
         app = app_of(thread_id)
         if (not app or _not_this_spaces(asked)
@@ -106,7 +112,8 @@ def worker_refused(request: Request, gate_id: str) -> JSONResponse | None:
         logger.warning("[HITL] whose chat asked for %s could not be read", gate_id, exc_info=True)
         return JSONResponse({"ok": False, "status": "refused", "reason": "unavailable",
                              "error": t("chat.card_read_retry", current_language())}, status_code=503)
-    return refusal(request, thread_id, app, (gate_id, {"asker": asked.get("asker"), "tool": asked.get("tool")}))
+    return refusal(request, thread_id, app, (gate_id, {"asker": asked.get("asker"), "tool": asked.get("tool")}),
+                   worker=True)
 
 
 async def switching_refused(request: Request, thread_id: str, graph: Any, text: str = "/yolo") -> str:

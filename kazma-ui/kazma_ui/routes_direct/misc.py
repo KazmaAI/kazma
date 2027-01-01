@@ -342,7 +342,7 @@ def _answer_worker(row: Any, action: str, request: Request) -> _JSONResponse | N
     return _JSONResponse(result, status_code=200 if decided else 409)
 
 async def _decide_bridge_gate(
-    thread_id: str, body: dict, approved: bool, actor: str = "web:anon"
+    request: Request, thread_id: str, body: dict, approved: bool, actor: str = "web:anon"
 ):
     """Claim a pending bus-bridge gate for *thread_id*, or return ``None``.
 
@@ -400,6 +400,10 @@ async def _decide_bridge_gate(
         refusal_for_card, thread_id, match.gate_id, match.payload(), row=match)
     if refusal:
         return _not_yours_response(thread_id, refusal, match.payload())
+    from kazma_ui.chat_app_answer import worker_refused
+
+    if told := await asyncio.to_thread(worker_refused, request, match.gate_id):
+        return told
     departed = await _departed_card(_whose)
     if departed == "asker_left":
         # The machine's question of a person who may no longer act here:
@@ -1110,7 +1114,7 @@ def register_misc_routes(self: Any) -> None:
         # Who decides, from the server-side session (AUD-100: the bridge
         # branch recorded the body's ``actor``).
         actor = await _request_actor(request)
-        decided = await _decide_bridge_gate(thread_id, body, approved, actor=actor)
+        decided = await _decide_bridge_gate(request, thread_id, body, approved, actor=actor)
         if decided is not None:
             return decided
 

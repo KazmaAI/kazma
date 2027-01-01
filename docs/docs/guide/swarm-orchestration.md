@@ -62,9 +62,9 @@ Outbound swarm progress + danger-tool approvals go through `SwarmMessageBus`
   the whole call the gate record keeps, with the card's hash, and while the
   request waits it has **Approve** and **Deny**: one more place to give the same
   decision, recorded as `web` with the signed-in user (an operator's action;
-  signed-in users can read approvals available in their space). A request that a
-  chat app's chat asked is decided here only by that chat's own people: Kazma's
-  owner, signed in, for their own chat, or the person chosen to approve it
+  signed-in users can read approvals available in their space). A request made
+  for a chat app's chat, a task typed or scheduled there included, is decided
+  here only by Kazma's owner, signed in, or the person chosen to approve it
   (`403` names the chat app). A swarm request is never on the
   dashboard's pending list, which admits a gate by the chat session it belongs
   to. Two identical calls asking at once are two requests, each with its own
