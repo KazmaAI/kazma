@@ -32,7 +32,7 @@ from kazma_core.workspace.path_grants import (
     mode_rank,
     path_under_root,
 )
-from kazma_core.workspace.remote_paths import remote_path_reason
+from kazma_core.workspace.remote_paths import remote_path_reason, resolve_with_retry
 
 __all__ = [
     "PathAccessResult",
@@ -448,7 +448,7 @@ def _space_disk_refusal(resolved: Path) -> str | None:
     from kazma_core.spaces.space_limits import disk_refusal
 
     try:
-        Path(resolved).resolve().relative_to(space_dir(bound.space_id).resolve())
+        resolve_with_retry(resolved, Path.resolve).relative_to(space_dir(bound.space_id).resolve())
     except (OSError, ValueError):
         return None
     return disk_refusal(bound.space_id)
