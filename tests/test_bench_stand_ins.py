@@ -1,11 +1,11 @@
-"""A private Kazma's outside services answered on this machine, and a priced
-model that waits for its measurement.
+"""A private Kazma's outside services answered on this machine, and the one
+call that measures a priced model.
 
 * The child's start-up hook sends a request for a named service to its
   stand-in; an unnamed service stays refused, and so does any other machine.
-* deepseek-flash has its price and is still refused in a capped run until one
-  measured call shows that its output limit holds its thinking
-  (``scripts/bench_thinking_limit.py``).
+* A priced model is refused in a capped run until one measured call shows that
+  its output limit holds its thinking (``scripts/bench_thinking_limit.py``).
+  deepseek-flash was measured.
 
 No model is asked and nothing leaves this machine.
 """
@@ -130,7 +130,7 @@ def test_the_key_is_on_the_request_only_and_never_comes_back():
     assert said == [[200, 200, True, True, 0.0], [502, 502, False, False, 0.0]]
 
 
-def test_the_unmeasured_model_has_its_price_and_is_refused(monkeypatch):
+def test_deepseek_flash_has_its_price_and_goes_because_it_was_measured(monkeypatch):
     lme = _script("longmemeval_bench")
     listed = [row for row in json.loads((REPO / "kazma-core/kazma_core/model_prices.json").read_text("utf-8"))["models"]
               if row["preset"] == "deepseek" and row["model"] == FLASH]
@@ -138,10 +138,10 @@ def test_the_unmeasured_model_has_its_price_and_is_refused(monkeypatch):
     assert (hit, miss, out) == (listed[0]["cached_input_per_1m"], listed[0]["input_per_1m"],
                                 listed[0]["output_per_1m"])
     cap = lme.SpendCap(1.0)
-    assert FLASH in cap.check([FLASH]) and cap.request_worst(FLASH, 100, 100) is None
-    # Control: once it is measured, the same call is priced and goes.
-    monkeypatch.setattr(lme, "THINKING_IN_LIMIT", lme.THINKING_IN_LIMIT | {FLASH})
     assert cap.check([FLASH]) == "" and cap.request_worst(FLASH, 100, 100) == pytest.approx(0.000135)
+    # Control: a priced model that nobody has measured is refused.
+    monkeypatch.setattr(lme, "THINKING_IN_LIMIT", lme.THINKING_IN_LIMIT - {FLASH})
+    assert FLASH in cap.check([FLASH]) and cap.request_worst(FLASH, 100, 100) is None
 
 
 def _measure(monkeypatch, capsys, usage: dict, finish: str, stop: str = "0.50", status: int = 200):

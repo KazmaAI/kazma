@@ -1484,10 +1484,9 @@ PRICES: dict[str, tuple[float, float, float]] = {
     # kazma_core/model_prices.json). The hours it bills at half are not used.
     "deepseek-flash": (0.006, 0.30, 1.20),
 }
-#: Priced, but nobody has measured yet that the output limit holds the
-#: model's thinking: refused in a capped run. ``bench_thinking_limit.py``
-#: measures it with one call; a model it finds held is taken out here.
-THINKING_NOT_MEASURED = frozenset({"deepseek-flash"})
+#: Priced, but nobody has measured that the output limit holds the model's thinking: refused in a capped
+#: run until ``bench_thinking_limit.py`` finds it held (deepseek-flash, 1 Jan 2027: 200 of 200 tokens).
+THINKING_NOT_MEASURED: frozenset[str] = frozenset()
 #: The priced models whose thinking counts inside ``max_tokens``, so a
 #: request's worst case (its whole output limit) holds its reasoning too.
 #: Measured on Agent Platform, 2 Dec: a gemini-3.8-flash judge given 10
