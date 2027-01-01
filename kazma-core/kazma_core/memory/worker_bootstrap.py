@@ -2045,7 +2045,11 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
                         report.get("error") or {key: verification.get(key) for key in
                                                 ("corrupt", "missing", "invalid_inventory") if verification.get(key)},
                     )
-                    if report.get("path"):
+                    if report.get("original_incomplete"):
+                        # The original has its own alert. Record an incomplete run without
+                        # a second, generic dead letter, even if memory needs a retry.
+                        payload["original_incomplete"] = True
+                    elif report.get("path"):
                         payload["documents_incomplete"] = True
                         failed[part] = "incomplete"
                     else:
@@ -2062,6 +2066,8 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
         if memory_reason:
             return failed_because(f"{memory_reason}\n{parts}")
         return failed_because(f"The nightly backup of {parts} failed; the details are in kazma.log.")
+    if payload.get("original_incomplete"):
+        payload["backup_status"] = "incomplete"
     return True
 
 

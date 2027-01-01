@@ -40,10 +40,11 @@ def test_a_named_provider_that_is_not_connected_is_refused(no_mail, provider) ->
     assert "Settings" in err.value.hint
 
 
-def test_the_environment_names_a_provider_as_explicitly_as_the_call(no_mail, monkeypatch) -> None:
+@pytest.mark.parametrize("provider", [None, "", "auto"])
+def test_the_environment_names_a_provider_as_explicitly_as_the_call(no_mail, monkeypatch, provider) -> None:
     monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "gmail")
     with pytest.raises(no_mail.EmailNotConnectedError):
-        no_mail.get_backend()
+        no_mail.get_backend(provider)
 
 
 @pytest.mark.parametrize("alias_env", [
@@ -62,9 +63,13 @@ def test_a_named_account_that_is_not_connected_is_refused(no_mail, monkeypatch, 
     assert "'work'" in err.value.hint
 
 
-def test_an_unknown_provider_is_refused_not_answered_by_the_sandbox(no_mail) -> None:
+def test_an_unknown_provider_is_refused_not_answered_by_the_sandbox(no_mail, monkeypatch) -> None:
     with pytest.raises(no_mail.EmailNotConnectedError) as err:
         no_mail.get_backend("gmial")
+    assert "gmial" in err.value.hint
+    monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "gmial")
+    with pytest.raises(no_mail.EmailNotConnectedError) as err:
+        no_mail.get_backend("auto")
     assert "gmial" in err.value.hint
 
 
@@ -82,6 +87,45 @@ def test_negative_control_a_connected_provider_is_not_refused(no_mail, monkeypat
     monkeypatch.setenv("EMAIL_GMAIL_APP_PASSWORD", "app-password")
     backend = no_mail.get_backend("gmail")
     assert backend.name != "sandbox"
+
+
+async def test_all_six_tools_honor_default_provider_and_named_provider_wins(no_mail, monkeypatch) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from kazma_skills.native.email_manager import models, tools
+    from kazma_ui import email_api
+
+    class _Fake:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def list_messages(self, query): return []
+        async def get_message(self, mid: str): return models.EmailMessage(id=mid, subject="s", from_addr="a@b.com")
+        async def send(self, req): return models.SendResult(ok=True, message_id="m1", detail="sent")
+        async def delete(self, mid: str, permanent: bool = False) -> None: return None
+        async def categorize(self, req) -> None: return None
+
+    async def _fake_analyze(**_kw):
+        return {"summary": "s", "sentiment": "neutral", "security": {"risk_level": "low"}, "action_items": []}
+
+    monkeypatch.setattr(no_mail, "_gmail_backend", lambda explicit=True: _Fake("gmail-fake"))
+    monkeypatch.setattr(no_mail, "_microsoft_backend", lambda explicit=True: _Fake("ms-fake"))
+    monkeypatch.setattr(tools, "analyze_email_text", _fake_analyze)
+    monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "microsoft")
+    for name in ("email_list", "email_get", "email_send", "email_delete", "email_categorize", "email_analyze"):
+        assert (await answer(getattr(tools, name)(**_ARGS.get(name, {})))).startswith("[ms-fake mode]"), name
+    assert (await answer(tools.email_list(provider="gmail"))).startswith("[gmail-fake mode]")
+    app = FastAPI()
+    app.include_router(email_api.router)
+    client = TestClient(app)
+    assert client.get("/api/email/status").json()["active_provider"] == "microsoft"
+    monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "gmial")
+    assert client.get("/api/email/status").json()["active_provider"] == "none"
+    monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "auto")
+    for k, v in (("EMAIL_GMAIL_ADDRESS", "g@e.co"), ("EMAIL_GMAIL_APP_PASSWORD", "pw"),
+                 ("EMAIL_MS_ADDRESS", "m@e.co"), ("EMAIL_MS_PASSWORD", "pw")):
+        monkeypatch.setenv(k, v)
+    assert (await answer(tools.email_list())).startswith("[gmail-fake mode]")
 
 
 # ── every email tool turns the refusal into its answer ───────────────────

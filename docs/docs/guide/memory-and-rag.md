@@ -700,9 +700,10 @@ A forgotten memory stays forgotten: nothing that rebuilds memory from your
 chat history brings it back.
 
 **Rewinding a chat rewinds what Kazma remembers of it.** `/undo`, `/edit`,
-restoring an earlier point in Time Travel and aborting a turn take the
-rewound turns out of memory as well -- the memory of each and the facts it
-taught -- so the old answer cannot come back as something Kazma "remembers".
+restoring an earlier point in Time Travel and aborting an open turn ask
+Kazma to forget those turns and the facts learned from them. Kazma tells
+you if forgetting will take a few minutes or if you need to forget the
+turns yourself on the **Memory** page.
 A fork starts a new chat and leaves the original's memory as it is.
 
 **What Forget cannot reach.** Copies made before you forgot keep it until

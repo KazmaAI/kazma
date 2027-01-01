@@ -7,11 +7,17 @@ occurred for the configured timeout window.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
+from contextvars import copy_context
 from dataclasses import dataclass, field
-from threading import Lock
+from threading import Lock, Thread
+from time import monotonic
+from typing import cast
+
+from kazma_core.db.pg_helpers import store_errors
 
 # No load_dotenv() here. It ran at import time, and kazma_core/__init__ imports
 # this module, so it loaded a package-relative .env into every process —
@@ -30,38 +36,12 @@ DEFAULT_SILENCE_WINDOW_SECONDS = 900  # 15 minutes
 DEFAULT_HARD_MAX_COST = 15.00
 
 
-def _get_default_hard_max_cost() -> float:
-    env_val = os.getenv("KAZMA_HARD_MAX_COST")
-    if env_val:
-        try:
-            return float(env_val)
-        except ValueError:
-            pass
-    try:
-        from kazma_core.config_store import get_config_store
-        val = get_config_store().get("safety.hard_max_cost")
-        if val is not None:
-            return float(val)
-    except Exception:
-        pass
-    return DEFAULT_HARD_MAX_COST
-
-
-def _get_default_max_cost() -> float:
-    env_val = os.getenv("KAZMA_MAX_COST")
-    if env_val:
-        try:
-            return float(env_val)
-        except ValueError:
-            pass
-    try:
-        from kazma_core.config_store import get_config_store
-        val = get_config_store().get("safety.max_cost")
-        if val is not None:
-            return float(val)
-    except Exception:
-        pass
-    return DEFAULT_MAX_COST
+_UNSET = cast(float, object())
+_LIMITS = (
+    ("max_cost", "KAZMA_MAX_COST", "safety.max_cost", DEFAULT_MAX_COST),
+    ("silence_window_seconds", "KAZMA_SILENCE_WINDOW", "safety.silence_window", DEFAULT_SILENCE_WINDOW_SECONDS),
+    ("hard_max_cost", "KAZMA_HARD_MAX_COST", "safety.hard_max_cost", DEFAULT_HARD_MAX_COST),
+)
 
 
 def _cost_breaker_enabled_setting() -> bool:
@@ -77,23 +57,6 @@ def _cost_breaker_enabled_setting() -> bool:
     if isinstance(val, str):
         return val.strip().lower() not in {"0", "false", "no", "off", ""}
     return bool(val)
-
-
-def _get_default_silence_window() -> float:
-    env_val = os.getenv("KAZMA_SILENCE_WINDOW")
-    if env_val:
-        try:
-            return float(env_val)
-        except ValueError:
-            pass
-    try:
-        from kazma_core.config_store import get_config_store
-        val = get_config_store().get("safety.silence_window")
-        if val is not None:
-            return float(val)
-    except Exception:
-        pass
-    return DEFAULT_SILENCE_WINDOW_SECONDS
 
 
 @dataclass
@@ -116,13 +79,71 @@ class CostCircuitBreaker:
         _halted: Whether the breaker has tripped.
     """
 
-    max_cost: float = field(default_factory=_get_default_max_cost)
-    silence_window_seconds: float = field(default_factory=_get_default_silence_window)
-    hard_max_cost: float = field(default_factory=_get_default_hard_max_cost)
+    max_cost: float = _UNSET
+    silence_window_seconds: float = _UNSET
+    hard_max_cost: float = _UNSET
     current_cost: float = 0.0
     last_user_interaction: float = field(default_factory=time.time)
     _halted: bool = field(default=False, init=False, repr=False)
     _at_interaction: float = field(default=0, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._pending: dict[str, str] = {}
+        self._retry_at: float | None = None
+        self._reader_thread: Thread | None = None
+        self._reader = Lock()
+        for name, env, key, default in _LIMITS:
+            if getattr(self, name) is _UNSET:
+                try:
+                    setattr(self, name, float(os.getenv(env, "")))
+                except ValueError:
+                    setattr(self, name, default)
+                    self._pending[name] = key
+        self._refresh_limits()
+
+    def _refresh_limits(self) -> None:
+        if not self._pending or not self._reader.acquire(blocking=False):
+            return
+        if self._retry_at is not None and monotonic() < self._retry_at:
+            self._reader.release()
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            self._read_limits()
+            return
+        # Synchronous checks also run inside a turn. Never wait for the store there.
+        try:
+            self._reader_thread = Thread(target=copy_context().run, args=(self._read_limits,),
+                                         name="cost-limits", daemon=True)
+            self._reader_thread.start()
+        except (RuntimeError, OSError):
+            self._retry_at = monotonic() + 5
+            self._reader.release()
+            logger.warning("Cannot start cost limit reader, will retry")
+
+    def _read_limits(self) -> None:
+        from kazma_core.config_store import get_config_store
+
+        try:
+            for name, key in list(self._pending.items()):
+                try:
+                    value = get_config_store().get(key)
+                except store_errors() as exc:
+                    if self._retry_at is None:
+                        logger.warning("Cannot read %s (%s), will retry", key, type(exc).__name__)
+                    continue
+                del self._pending[name]
+                try:
+                    limit = float(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if limit != getattr(self, name):
+                    setattr(self, name, limit)
+                    self._halted = False  # Recheck a halt under provisional limits, keeping spend.
+        finally:
+            self._retry_at = monotonic() + 5
+            self._reader.release()
 
     def record_cost(self, amount: float) -> None:
         """Record LLM API cost.
@@ -133,6 +154,7 @@ class CostCircuitBreaker:
         if amount < 0:
             raise ValueError(f"Cost amount must be non-negative, got {amount}")
         self.current_cost += amount
+        self._refresh_limits()
         logger.debug(
             "Cost recorded: $%.4f (total: $%.4f / $%.2f)",
             amount,
@@ -177,6 +199,7 @@ class CostCircuitBreaker:
 
         If max_cost <= 0 or KAZMA_DISABLE_COST_BREAKER=1, the cost breaker is disabled.
         """
+        self._refresh_limits()
         # Precedence: the env kill switch wins, then the settings flag the
         # TUI writes (``cost.breaker_enabled``). An unset flag keeps the
         # historical breaker on. ``max_cost <= 0`` remains an off switch.
@@ -256,6 +279,7 @@ class CostCircuitBreaker:
             - seconds_since_user: Time since last user interaction
             - silence_remaining: Seconds until breaker trips (inf if under budget)
         """
+        self._refresh_limits()
         return {
             "current_cost": self.current_cost,
             "max_cost": self.max_cost,

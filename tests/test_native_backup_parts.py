@@ -174,6 +174,23 @@ def test_stale_progress(mem, expired, outage):
         assert json.loads(_rows(mem)[0]["payload_json"]) == {"pending_parts": ["memory", "documents"]}
 
 
+def test_pg_missing_original_pages_once_without_dead_letter(mem, pg_store, tmp_path):
+    from tests.test_document_backup_digests import DOC
+
+    _, original = pg_store
+    original.unlink()
+    mem.mp.setattr(documents, "installed_document_backends", lambda: ("postgres", "postgres"))
+    mem.mp.setattr("kazma_core.observability.outage_pages._file", lambda: tmp_path / "pages.json")
+    alarm = Mock(return_value=True)
+    mem.mp.setattr("kazma_core.observability.ops_alerts.alert", alarm)
+    attempt = _queue(mem)
+    assert tq.enqueue_task("native_backup", {})
+    row = attempt()
+    alarm.assert_called_once()
+    assert DOC in " ".join(alarm.call_args.args)
+    assert row["status"] == "incomplete"
+
+
 @pytest.mark.parametrize("memory_fails", [True, False])
 def test_missing_parse(mem, svc, tmp_path, caplog, memory_fails):
     _, manifest = _ready(svc)

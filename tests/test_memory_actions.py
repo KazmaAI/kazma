@@ -259,6 +259,110 @@ def _facts(mem, values, predicate="likes", start=1):
     mem.db.commit()
 
 
+@pytest.mark.parametrize(("predicate", "removed", "again", "live"), [
+    ("works_at", ["Gulf Bank"], "Gulf Bank", ["b3"]),
+    ("works_at", ["Gulf Bank"], "gulf_BANK", ["b3"]),
+    ("works_at", ["Gulf Bank"], "Zain", ["b1", "b3"]),
+    ("likes", ["قهوة"], "قَهْوة", ["b3"]),
+    ("likes", ["tea"], "coffee", ["b1", "b3"]),
+    ("lives_in", ["Kuwait"], "KUWAIT", ["b3"]),
+    ("lives_in", ["Kuwait"], "Muscat", ["b3"]),
+    ("works_at", ["Gulf Bank"], None, []),
+    ("works_at", ["Gulf Bank", "Zain"], "gulf bank", ["b2", "b3"]),
+])
+def test_undo_counts_each_current_fact_once(mem, predicate, removed, again, live):
+    from kazma_core.memory.forget import forget_fact
+
+    _facts(mem, removed, predicate)
+    client, base = _client(), "/api/memory/v2/"
+    ids = [f"b{i + 1}" for i in range(len(removed))]
+    token = client.post(base + "beliefs/invalidate-batch", json={"ids": ids}).json()["undo_token"]
+    if again is None:
+        assert forget_fact("b1", tenant_id="default")["ok"]
+    else:
+        _facts(mem, [again], predicate, 3)
+    response = client.post(base + "undo/" + token).json()
+    skipped = int(again is None or again == "Muscat")
+    assert response["ok"] == (not skipped)
+    assert response["result"] == {"restored": len(ids) - skipped, "skipped": skipped}
+    rows = mem.db.execute("SELECT id FROM beliefs WHERE valid_until IS NULL AND invalidated_at IS NULL ORDER BY id")
+    assert [r[0] for r in rows] == live
+
+
+@pytest.mark.parametrize("predicate", ["likes", "works_at", "lives_in"])
+def test_undo_edit_when_the_original_is_current_again(mem, predicate):
+    _facts(mem, ["North Bay"], predicate)
+    client, base = _client(), "/api/memory/v2/"
+    token = client.patch(base + "beliefs/b1", json={"object": "East Bay"}).json()["undo_token"]
+    _facts(mem, ["north_bay"], predicate, 2)
+    assert client.post(base + "undo/" + token).json()["ok"]
+    live = mem.db.execute("SELECT id, object FROM beliefs WHERE valid_until IS NULL AND invalidated_at IS NULL")
+    assert list(map(tuple, live)) == [("b2", "north_bay")]
+
+
+@pytest.mark.parametrize("way", ["remove", "edit"])
+@pytest.mark.parametrize(("predicate", "days", "live"), [
+    ("visited", ["2026-08-02", "2026-11-13"], ["b1", "b2"]),  # another visit, there before
+    ("visited", ["", "2026-11-13"], ["b1", "b2"]),
+    ("visited", [None, "2026-11-13", "2026-08-02"], ["b2", "b3"]),  # told since, another day
+    ("visited", [None, "2026-11-13", "2026-11-13"], ["b3"]),  # told since, the same one
+    ("likes", [None, "2019", ""], ["b2", "b3"]),  # told since, without the day it holds
+    ("likes", [None, "", "2019"], ["b2", "b3"]),
+    ("likes", [None, "2019", "2019"], ["b3"]),
+    ("likes", [None, "", ""], ["b3"]),
+])
+def test_undo_never_drops_another_occasion(mem, way, predicate, days, live):
+    def tell(n, day):
+        _facts(mem, ["Rome"], predicate, n)
+        meta = {"happened": predicate == "visited", "started": day} if day else {}
+        mem.db.execute("UPDATE beliefs SET metadata_json=? WHERE id=?", (json.dumps(meta), f"b{n}"))
+        mem.db.commit()
+
+    for n, day in enumerate(days[:2], 1):
+        if day is not None:
+            tell(n, day)
+    client, base = _client(), "/api/memory/v2/"
+    if way == "remove":
+        token = client.post(base + "beliefs/invalidate-batch", json={"ids": ["b2"]}).json()["undo_token"]
+    else:
+        token = client.patch(base + "beliefs/b2", json={"object": "Paris"}).json()["undo_token"]
+    if days[2:]:
+        tell(3, days[2])
+    assert client.post(base + "undo/" + token).json()["ok"]
+    rows = mem.db.execute("SELECT id, object FROM beliefs WHERE valid_until IS NULL AND invalidated_at IS NULL ORDER BY id")
+    assert list(map(tuple, rows)) == [(b, "Rome") for b in live]
+
+
+def test_memory_logs_counts_without_names(mem, caplog, monkeypatch):
+    from kazma_core.memory import entity_key, entity_protection, entity_retire
+    from kazma_ui import memory_api
+
+    name = "private_person"
+
+    def failed(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    async def restore():
+        return {"restored": name}
+
+    caplog.set_level(logging.INFO, logger=memory_api.__name__)
+    token = memory_api.register_undo(restore, label=f"deleted entity {name}", kind="delete-entity")
+    assert _client().post("/api/memory/v2/undo/" + token).json()["ok"]
+    monkeypatch.setattr(entity_retire, "_is_plain_empty_shell", failed)
+    assert entity_retire.retire_empty_entities(mem.db, [name, "other"], tenant_id="default") == []
+    monkeypatch.setattr(entity_protection, "protection", failed)
+    monkeypatch.setattr(entity_protection, "merge_refusal", failed)
+    monkeypatch.setattr(entity_key, "entity_owner", failed)
+    assert memory_api._protection(mem.db, name, "default") == "unknown"
+    assert memory_api._merge_refusal(mem.db, name, "other", "default") == "unknown"
+    assert memory_api._entity_owner(mem.db, name) is None
+    messages = [m for m in caplog.messages if "undo delete-entity" in m or "could not check" in m]
+    assert messages == ["[memory_api] undo delete-entity restored 1", "[entity_retire] could not check 2 entities"]
+    assert name not in caplog.text
+    causes = [str(r.exc_info[1]) for r in caplog.records if r.exc_info]
+    assert causes == ["database is locked"] * 4  # what went wrong can still be found
+
+
 @pytest.mark.parametrize("predicate", ["works_at", "active_project", "current_role", "lives_in"])
 @pytest.mark.parametrize("jobs,homes", [(("Gulf Bank", "Zain"), ("Kuwait", "Muscat")), (("بنك الخليج", "زين"), ("الكويت", "مسقط"))])
 @pytest.mark.parametrize("action,ids", [("edit", []), ("one", ["b2"]), ("both", ["b1", "b2"]), ("reverse", ["b2", "b1"]), ("first", ["b1"])])

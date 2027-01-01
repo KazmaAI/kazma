@@ -247,26 +247,31 @@ def qualification_hold_code(cfg: ReplyConfig) -> str:
 
 def _evaluation_hold_code(cfg: ReplyConfig) -> str:
     """The release evaluation's hold: one of ``owner_override.WAIVES``, or ""."""
+    return _evaluation(cfg)[0]
+
+
+def _evaluation(cfg: ReplyConfig, fingerprint: str | None = None) -> tuple[str, dict[str, Any] | None, str]:
+    """The hold, the report's metrics and, for a report that was refused, why."""
     from kazma_core.config_store import get_config_store
     from kazma_core.x_api.ownership import x_config_key
 
     report = get_config_store().get(x_config_key("connectors.x.reply.qualification"))
     if not report:
-        return "evaluation_missing"
+        return "evaluation_missing", None, ""
     try:
-        evaluate_report(report, pipeline_fingerprint(cfg))
-    except (ValueError, TypeError, KeyError):
-        return "evaluation_stale"
+        metrics = evaluate_report(report, fingerprint or pipeline_fingerprint(cfg))
+    except (ValueError, TypeError, KeyError) as exc:
+        return "evaluation_stale", None, str(exc)
     except (OSError, sqlite3.Error, RuntimeError):
-        return "evaluation_unverifiable"
+        return "evaluation_unverifiable", None, "Cannot verify release conversation history."
     if any(subject.side == "informative" and subject.allow_auto for subject in cfg.subjects):
         try:
             proven = _informative_shadow_proven(report)
         except (ValueError, TypeError, KeyError, OSError):
-            return "evaluation_stale"
+            return "evaluation_stale", metrics, ""
         if not proven:
-            return "informative_miss_unproven"
-    return ""
+            return "informative_miss_unproven", metrics, ""
+    return "", metrics, ""
 
 
 def qualification_hold(cfg: ReplyConfig) -> str:
@@ -287,9 +292,7 @@ def qualification_status() -> dict[str, Any]:
     ``owner_override`` says whether the owner's override is on, whether it
     holds now and what it waives (``owner_override.override_state``): it
     never makes a report qualified."""
-    from kazma_core.config_store import get_config_store
     from kazma_core.x_api.owner_override import override_state
-    from kazma_core.x_api.ownership import x_config_key
     from kazma_core.x_api.stance import get_reply_config
 
     cfg = get_reply_config()
@@ -298,16 +301,13 @@ def qualification_status() -> dict[str, Any]:
     if cfg.job_limit != "qualified":
         return {"qualified": False, "reason": HOLD_TEXT["job_draft"], "fingerprint": fingerprint,
                 "categories": list(REQUIRED_CATEGORIES), "minimum_cases": 200, "owner_override": override}
-    report = get_config_store().get(x_config_key("connectors.x.reply.qualification"))
-    try:
-        metrics = evaluate_report(report, fingerprint)
-    except (OSError, sqlite3.Error, RuntimeError):
-        return {"qualified": False, "reason": "Cannot verify release conversation history.", "fingerprint": fingerprint,
-                "categories": list(REQUIRED_CATEGORIES), "minimum_cases": 200, "owner_override": override}
-    except (ValueError, TypeError, KeyError) as exc:
-        return {"qualified": False, "reason": str(exc), "fingerprint": fingerprint,
-                "categories": list(REQUIRED_CATEGORIES), "minimum_cases": 200, "owner_override": override}
-    return {"qualified": True, "metrics": metrics, "fingerprint": fingerprint, "owner_override": override}
+    code, metrics, why = _evaluation(cfg, fingerprint)
+    status = {"qualified": not code, "fingerprint": fingerprint, "owner_override": override}
+    if code:
+        status.update(reason=why or HOLD_TEXT[code], categories=list(REQUIRED_CATEGORIES), minimum_cases=200)
+    if metrics is not None:
+        status["metrics"] = metrics
+    return status
 
 
 def install_report(report: dict[str, Any]) -> dict[str, Any]:
