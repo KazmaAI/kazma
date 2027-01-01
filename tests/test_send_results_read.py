@@ -204,6 +204,25 @@ async def test_attachments_are_read_off_the_loop_and_carry_their_bytes(
     assert any("has no data" in r.getMessage() for r in caplog.records)
 
 
+def test_outbound_attachments_uses_plain_name_and_deduplicates(monkeypatch, tmp_path):
+    from kazma_gateway.agent_handler import attachments
+    from kazma_gateway.agent_handler.graph import _outbound_attachments
+
+    name = "New-Year-3f2b8a54-1c1e-4f6e-9a55-0d5f4c1b2a33-9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d.pdf"
+    report = tmp_path / name
+    report.write_bytes(b"%PDF-1.7")
+    monkeypatch.setattr(attachments, "find_auto_attach_paths", lambda _text: [report])
+    assert [a.filename for a in _outbound_attachments(name, "telegram", None)] == ["New-Year.pdf"]
+    for seen in ("New-Year.pdf", name):
+        got = _outbound_attachments(name, "telegram", [{"filename": seen, "data": b"1"}])
+        assert [a.filename for a in got] == [seen]
+    newer = tmp_path / name.replace("3f2b", "4f2b", 1)
+    newer.write_bytes(b"%PDF-1.7 newer")
+    monkeypatch.setattr(attachments, "find_auto_attach_paths", lambda _text: [report, newer, report])
+    both = _outbound_attachments("both", "telegram", None)
+    assert [(a.filename, a.data) for a in both] == [("New-Year.pdf", b"%PDF-1.7"), ("New-Year.pdf", b"%PDF-1.7 newer")]
+
+
 # ── send_file_message reads the file in a thread ─────────────────────────
 
 
@@ -233,6 +252,34 @@ async def test_send_file_message_reads_off_the_loop(
     assert got["attachments"][0]["data"] == b"data"
     missing = await sm.send_file_message("testsend:1", "cap", file_path=str(tmp_path / "no.txt"), backend="testsend")
     assert missing.startswith("Error: file not found")
+
+
+async def test_send_file_uses_plain_name(monkeypatch, tmp_path):
+    from kazma_core.agent.tool_builtins import filesystem
+    from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+    from kazma_core.agent.tool_registry import LocalToolRegistry
+    from kazma_core.ide.workspace_scope import workspace_path_scope
+
+    name = "New-Year-3f2b8a54-1c1e-4f6e-9a55-0d5f4c1b2a33-9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d.pdf"
+    (tmp_path / name).write_bytes(b"%PDF-1.7")
+    sent: list[tuple[str, str]] = []
+
+    async def backend(target_id: str, text: str, **kw: Any) -> str:
+        sent.append((text, kw["attachments"][0]["filename"]))
+        return f"sent:{target_id}" if len(sent) == 1 else "Error: refused"
+
+    monkeypatch.setitem(sm._message_backends, "testsend", backend)
+    monkeypatch.setattr(sm, "get_current_delivery_target", lambda: "testsend:7")
+    monkeypatch.setattr(sm, "get_current_platform", lambda: "testsend")
+    registry = LocalToolRegistry()
+    filesystem.register_filesystem_tools(registry)
+    async with workspace_path_scope(tmp_path):
+        ok = await registry._tools["send_file"].func(name)
+        with pytest.raises(RefusedBeforeEffect) as refused:
+            await registry._tools["send_file"].func(name)
+    assert sent == [("📎 New-Year.pdf", "New-Year.pdf"), ("📎 New-Year.pdf", "New-Year.pdf")]
+    assert ok.startswith("File sent: New-Year.pdf")
+    assert refused.value.content().startswith(f"Error: {name} was not sent:")
 
 
 # ── reminders, scheduled posts, the dispatcher tools ─────────────────────

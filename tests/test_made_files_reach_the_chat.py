@@ -14,6 +14,7 @@ import pytest
 from kazma_core.agent import made_files
 from kazma_core.agent.state import initial_supervisor_state
 from kazma_core.agent.tool_registry import LocalToolRegistry
+from kazma_core.chat_files import plain_name
 from kazma_core.paths import data_dir
 from kazma_core.spaces import files as space_files, identity, scope
 from kazma_core.tools import image_download, image_gen, send_message
@@ -162,3 +163,45 @@ async def test_a_continued_turn_sends_nothing_again(sent, monkeypatch, tmp_path,
 def test_how_an_answer_names_a_file(said, named):
     assert made_files._named(said, r"C:\data\img\ny_1.png", True) is named
     assert not made_files._named("ny_1.png", r"C:\data\img\ny_1.png", False), "two files of one name: neither"
+
+
+IDS = "3f2b8a54-1c1e-4f6e-9a55-0d5f4c1b2a33-9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d"
+
+
+async def test_a_document_arrives_under_its_plain_name(sent, tmp_path):
+    def docs(paths, uid, platform="telegram"):
+        notes = [{**_state(p)["tool_results"]["c1"]["made_files"][0], "turn": uid} for p in paths]
+        return _state(paths[0], platform, turn_uid=uid, tool_results={"c1": {"made_files": notes}})
+    other = IDS.replace("3f2b", "4f2b", 1)
+    first = _write(tmp_path / f"New-Year-{IDS}.pdf", b"%PDF-1.7 first")
+    second = _write(tmp_path / f"Other-{other}.pdf", b"%PDF-1.7 second")
+    same = _write(tmp_path / f"New-Year-{other}.pdf", b"%PDF-1.7 same")
+    await _answer("Here", docs([first], "u1"))
+    web = await _answer("Here", docs([first], "u2", "web"))
+    assert made_files.load_shared(re.search(r"/api/chat/files/(att_\w+)", web).group(1))[0].name == "New-Year.pdf"
+    await _answer("Here is New-Year.pdf", docs([first, second], "u3"))
+    assert [s["filename"] for s in sent] == ["New-Year.pdf", "New-Year.pdf"]
+    sent.clear()
+    await _answer("Here is New-Year.pdf", docs([first, same], "u4"))
+    assert sent == []
+    await _answer(f"Here is {first.name}", docs([first, same], "u5"))
+    assert [s["filename"] for s in sent] == ["New-Year.pdf"]
+
+
+def test_the_model_hears_the_name_the_person_sees(sent, tmp_path):
+    def line(path):
+        return made_files.result_line(_state(_write(path)), [{"path": str(path), "how": "finished"}], "made", 0)
+    assert "It arrives as New-Year.pdf: call it that" in line(tmp_path / f"New-Year-{IDS}.pdf")
+    assert "no send_file" in (own := line(tmp_path / "plan.pdf")) and "arrives as" not in own
+
+
+@pytest.mark.parametrize("name, expected", [
+    (f"New-Year-{IDS}.pdf", "New-Year.pdf"),
+    (f"راس-السنة-{IDS}.pdf", "راس-السنة.pdf"),
+    ("New-Year-3f2b8a54-1c1e-4f6e-9a55-0d5f4c1b2a33.pdf", "New-Year-3f2b8a54-1c1e-4f6e-9a55-0d5f4c1b2a33.pdf"),
+    (f"New-Year-{IDS[:-1]}.pdf", f"New-Year-{IDS[:-1]}.pdf"), (f"-{IDS}.pdf", f"-{IDS}.pdf"),
+    (f"New-Year-{IDS.upper()}.pdf", f"New-Year-{IDS.upper()}.pdf"),
+    (f"New-Year-{IDS}", "New-Year"),
+])
+def test_plain_name(name, expected):
+    assert plain_name(Path(name)) == expected

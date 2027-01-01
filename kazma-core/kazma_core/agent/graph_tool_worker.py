@@ -1861,8 +1861,10 @@ async def tool_worker_node(
             )
             if _made:
                 _wrote.update(note["path"] for note in _made if note["how"] == "written")
-                final["made_files"] = [{**note, "turn": str(state.get("turn_uid") or "")} for note in _made]
-                final["content"] += await asyncio.to_thread(made_files.result_line, state, _made, content, len(_wrote))
+                line = await asyncio.to_thread(made_files.result_line, state, _made, content, len(_wrote))
+                final["content"] += line
+                final["made_files"] = [
+                    {**note, "turn": str(state.get("turn_uid") or ""), "told": bool(line)} for note in _made]
             for flag in ("refused", "known_effect_error", "effect_uncertain", "not_run"):
                 if result.get(flag):
                     final[flag] = True
