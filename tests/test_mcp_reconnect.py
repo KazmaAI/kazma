@@ -172,7 +172,7 @@ async def test_short_runs_keep_the_retry_delays(monkeypatch, _no_alerts):
             assert await rec.sweep_once() == 0 and mgr.attempts["fs"] == attempt
     assert [key for key, _ in _no_alerts] == ["mcp.reconnect_failing"]
     now = 210
-    assert await rec.sweep_once() == 1 and mgr.attempts["fs"] == 4
+    assert await rec.sweep_once() == 1 and mgr.attempts["fs"] == 4 and len(_no_alerts) == 1
     now += 61
     assert await rec.sweep_once() == 0
     assert [key for key, _ in _no_alerts] == ["mcp.reconnect_failing", "mcp.server_recovered"]
@@ -192,6 +192,44 @@ async def test_a_change_ends_the_wait_and_an_old_reading_starts_nothing(monkeypa
         ending.setattr("kazma_core.shutdown._shutdown_event", SimpleNamespace(is_set=lambda: True))
         assert await rec.sweep_once() == 0
     assert await rec.sweep_once() == 1 and mgr.attempts["fs"] == 2
+
+
+async def test_back_follows_a_start_that_failed(monkeypatch, _no_alerts):
+    now = 0
+    monkeypatch.setattr("kazma_core.mcp.reconnect.time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
+    mgr = FakeManager(recover_after={"fs": 1})
+    rec = MCPReconnector(mgr, _cfg("fs"))
+    assert await rec.sweep_once() == 1
+    mgr._connected, mgr._recover_after = set(), {"fs": 3}
+    now = 30
+    assert await rec.sweep_once() == 0 and mgr.attempts["fs"] == 2
+    mgr.connection_errors["fs"] = "refused"  # people were told
+    now = 200
+    assert await rec.sweep_once() == 1
+    assert [key for key, _ in _no_alerts] == ["mcp.server_recovered"]
+
+
+@pytest.mark.parametrize("transport", ["sse", "streamable_http"])
+async def test_broken_http_call_is_sent_once(monkeypatch, transport):
+    import httpx
+    from kazma_core.mcp.manager import AsyncMCPManager, MCPServerHandle
+
+    mgr, http, start = AsyncMCPManager(), AsyncMock(), AsyncMock(return_value=0)
+    http.post.side_effect = [httpx.ReadTimeout("slow"), httpx.ReadError("connection closed")]
+    handle = MCPServerHandle("fs", transport, url="https://example.invalid", connected=True, http=http, tools=[{"name": "write"}])
+    mgr._servers["fs"] = handle
+    rec = MCPReconnector(mgr, lambda: [{"name": "fs", "transport": transport, "url": "https://example.invalid/"}])
+    monkeypatch.setattr(mgr, f"_connect_{transport}", start)
+    assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"] and handle.connected and http.post.await_count == 1
+    assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"]
+    lost = transport == "sse"  # over streamable HTTP the next call opens a connection by itself
+    assert handle.connected != lost
+    handle.in_flight = 1
+    await rec.sweep_once()
+    start.assert_not_awaited()  # another call still runs on it
+    handle.called_at -= handle.timeout
+    await rec.sweep_once()
+    assert start.await_count == lost and http.post.await_count == 2
 
 
 async def test_a_stop_during_a_retry_is_not_paged(_no_alerts):

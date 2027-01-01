@@ -43,7 +43,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.testclient import TestClient
 
 from kazma_core.agent_runner import KazmaAgent
-from kazma_core.workspace import mcp_rebind
+from kazma_core.workspace import binding, mcp_rebind
 from kazma_core.mcp.manager import AsyncMCPManager, MCPBridgeError, MCPServerHandle, UnifiedToolExecutor
 from kazma_core.mcp.reconnect import MCPReconnector
 
@@ -413,9 +413,12 @@ async def test_the_sweeper_retries_a_server_that_failed_early(alerts) -> None:
 
 
 _SERVER = """
-import itertools, json, os, sys
+import itertools, json, os, sys, time
 for line in itertools.islice(sys.stdin, 10):
     req = json.loads(line)
+    while req["method"] in sys.argv:
+        print(json.dumps({"jsonrpc": "2.0", "method": "note"}), flush=True)
+        time.sleep(0.2)
     if "id" in req:
         text = "second" if os.getenv("TEST_KEY") == "fixture-two" else "first"
         result = {"tools": [{"name": "read_note"}], "content": [{"type": "text", "text": text}]}
@@ -432,6 +435,15 @@ async def live(alerts, monkeypatch):
         yield executor
     finally:
         await executor.disconnect_all()
+
+
+@pytest.fixture
+def agent(live, store, tmp_path, monkeypatch):
+    monkeypatch.setattr("kazma_core.workspace.binding.resolve_active_root", lambda: tmp_path)
+    agent = object.__new__(KazmaAgent)
+    agent.tools = live
+    agent.get_mcp_servers_config = lambda: [_stored(store, "notes")]
+    return agent
 
 
 @pytest.mark.parametrize("action", ["stop", "save", "shutdown", "other"])
@@ -523,6 +535,10 @@ async def test_folder_processes_end_only_with_stop_and_save(action, live, tmp_pa
     await child.wait()
     assert await sweep() == 1 and live.mcp._servers["notes"].trust == "trusted"
     assert "first" in (await call("notes", "read_note", {}))["content"] and clone.returncode is None
+    clone.terminate()
+    await clone.wait()
+    assert "first" in (await call("notes", "read_note", {}))["content"]
+    (clone,) = (h.process for h in live.mcp._scoped.values())
     child = live.mcp._servers["notes"].process
     await live.mcp.disconnect_server("notes", edited=action == "save")
     assert child.returncode is not None and clone.returncode is not None
@@ -537,6 +553,166 @@ async def test_a_cancelled_stop_ends_the_process(live):
     await asyncio.sleep(0)
     stop.cancel()
     await asyncio.to_thread(child._proc.wait, 5)
+
+
+@pytest.mark.parametrize("boot", [False, True])
+async def test_stop_while_the_settings_are_read(live, agent, monkeypatch, boot):
+    reading, release = threading.Event(), threading.Event()
+    monkeypatch.setattr("kazma_core.mcp.command_key.initialize", lambda *_: None)
+    agent._move_mcp_secrets_to_vault = lambda: None
+    agent.get_mcp_servers_config = lambda: reading.set() or release.wait(10) and [_NOTES]
+    start = asyncio.create_task(agent.connect_mcp_servers() if boot else agent.start_mcp_server("notes"))
+    assert await asyncio.to_thread(reading.wait, 10)
+    await agent.stop_mcp_server("notes")
+    release.set()
+    result = await start
+    assert not live.mcp._servers and (result == 0 if boot else result["status"] == "error")
+
+
+@pytest.mark.parametrize("state", ["starting", "running", "stopped"])
+async def test_a_save_restarts_what_ran(live, agent, store, tmp_path, monkeypatch, state):
+    import httpx
+    connecting, release, notify = asyncio.Event(), asyncio.Event(), live.mcp._notify
+
+    async def pause(*args):
+        if state == "starting" and not connecting.is_set():
+            connecting.set()
+            await release.wait()
+        await notify(*args)
+
+    monkeypatch.setattr(live.mcp, "_notify", pause)
+    await asyncio.to_thread(_seed, store, _NOTES)
+    start = asyncio.create_task(agent.start_mcp_server("notes"))
+    await asyncio.wait_for(connecting.wait() if state == "starting" else start, 10)
+    if state == "stopped":
+        assert await agent.stop_mcp_server("notes") == {"status": "ok"}
+    app = (await asyncio.to_thread(_settings_client, tmp_path, agent)).app
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        saved = await client.post("/api/settings/mcp", json=dict(_NOTES, env={"TEST_KEY": "fixture-two"}))
+    assert saved.json()["name"] == "notes" and not saved.json().get("error")
+    assert live.is_server_connected("notes") == (state != "stopped")
+    if state != "stopped":
+        assert "second" in (await live.mcp.execute_mcp_tool("notes", "read_note", {}))["content"]
+    release.set()
+    await start
+
+
+async def test_a_stop_while_the_switch_is_saved_holds(live, agent, store, tmp_path, monkeypatch):
+    import httpx
+    from kazma_core.settings_manager import SettingsManager
+    writing, release, toggle = threading.Event(), threading.Event(), SettingsManager.toggle_mcp_server
+    monkeypatch.setattr(SettingsManager, "toggle_mcp_server",
+                        lambda *a: writing.set() or release.wait(10) and toggle(*a))
+    await asyncio.to_thread(_seed, store, _NOTES)
+    app = (await asyncio.to_thread(_settings_client, tmp_path, agent)).app
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        switch = asyncio.create_task(client.put("/api/settings/mcp/notes/toggle", json={"enabled": True}))
+        assert await asyncio.to_thread(writing.wait, 10)
+        await agent.stop_mcp_server("notes")
+        release.set()
+        assert (await switch).json() == {"status": "ok", "enabled": True, "running": False} and not live.mcp._servers
+
+
+async def test_a_stop_while_a_save_is_written_holds(live, agent, store, tmp_path, monkeypatch):
+    import httpx
+    from kazma_core.settings_manager import SettingsManager
+    writing, release, add = threading.Event(), threading.Event(), SettingsManager.add_mcp_server
+    await asyncio.to_thread(_seed, store, _NOTES)
+    assert (await agent.start_mcp_server("notes"))["status"] == "ok"
+    monkeypatch.setattr(SettingsManager, "add_mcp_server", lambda *a: writing.set() or release.wait(10) and add(*a))
+    app = (await asyncio.to_thread(_settings_client, tmp_path, agent)).app
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        save = asyncio.create_task(client.post("/api/settings/mcp", json=dict(_NOTES, env={"TEST_KEY": "fixture-two"})))
+        assert await asyncio.to_thread(writing.wait, 10)
+        await agent.stop_mcp_server("notes")
+        release.set()
+        assert not (await save).json().get("error") and not live.mcp._servers
+
+
+async def test_a_calls_limit_counts_from_its_turn(live):
+    await live.connect_server(_NOTES)
+    handle = live.mcp._servers["notes"]
+    handle.called_at = 0.0
+    async with handle.read_lock:
+        call = asyncio.create_task(live.mcp.execute_mcp_tool("notes", "read_note", {}))
+        while not handle.called_at:
+            await asyncio.sleep(0.01)
+        handle.called_at = 0.0
+    assert "first" in (await call)["content"] and handle.called_at > 0
+
+
+@pytest.mark.parametrize("step", ["initialize", "tools/list"])
+async def test_a_server_that_only_talks_holds_up_no_other(live, step):
+    talker = dict(_NOTES, name="talker", command=[*_NOTES["command"], step], timeout=1)
+    async with asyncio.timeout(15):
+        assert await MCPReconnector(live.mcp, lambda: [talker, _NOTES]).sweep_once() == 1
+    assert list(live.mcp._servers) == ["notes"]
+
+
+@pytest.mark.parametrize("closing", ["a", "b"])
+@pytest.mark.parametrize("action", ["stop", "save"])
+async def test_a_folder_change_leaves_what_changed_meanwhile(live, agent, tmp_path, monkeypatch, action, closing):
+    configs = [dict(_NOTES, name=name, workspace_bound=True) for name in "ab"]
+    for cfg in configs:
+        assert await live.connect_server(cfg, root=tmp_path / "old") == 1
+    entered, release, close = asyncio.Event(), asyncio.Event(), live.mcp._close_handle
+
+    async def slow(handle):
+        if handle.name == closing and not entered.is_set():
+            entered.set()
+            await release.wait()
+        await close(handle)
+
+    monkeypatch.setattr(live.mcp, "_close_handle", slow)
+    change = asyncio.create_task(mcp_rebind.rebind_workspace_mcp_servers(tmp_path, executor=live))
+    await asyncio.wait_for(entered.wait(), 10)
+    restart = action == "save" and live.is_server_connected("b")  # as Settings does
+    await live.mcp.disconnect_server("b", edited=action == "save")
+    assert not restart or await live.connect_server(configs[1]) == 1
+    saved = live.mcp._servers.get("b")
+    release.set()
+    assert await change == 1 and live.mcp._servers.get("b") is saved and binding.get_bound_mcp_root() == tmp_path
+    assert await MCPReconnector(live.mcp, lambda: configs).sweep_once() == (action == "save" and not restart)
+
+
+async def test_folder_change_preserves_fixed_servers(live, tmp_path):
+    cfg = dict(_NOTES, trust="trusted", env={"TEST_KEY": "fixture-two"})
+    await live.connect_server(cfg)
+    before = live.mcp._servers["notes"]
+    assert await mcp_rebind.rebind_workspace_mcp_servers(tmp_path, executor=live) == 0
+    assert live.mcp._servers["notes"] is before and before.trust == "trusted"
+    assert "second" in (await live.mcp.execute_mcp_tool("notes", "read_note", {}))["content"]
+
+
+async def test_chat_test_closes_its_child(live, monkeypatch, caplog):
+    from kazma_core.agent.tool_registry import LocalToolRegistry
+
+    registry = LocalToolRegistry()
+    manager, children = live.mcp, []
+    connect = manager._connect_stdio
+
+    async def record(name, cfg):
+        count = await connect(name, cfg)
+        children.append(manager._servers[name].process)
+        return count
+
+    monkeypatch.setattr(manager, "_connect_stdio", record)
+    monkeypatch.setattr("kazma_core.mcp.manager.AsyncMCPManager", lambda: manager)
+    monkeypatch.setattr("kazma_core.mcp_servers_store.list_mcp_servers", lambda: [_NOTES])
+    probe = registry._tools["mcp_test_server"].func
+    assert (await probe("notes")).startswith("OK")
+    assert children[0].returncode is not None
+    with patch.object(manager, "shutdown", side_effect=OSError("private detail")):
+        await probe("notes")
+    assert "OSError" in caplog.text and "private detail" not in caplog.text
+
+
+async def test_a_chat_test_that_fails_alerts_nobody(alerts, monkeypatch):
+    from kazma_core.agent.tool_registry import LocalToolRegistry
+    broken = dict(_NOTES, command=["no-such-program-x"])
+    monkeypatch.setattr("kazma_core.mcp_servers_store.list_mcp_servers", lambda: [broken])
+    probe = LocalToolRegistry()._tools["mcp_test_server"].func
+    assert (await probe("notes")).startswith("Error") and not alerts
 
 
 # ── a workspace-bound server starts on the active workspace ─────────────

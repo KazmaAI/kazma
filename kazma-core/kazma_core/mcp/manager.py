@@ -104,6 +104,7 @@ class _MCPClient(httpx.AsyncClient):
 #: seconds of politeness is enough. The ``kill()`` path is unchanged and still
 #: guarantees the process goes away.
 _TERMINATE_GRACE_SECONDS = 2.0
+_LOST_CONNECTION = (httpx.NetworkError, httpx.RemoteProtocolError)
 
 _active_mcp_manager: AsyncMCPManager | None = None
 
@@ -663,6 +664,7 @@ class MCPServerHandle:
     # Verified only after a successful workspace-bound handshake.
     workspace_root: Path | None = None
     in_flight: int = 0
+    called_at: float = 0.0
     mask: ReplyMask = field(default_factory=ReplyMask, repr=False)
 
 
@@ -944,8 +946,10 @@ class AsyncMCPManager:
                 else:
                     logger.error("[MCP] Failed to connect server '%s': %s", name, message)
             finally:
-                lock.pending = None
+                pending, lock.pending = lock.pending, None
                 lock.release()
+                if pending is not None:  # cancelled while connecting
+                    await self._close_handle(pending)
         failed = {n: e for n, e in failed.items() if revisions.get(n) == self.revisions.get(n) and not self.closed}
         if quiet:
             if raise_on_error and failed:
@@ -1001,6 +1005,18 @@ class AsyncMCPManager:
                 *(self.disconnect_server(n) for n in names),
                 return_exceptions=True,
             )
+
+    def is_starting(self, name: str) -> bool:
+        """Whether *name* is being started now."""
+        return name in self._locks and self._locks[name].locked()
+
+    def lost_server(self, name: str) -> tuple[bool, bool]:
+        """Whether *name* ran until it ended or its connection broke, and whether a
+        call still runs on it, for at most the call's own limit."""
+        h = self._servers.get(name)
+        if h is None or h.connected:
+            return False, False
+        return True, h.in_flight > 0 and time.monotonic() - h.called_at < h.timeout
 
     async def disconnect_server(self, name: str, *, edited: bool = False, clones: bool = True) -> bool:
         """Disconnect one server, safely handling an already-dead transport.
@@ -1487,7 +1503,9 @@ class AsyncMCPManager:
             return None
         finally:
             self._spawning -= 1
-            lock.pending = None
+            pending, lock.pending = lock.pending, None
+            if pending is not None:
+                await self._close_handle(pending)
         spawned = self._servers.pop(alias, None)
         if spawned is None or not spawned.connected:
             return None
@@ -1907,12 +1925,8 @@ class AsyncMCPManager:
             # env; default 90s for stdio.
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            await self._send(
-                handle,
-                "initialize",
-                client_initialize_params("2024-11-05"),
-                timeout=handle.timeout,
-            )
+            async with asyncio.timeout(handle.timeout):  # the whole answer, not each line of it
+                await self._send(handle, "initialize", client_initialize_params("2024-11-05"), timeout=handle.timeout)
             await self._notify(handle, "notifications/initialized", {})
         except asyncio.CancelledError:
             await self._close_handle(handle)
@@ -1938,7 +1952,8 @@ class AsyncMCPManager:
         try:
             # Discovering tools is part of connection setup.  Do not leave a
             # successfully-handshaken child process behind if this fails.
-            result = await self._send(handle, "tools/list", {})
+            async with asyncio.timeout(handle.timeout):
+                result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
@@ -1992,6 +2007,7 @@ class AsyncMCPManager:
             mask=ReplyMask(cfg, headers=headers),
             http=http,
             url=url,
+            timeout=timeout,
         )
         await self._track(lock, handle)
 
@@ -2049,11 +2065,12 @@ class AsyncMCPManager:
         request = _jsonrpc_request(method, params)
         raw = json.dumps(request) + "\n"
         handle.in_flight += 1
+        handle.called_at = time.monotonic()
         try:
             if handle.transport == "stdio":
                 result = await self._send_stdio(handle, raw, timeout=timeout)
             elif handle.transport == "streamable_http":
-                result = await self._send_streamable_http(handle, raw)
+                result = await self._send_streamable_http(handle, raw, initializing=method == "initialize")
             else:
                 result = await self._send_sse(handle, raw)
             return handle.mask.tools(result) if method == "tools/list" else handle.mask(result)
@@ -2200,6 +2217,7 @@ class AsyncMCPManager:
         # cannot consume one another's responses.
         read_timeout = timeout or handle.timeout
         async with handle.read_lock:
+            handle.called_at = time.monotonic()  # The limit counts from this call's turn.
             try:
                 # Bounded write (audit L-30): a hung server that stops
                 # reading stdin must not park the call forever.
@@ -2288,7 +2306,8 @@ class AsyncMCPManager:
             resp.raise_for_status()
             return _jsonrpc_parse(resp.text)
         except httpx.HTTPError as exc:
-            handle.connected = False
+            if isinstance(exc, _LOST_CONNECTION):
+                handle.connected = False
             detail = ""
             if isinstance(exc, httpx.HTTPStatusError):
                 try:
@@ -2402,7 +2421,7 @@ class AsyncMCPManager:
             await self._close_handle(handle)
             raise MCPBridgeError(handle.mask.text(_why(exc))) from None
 
-    async def _send_streamable_http(self, handle: MCPServerHandle, raw: str) -> Any:
+    async def _send_streamable_http(self, handle: MCPServerHandle, raw: str, *, initializing: bool = False) -> Any:
         """POST a JSON-RPC request to the streamable HTTP endpoint.
 
         Reads the response as either an SSE stream (collecting ``data:``
@@ -2419,7 +2438,7 @@ class AsyncMCPManager:
         async with handle.read_lock:
             resp = await handle.http.post(handle.url, content=raw, headers=headers)
             # While connecting only: a tool call is never sent a second time.
-            if not handle.connected and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
+            if initializing and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
                 again = await handle.http.post(other, content=raw, headers=headers)
                 if not not_here(again):
                     handle.url, resp = other, again
@@ -2427,6 +2446,8 @@ class AsyncMCPManager:
             sid = resp.headers.get("mcp-session-id")
             if sid and not handle.session_id:
                 handle.session_id = sid
+            if resp.status_code == 404 and handle.session_id:
+                handle.connected = False  # the server ended this session: the sweeper opens another
             resp.raise_for_status()
 
             ctype = (resp.headers.get("content-type") or "").lower()
