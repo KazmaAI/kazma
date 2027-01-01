@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.atomic_files import read_shared_text
+from kazma_core.backup.copy_window import SWEEP_MINUTES
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ STATE_ENV = "KAZMA_GUARD_STATE_FILE"
 STALE_AFTER_S = 300.0
 
 _lock = threading.Lock()
-_state = {"confirmed": False, "gone": False}
+_state: dict[str, Any] = {"confirmed": False, "gone": False, "suspect": False, "last": None}
 
 
 def _supervisor_status(now: float | None = None) -> dict[str, Any] | None:
@@ -62,11 +63,14 @@ def _supervisor_status(now: float | None = None) -> dict[str, Any] | None:
 
 def check_supervisor() -> None:
     """One check. Pages when the guard that started this server is gone."""
-    status = _supervisor_status()
+    now = time.time()
+    status = _supervisor_status(now)
     if status is None:
         return
     age = status["heartbeat_age_s"]
     with _lock:
+        last, _state["last"] = _state["last"], now
+        watching = last is not None and 0 <= now - last <= 2 * SWEEP_MINUTES * 60
         if status["supervised"]:
             if _state["gone"]:
                 logger.warning(
@@ -81,7 +85,12 @@ def check_supervisor() -> None:
                     status["guard_pid"], age,
                 )
             _state["confirmed"] = True
-            _state["gone"] = False
+            _state["gone"] = _state["suspect"] = False
+            return
+        # A beat from before this start, or before the PC slept, does not say
+        # who is watching now: the next look decides, however late it comes.
+        if not watching and not _state["suspect"]:
+            _state["suspect"] = True
             return
         _state["gone"] = True
     since = "no heartbeat on record" if age is None else f"no heartbeat for {int(age // 60)} min"
@@ -146,4 +155,4 @@ def request_guard_reload(reason: str) -> bool:
 
 def _reset_for_tests() -> None:
     with _lock:
-        _state.update(confirmed=False, gone=False)
+        _state.update(confirmed=False, gone=False, suspect=False, last=None)

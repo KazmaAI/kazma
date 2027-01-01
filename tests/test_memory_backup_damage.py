@@ -2,83 +2,31 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from kazma_core import paths
 from kazma_core.db import sqlite_session
-from kazma_core.documents import backup as documents
-from kazma_core.memory import backup, forget, fts_health, quality_watch, task_queue as tq, worker_bootstrap
+from kazma_core.memory import backup, forget, fts_health, worker_bootstrap
 from kazma_ui import i18n
 from tests.test_memory_backups_page import _client
+from tests.test_memory_index_rebuild import FACTS, FOUND, NEW, _copies, _count, _damage, nights  # noqa: F401
 from tests.test_memory_queue_retries import mem  # noqa: F401
-from tests.test_native_backup_parts import _queue
 
-FACTS, FOUND = 300, "SELECT COUNT(*) FROM beliefs_fts WHERE beliefs_fts MATCH 'thing'"
-
-
-@pytest.fixture()
-def nights(mem):  # noqa: F811
-    """A made-up memory, its six-hourly job on a clock that moves, and what the person was told."""
-    mem.db.executemany(
-        "INSERT INTO beliefs (id, tenant_id, subject, predicate, predicate_type, object, confidence,"
-        " structural_importance, valid_from, ingested_at) VALUES (?, 'default', ?, 'likes', 'set', ?, 0.9, 1, 1, 1)",
-        [(f"b{i}", f"person{i}", f"thing {i} شيء") for i in range(FACTS)])
-    mem.db.commit()
-    clock, told = SimpleNamespace(time=lambda: clock.now, monotonic=time.monotonic, now=1_797_962_400.0), []
-    for module, name, value in ((backup, "time", clock), (quality_watch, "time", clock),
-                                (documents, "perform_document_backup", lambda **_: {"ok": True}),
-                                (quality_watch.ops_alerts, "alert", lambda key, title, words="", **_: told.append((key, words)))):
-        mem.mp.setattr(module, name, value)
-    attempt = _queue(mem)
-
-    def run(times=1):
-        for _ in range(times):
-            clock.now += 6 * 3600
-            assert tq.enqueue_task("native_backup", {})
-            status = attempt()["status"]
-            mem.ops.executescript("DELETE FROM memory_task_queue")
-            for path in _copies(int(clock.now)):
-                os.utime(path, (clock.now, clock.now))
-        return status
-
-    live = Path(paths.primary_memory_db())
-    return SimpleNamespace(mp=mem.mp, run=run, told=told, keys=lambda: [key for key, _ in told], clock=clock, live=live)
-
-
-def _copies(stamp="*") -> list[Path]:
-    return sorted(paths.backups_dir().glob(f"memory_state_{stamp}.db"), reverse=True)
-
-
-def _count(path, sql="SELECT COUNT(*) FROM beliefs WHERE predicate = 'likes'"):
-    with closing(sqlite3.connect(path)) as conn:
-        return conn.execute(sql).fetchone()[0]
+WAY = ("page.health_title", "page.backups_title", "page.backups_show", "console.restore")
 
 
 def _restore(copy: Path):
     return _client().post("/api/system/memory/restore", json={"backup_name": copy.name})
 
 
-def _damage(path, what: str) -> None:
-    with closing(sqlite3.connect(path)) as conn:
-        pages = dict(conn.execute("SELECT name, rootpage FROM sqlite_master"))
-        if what in ("index", "shared"):  # its own data, inside whole pages
-            conn.execute("UPDATE beliefs_fts_data SET block = zeroblob(length(block)) WHERE id > 10")
-        if what == "shared":  # and a table of the index begins at the facts' own page
-            conn.execute("PRAGMA writable_schema = ON")
-            conn.execute("UPDATE sqlite_master SET rootpage = ? WHERE name = 'beliefs_fts_docsize'", (pages["beliefs"],))
-        conn.commit()
-        assert conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
-    if page := {"facts": pages["beliefs"], "index page": pages["beliefs_fts_data"], "header": 1}.get(what):
-        with open(path, "r+b") as file:
-            file.seek((page - 1) * 4096)
-            file.write(b"\xff" * 4096)
+def _names_the_way(words: str, copy: Path) -> bool:
+    """Whether *words* say, in both languages, the day of *copy* and where its Restore button is."""
+    day = time.strftime("%Y-%m-%d", time.gmtime(copy.stat().st_mtime))
+    return words.count(day) == 2 and all(i18n.t(f"memory.{name}", lang) in words for name in WAY for lang in ("en", "ar"))
 
 
 def test_a_damaged_index_is_rebuilt_and_its_copies_are_good_ones(nights):
@@ -97,10 +45,57 @@ def test_a_damaged_index_is_rebuilt_and_its_copies_are_good_ones(nights):
     assert _restore(_copies()[0]).json()["forgets_applied"] == 1 and _count(nights.live) == FACTS - 1
 
 
-def test_an_index_that_can_not_be_rebuilt_is_said_once(nights):
-    _damage(nights.live, "index page")
+@pytest.mark.parametrize("what", ["index page", "version"])
+def test_an_index_that_can_not_be_rebuilt_is_said_once(nights, what):
+    _damage(nights.live, what)
     assert nights.run(12) == "completed" and nights.keys() == ["memory.index_damaged"]
+    assert "No copy here has a whole index" in nights.told[0][1] and "فهرسها سليم" in nights.told[0][1]
     assert len(_copies()) == 10 and _restore(_copies()[0]).status_code == 200 and _count(nights.live) == FACTS
+
+
+def test_the_last_copy_with_a_whole_index_stays_and_cures_it(nights):
+    def save():
+        with closing(sqlite3.connect(nights.live)) as conn:
+            conn.execute(NEW, ("new", "someone", "one more thing"))
+            conn.commit()
+
+    nights.run(3)
+    whole, look, opened = _copies()[0], sqlite_session.connect_read_only, []
+    _damage(nights.live, "index page")
+    pytest.raises(sqlite3.DatabaseError, save)
+    assert nights.run(20) == "completed" and nights.keys() == ["memory.index_damaged"]
+    words = nights.told[0][1]
+    assert _names_the_way(words, whole) and "new memories may not be saved" in words and "لا تُحفظ الذكريات الجديدة" in words
+
+    def held(path, **kw):
+        opened.append(Path(path))
+        if opened[-1] == whole:
+            raise sqlite3.OperationalError("unable to open database file")
+        return look(path, **kw)
+
+    with nights.mp.context() as patch:
+        patch.setattr(sqlite_session, "connect_read_only", held)
+        nights.run()  # another program holds the copy at the moment: it is no reason to remove it
+    assert set(opened) & {*_copies()} == {whole, _copies()[0]}  # the others are known: not read again
+    assert nights.run(7) == "completed" and len(_copies()) == 11 and _copies()[-1] == whole
+    assert _restore(whole).status_code == 200 and save() is None and _count(nights.live, FOUND) == FACTS + 1
+    assert nights.run() == "completed" and nights.keys()[-1] == "memory.index_rebuilt"
+
+
+@pytest.mark.parametrize(("why", "kept"), [(sqlite3.NotSupportedError, 12), (sqlite3.OperationalError, 22)])
+def test_copies_that_can_not_be_judged_do_not_fill_the_drive(nights, why, kept):
+    """By a SQLite before 3.37, or on a drive that fails for days. The newest copy that restores and the whole one stay in both cases."""
+    def judge(conn):
+        if fts_health.complaints(conn, "(1)"):
+            raise why("can't tell")
+        return fts_health.WHOLE
+
+    nights.run()
+    _damage(nights.live, "index page")
+    nights.run()
+    good = _copies()
+    nights.mp.setattr(backup, "condition", judge)
+    assert nights.run(24) == "pending" and len(_copies()) == kept and _copies()[-2:] == good
 
 
 def test_twelve_nights_with_damaged_memories(nights):
@@ -110,9 +105,8 @@ def test_twelve_nights_with_damaged_memories(nights):
     for _ in range(12):
         assert nights.run(4) == "incomplete" and _copies() == good
     assert nights.keys() == ["memory.file_damaged"] * 12
-    words, names = nights.told[0][1], ("page.health_title", "page.backups_title", "page.backups_show", "console.restore")
-    assert all(i18n.t(f"memory.{name}", lang) in words for name in names for lang in ("en", "ar"))
-    assert time.strftime("%Y-%m-%d", time.gmtime(good[0].stat().st_mtime)) in words
+    words = nights.told[0][1]
+    assert _names_the_way(words, good[0])
     nights.clock.now += 60
     assert _client().post("/api/system/memory/backup").json()["message"] in words
     assert _client().get("/api/system/memory/backups").json()["backups"][0]["name"] == good[0].name
@@ -120,10 +114,14 @@ def test_twelve_nights_with_damaged_memories(nights):
     assert nights.run() == "completed" and nights.keys()[-1] == "memory.file_whole"
 
 
-@pytest.mark.parametrize("what", ["shared", "header"])
+@pytest.mark.parametrize("what", ["shared", "header", "names"])
 def test_a_file_damaged_otherwise_is_left_alone(nights, what):
     nights.run()
     _damage(nights.live, what)  # a rebuild of an index that shares a page with the facts would empty them
+    if what == "names":
+        with closing(sqlite3.connect(nights.live)) as conn:
+            conn.executescript("PRAGMA writable_schema = ON;"
+                               "UPDATE sqlite_master SET name = CAST(X'A8A8' AS TEXT), sql = 'x' WHERE name = 'idx_beliefs_uid'")
     before = nights.live.read_bytes()
     assert nights.run() == "incomplete" and nights.keys() == ["memory.file_damaged"]
     assert nights.live.read_bytes() == before and len(_copies()) == 1
@@ -149,15 +147,6 @@ def test_a_copy_damaged_alone_goes_unless_something_can_not_be_read(nights, held
     nights.mp.setattr(backup, "_backup_one", lambda *at: copy(*at) and not (at[0] == nights.live and _damage(at[1], "facts")))
     nights.mp.setattr(sqlite_session, "connect_read_only", open_)
     assert nights.run() == "pending" and nights.told == [] and len(_copies()) == bool(held)
-
-
-def test_what_sqlite_can_not_tell_is_no_damage():
-    def look(said, *tables):
-        return backup._condition(SimpleNamespace(execute=lambda sql: tables if "table_list" in sql else [(said,)]))
-
-    pytest.raises(sqlite3.OperationalError, look, "Tree 5 page 9: unable to get the page. error code=266")
-    pytest.raises(sqlite3.NotSupportedError, look, "malformed inverted index")  # before SQLite 3.37
-    assert look("unable to validate the inverted index", ("main", "beliefs_fts", "virtual")) == backup.WHOLE
 
 
 def test_a_healthy_run_looks_once_and_again_when_it_cleans_up(nights):

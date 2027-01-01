@@ -13,7 +13,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["complaints", "fts_drift_check", "rebuild_damaged"]
+__all__ = ["DAMAGED", "INDEX", "WHOLE", "complaints", "condition", "fts_drift_check", "rebuild_damaged"]
+
+#: What a look at a memory file finds. INDEX: every memory is whole, only the search index is damaged.
+WHOLE, INDEX, DAMAGED = "whole", "index", "damaged"
 
 #: The live memory's indexes last seen damaged and not cured: they count right and find nothing.
 _damaged: set[str] = set()
@@ -24,7 +27,8 @@ def complaints(conn: sqlite3.Connection, what: str) -> list[str]:
     try:
         said = [str(row[0]) for row in conn.execute(f"PRAGMA quick_check{what}") if row[0] != "ok"]
     except sqlite3.DatabaseError as exc:
-        if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_CORRUPT:
+        # A damaged index can also say that it has an unknown version: no error code tells that.
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_CORRUPT and "fts5 file format" not in str(exc):
             raise
         return [str(exc)]
     if any("unable to get the page" in line or "failed to get page" in line for line in said):
@@ -32,13 +36,36 @@ def complaints(conn: sqlite3.Connection, what: str) -> list[str]:
     return said
 
 
-def rebuild_damaged() -> bool | None:
+def condition(conn: sqlite3.Connection) -> str:
+    """WHOLE, INDEX or DAMAGED. A whole memory is read once; the tables are asked one by one only
+    when something is wrong. Raises when that can't be told now, or by this SQLite (before 3.37)."""
+    if not complaints(conn, "(1)"):
+        return WHOLE
+    kinds = [(row[1], row[2]) for row in conn.execute("PRAGMA table_list") if row[0] == "main"]
+    if not kinds:
+        raise sqlite3.NotSupportedError("this SQLite does not say which table is damaged")
+    # An index that shares a page with a real table is no INDEX: its rebuild would empty that table.
+    twice = "SELECT 1 FROM sqlite_master WHERE rootpage > 0 GROUP BY rootpage HAVING COUNT(*) > 1"
+    shared = any(conn.execute(twice)) or any("reference to page" in said for said in complaints(conn, "(100000)"))
+    if shared or any(complaints(conn, f'("{name}")') for name, kind in kinds if kind == "table"):
+        return DAMAGED
+    index = [said for name, kind in kinds if kind in ("virtual", "shadow") for said in complaints(conn, f'("{name}")')]
+    if index and all("unable to validate" in said for said in index):
+        return WHOLE  # SQLite 3.44 can't check the index of a file opened for reading
+    return INDEX if index else DAMAGED
+
+
+def rebuild_damaged(found: str | None = INDEX) -> bool | None:
     """Rebuild the live memory's damaged search indexes: None when none is, else whether all are whole now. Both
-    looks only read, the rebuild alone holds the write lock. The six-hourly pass tries again what stays damaged."""
+    looks only read, the rebuild alone holds the write lock. The six-hourly pass tries again what stays damaged.
+    *found*: the :func:`condition` of the memory. Unless it is INDEX nothing is rebuilt, by that pass either."""
     from kazma_core.config_store import apply_sqlite_pragmas
     from kazma_core.db.sqlite_session import connect_read_only
     from kazma_core.paths import primary_memory_db
 
+    if found != INDEX:
+        _damaged.clear()
+        return None
     try:
         for rebuilt in (False, True):
             with closing(connect_read_only(primary_memory_db())) as conn:
@@ -91,7 +118,12 @@ def fts_drift_check(conn: sqlite3.Connection, *, auto_heal: bool = True, every: 
             entry: dict[str, Any] = {"base": b, "fts": f, "delta": b - f}
             if entry["delta"] != 0:
                 out["drift"] = True
-            if (entry["delta"] != 0 or every or fts in _damaged) and auto_heal and b > 0:
+            if auto_heal and (every or fts in _damaged or (entry["delta"] != 0 and b > 0)):
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                # Again under the write lock: others wrote until now. Not after the rebuild: one that emptied
+                # the memories (a page the index shares with them) would find none missing.
+                b = int(conn.execute(f"SELECT COUNT(*) FROM {base}").fetchone()[0])
                 conn.execute(f"INSERT INTO {fts}({fts}) VALUES('rebuild')")
                 f2 = _fts_indexed_count(conn, fts)
                 entry["healed_to"] = f2

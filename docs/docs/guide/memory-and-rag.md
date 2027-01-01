@@ -700,13 +700,15 @@ A forgotten memory stays forgotten: nothing that rebuilds memory from your
 chat history brings it back.
 
 **Rewinding a chat rewinds what Kazma remembers of it.** `/undo`, `/edit`,
-restoring an earlier point in Time Travel and aborting a turn take the
-rewound turns out of memory as well -- the memory of each and the facts it
-taught -- so the old answer cannot come back as something Kazma "remembers".
+restoring an earlier point in Time Travel and aborting an open turn ask
+Kazma to forget those turns and the facts learned from them. Kazma tells
+you if forgetting will take a few minutes or if you need to forget the
+turns yourself on the **Memory** page.
 A fork starts a new chat and leaves the original's memory as it is.
 
 **What Forget cannot reach.** Copies made before you forgot keep it until
-they are replaced: the memory backups (ten, one every six hours), Kazma's
+they are replaced: the memory backups (ten, one every six hours; while memory is damaged
+its last whole one stays longer), Kazma's
 full backups (seven), the offsite backups (up to twelve monthly), the backup
 copy in a folder you chose (Settings, Backup: the newest copies kept there),
 the memory export written every six hours, Kazma's Postgres dumps (three unless you change the count,
@@ -1267,10 +1269,10 @@ Five problems page once each, and once more when they are over:
 | The model's reading of turns is failing | Three deep passes failed since the last that worked, the first ten minutes back or more |
 | Recall cannot search by meaning | At least 8 in 10 of the last twenty recalls degraded or failed (only the last six hours count, and at least ten recalls are needed) |
 | Recall is slow | The slowest of the last twenty recalls took over 8 seconds (all twenty within six hours) |
-| Memory's search index is damaged | A copy of memory showed it, and Kazma could not rebuild the index. The copy holds every memory and restores |
+| Memory's search index is damaged | A copy of memory showed it, and Kazma could not rebuild the index. The copy holds every memory and restores, but new memories may not be saved until a copy with a whole index is back |
 | Memory's file is damaged | A copy of memory showed damaged memories. It pages again each day, with the day of the last whole copy |
 
-Damaged copies go, the last whole one stays: **Health and maintenance**, **Backups and upkeep**, **Show backups**, **Restore**.
+Damaged copies go. The newest copy that restores and the newest with a whole index stay, whatever their age: **Health and maintenance**, **Backups and upkeep**, **Show backups**, **Restore**.
 
 While the first is open, a deep pass given up on does not page again.
 

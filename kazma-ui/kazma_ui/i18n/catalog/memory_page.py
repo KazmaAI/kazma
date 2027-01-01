@@ -587,10 +587,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "كل الذكريات في النسخة. كان فهرس البحث في الذاكرة تالفًا، وقد أعادت كاظمه بناءه.",
     },
     "memory.page.backup_index_damaged": {
-        "en": "Every memory is in the copy. Memory's search index is damaged and Kazma could not rebuild it: a search can "
-              "miss memories. Kazma tries again every 6 hours. Restoring a copy from before the damage also cures it.",
-        "ar": "كل الذكريات في النسخة. فهرس البحث في الذاكرة تالف وتعذّر على كاظمه إعادة بنائه، فقد يفوّت البحث بعض "
-              "الذكريات. تعيد كاظمه المحاولة كل 6 ساعات. واستعادة نسخة تسبق التلف تصلحه أيضًا.",
+        "en": "Every memory is in the copy. Memory's search index is damaged and Kazma could not rebuild it: a search can miss "
+              "memories, and new memories may not be saved. Kazma keeps the last copy with a whole index, made {day}. To go back "
+              "to it: open Memory, Health and maintenance, Backups and upkeep, Show backups, and press Restore beside that copy.",
+        "ar": "كل الذكريات في النسخة. فهرس البحث في الذاكرة تالف وتعذّر على كاظمه إعادة بنائه، فقد يفوّت البحث بعض الذكريات، "
+              "وقد لا تُحفظ الذكريات الجديدة. تحتفظ كاظمه بآخر نسخة فهرسها سليم، وقد أُنشئت في {day}. للعودة إليها، افتح الذاكرة، "
+              "ثم الصحة والصيانة، ثم النسخ الاحتياطية والصيانة، ثم اعرض النسخ، واضغط استعادة بجانب تلك النسخة.",
+    },
+    "memory.page.backup_index_none_whole": {
+        "en": "Every memory is in the copy. Memory's search index is damaged and Kazma could not rebuild it: a search can miss "
+              "memories, and new memories may not be saved. No copy here has a whole index. An earlier full backup may have one: "
+              "see Settings, Backup.",
+        "ar": "كل الذكريات في النسخة. فهرس البحث في الذاكرة تالف وتعذّر على كاظمه إعادة بنائه، فقد يفوّت البحث بعض الذكريات، "
+              "وقد لا تُحفظ الذكريات الجديدة. لا توجد هنا نسخة فهرسها سليم. قد تجد واحدة في نسخة احتياطية كاملة سابقة: "
+              "انظر الإعدادات، ثم النسخ الاحتياطي.",
     },
     "memory.page.backup_file_damaged": {
         "en": "Memory's file is damaged. Kazma keeps the last whole copy, made {day}. To go back to it: open Memory, "
