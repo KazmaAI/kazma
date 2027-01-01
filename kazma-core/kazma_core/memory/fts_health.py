@@ -103,10 +103,10 @@ _FTS_PAIRS: tuple[tuple[str, str], ...] = (
 )
 
 
-def fts_drift_check(conn: sqlite3.Connection, *, auto_heal: bool = True) -> dict[str, Any]:
+def fts_drift_check(conn: sqlite3.Connection, *, auto_heal: bool = True, every: bool = False) -> dict[str, Any]:
     """Compare base vs FTS row counts for beliefs/episodes/entities.
 
-    Returns per-table stats; when ``auto_heal`` and a delta or known damage exists, runs the
+    Returns per-table stats; when ``auto_heal`` and a delta or known damage exists (or *every*), runs the
     standard ``INSERT INTO <fts>(<fts>) VALUES('rebuild')`` (full reindex —
     bounded by table size, run from the 6h macro-sleep sweep).
     """
@@ -118,7 +118,7 @@ def fts_drift_check(conn: sqlite3.Connection, *, auto_heal: bool = True) -> dict
             entry: dict[str, Any] = {"base": b, "fts": f, "delta": b - f}
             if entry["delta"] != 0:
                 out["drift"] = True
-            if auto_heal and (fts in _damaged or (entry["delta"] != 0 and b > 0)):
+            if auto_heal and (every or fts in _damaged or (entry["delta"] != 0 and b > 0)):
                 if not conn.in_transaction:
                     conn.execute("BEGIN IMMEDIATE")
                 # Again under the write lock: others wrote until now. Not after the rebuild: one that emptied

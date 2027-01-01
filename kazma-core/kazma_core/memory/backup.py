@@ -24,7 +24,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
-from kazma_core.memory.fts_health import INDEX, WHOLE, condition, rebuild_damaged
+from kazma_core.memory.fts_health import DAMAGED, INDEX, WHOLE, condition
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,8 @@ __all__ = ["perform_native_backups", "prune_old_backups", "backup_one", "restore
 # Default retention: keep the most recent N backups per database.
 _DEFAULT_RETENTION = 10
 
-_found: dict[str, str] = {}  # the last look's answer by file name (fts_health.condition): a look reads the whole file
+UNREAD = "unread"  # beside fts_health's three answers: this copy can't be read at the moment
+_found: dict[str, str] = {}  # the last look's answer by file name: a look reads the whole file
 
 
 def backup_one(src_path: Path, dest_path: Path) -> bool:
@@ -75,6 +76,9 @@ class _BackupResult(list[Path]):
         self.failed: list[str] = []
         self.absent: list[str] = []
         self.copied: dict[str, str] = {}
+        self.found: str | None = None  # WHOLE, INDEX or DAMAGED: the live memory; None: it could not tell
+        self.index_rebuilt: bool | None = False
+        self.last_whole = ""  # when the copy was made that cures what is damaged
 
     @property
     def outcome(self) -> str:
@@ -92,6 +96,12 @@ class _BackupResult(list[Path]):
 
     @property
     def message_key(self) -> str:
+        if self.found == DAMAGED:
+            return "memory.page.backup_file_damaged" if self.last_whole else "memory.page.backup_none_whole"
+        if self.found == INDEX:
+            if self.index_rebuilt:
+                return "memory.page.backup_index_rebuilt"
+            return "memory.page.backup_index_damaged" if self.last_whole else "memory.page.backup_index_none_whole"
         if self.status == "success":
             return "memory.page.backup_made"
         if self.status == "skipped":
@@ -109,6 +119,69 @@ def _restorable(path: Path) -> bool:
     return is_memory_backup_name(path.name) and not path.is_symlink() and bool(_memory_backup_bytes(path, whole=True))
 
 
+def known_damaged(name: str) -> bool:
+    """Whether the last look at the copy *name* found damaged memories. Reads no file."""
+    return _found.get(name) == DAMAGED
+
+
+def _copies() -> list[Path]:
+    """Memory's copies, the newest first."""
+    from kazma_core.paths import backups_dir
+
+    copies = [path for path in backups_dir().glob("*_*.db") if is_memory_backup_name(path.name)]
+    return sorted(copies, key=lambda path: _memory_backup_stamp(path.name) or 0, reverse=True)
+
+
+def _keepers(copies: list[Path]) -> tuple[Path | None, Path | None, list[Path]]:
+    """Of *copies*, the newest first: the newest that restores, the newest WHOLE one (a memory with a damaged index may
+    take nothing new) and, before that one, what can't be read now: it may be it. A known INDEX isn't read again."""
+    first, unread = None, []
+    for path in copies:
+        damaged = known_damaged(path.name)
+        if _found.get(path.name) == INDEX or _restorable(path):
+            first = first or path
+            if _found.get(path.name) != INDEX:
+                return first, path, unread
+        elif damaged:
+            _found[path.name] = DAMAGED  # also when it can't be read now
+        elif _found.get(path.name) == UNREAD:
+            unread.append(path)
+    return first, None, unread
+
+
+def _made(copy: Path | None) -> str:
+    """The day and time the page shows for *copy*."""
+    from datetime import datetime
+
+    from kazma_core.cron.scheduler import resolve_cron_zone
+
+    return f"{datetime.fromtimestamp(copy.stat().st_mtime, resolve_cron_zone()[0]):%Y-%m-%d %H:%M}" if copy else ""
+
+
+def _after_a_bad_copy(dest: Path, written: _BackupResult) -> None:
+    """Look at the live memory too, and when it is damaged at the newest whole copy. A damaged *dest* goes once the
+    live memory was read, older damaged copies only when a whole one is there. What can't be read now stays."""
+    from kazma_core.paths import primary_memory_db
+
+    live, gone = Path(primary_memory_db()), [dest]
+    readable = _memory_backup_bytes(live, whole=known_damaged(dest.name), live=True)
+    if known_damaged(live.name):
+        written.found = DAMAGED
+        copies = _copies()
+        good = _keepers([copy for copy in copies if not known_damaged(copy.name)])[1]
+        written.last_whole = _made(good)
+        if good:
+            gone = copies[:copies.index(good)]
+    elif not readable:
+        return
+    for path in [p for p in gone if known_damaged(p.name)]:
+        try:
+            path.unlink(missing_ok=True)
+            _found.pop(path.name, None)
+        except OSError as exc:
+            logger.warning("[backup] a damaged memory copy stays, marked on the Memory page: %s", type(exc).__name__)
+
+
 def saved_memory_available(name: str) -> bool:
     """Check a previous attempt's restore point before finishing the job."""
     path = memory_backup_path(name)
@@ -120,7 +193,7 @@ def perform_native_backups(*, retention: int = _DEFAULT_RETENTION, pending: list
     """Back up both V2 memory databases to the backups directory.
 
     Args:
-        retention: Keep this many recent backups per DB and always the newest restorable memory.
+        retention: Keep this many recent backups per DB and always what :func:`_keepers` names of memory's.
         pending: On retry, only copy the database names in the last result's failed list.
         copied: Names already saved and checked by this job.
 
@@ -128,6 +201,7 @@ def perform_native_backups(*, retention: int = _DEFAULT_RETENTION, pending: list
         List of backup file paths actually written (empty if a DB file
         does not exist yet — e.g. before first use).
     """
+    from kazma_core.memory.fts_health import rebuild_damaged
     from kazma_core.paths import backups_dir, memory_ops_db, primary_memory_db
 
     out_dir = backups_dir()
@@ -150,18 +224,27 @@ def perform_native_backups(*, retention: int = _DEFAULT_RETENTION, pending: list
         dest = out_dir / f"{db_path.stem}_{timestamp}.db"
         if not _backup_one(db_path, dest):
             written.failed.append(name)
+            if name == "memory_state":
+                _after_a_bad_copy(dest, written)
         elif name == "memory_state" and not _restorable(dest):
             logger.warning("[backup] memory copy did not pass the restore check")
             written.failed.append(name)
+            _after_a_bad_copy(dest, written)
         else:
+            if name == "memory_state":
+                written.found = _found.get(dest.name, WHOLE)
             written.append(dest)
             written.copied[name] = dest.name
             logger.info("[backup] %s → %s", db_path.name, dest.name)
-        if name == "memory_state":
-            rebuild_damaged(_found.get(dest.name))  # an index that was: the job's next try makes a whole copy
 
     if written:
         prune_old_backups(retention=retention)
+    if pending is None or "memory_state" in pending:
+        written.index_rebuilt = rebuild_damaged(written.found)
+    if written.found == INDEX and written.index_rebuilt is None:
+        written.found = WHOLE  # the memory's own index is whole: only this copy's is damaged
+    elif written.found == INDEX and not written.index_rebuilt:
+        written.last_whole = _made(_keepers(_copies())[1])
     return written
 
 
@@ -199,9 +282,12 @@ def prune_old_backups(*, retention: int = _DEFAULT_RETENTION) -> int:
             continue
         # Sort by mtime descending; keep newest `retention`, delete the rest
         files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        protected = next((p for p in files if _found.get(p.name) != INDEX and _restorable(p)), None) if prefix == state else None
+        first, whole, unread = _keepers(_copies()) if prefix == state else (None, None, [])
+        unread = [path for path in unread if path not in files[:retention]]
+        if len(unread) > retention:  # the whole one may be the newest of them, or among the oldest
+            unread = unread[:retention - retention // 2] + unread[len(unread) - retention // 2:]
         for stale in files[retention:]:
-            if stale == protected:
+            if stale in (first, whole, *unread):
                 continue
             try:
                 stale.unlink()
@@ -288,24 +374,32 @@ def memory_backup_path(name: str) -> Path | None:
     return Path(backups_dir()) / f"{_memory_backup_prefix()}_{stamp}.db"
 
 
-def _memory_backup_bytes(path: Path, *, whole: bool = False) -> int:
+def _memory_backup_bytes(path: Path, *, whole: bool = False, live: bool = False) -> int:
     """Size of the SQLite pages to copy, or zero for an unreadable or unrelated file.
-    With *whole*, zero for a damaged page too (every page is read)."""
+    With *whole*, zero for damaged memories too (every page is read). *live*: the memory in use, writers go on."""
     from contextlib import closing
     from kazma_core.db.sqlite_session import connect_read_only
 
-    if whole:
-        _found.pop(path.name, None)
+    size, found = 0, None
     try:
-        with closing(connect_read_only(path, snapshot=True)) as conn:
+        with closing(connect_read_only(path, snapshot=not live)) as conn:
             names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            if _MEMORY_TABLES <= names and whole:
-                _found[path.name] = found = condition(conn)
-            if _MEMORY_TABLES <= names and (not whole or found == WHOLE):
-                return conn.execute("PRAGMA page_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
-    except (OSError, ValueError, sqlite3.Error):
-        return 0
-    return 0
+            if _MEMORY_TABLES <= names:
+                found = condition(conn) if whole else None
+                size = conn.execute("PRAGMA page_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        # Locked, missing or out of reach says nothing about the file; these do (a broken schema names what is no text).
+        broken = getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+        if broken or isinstance(exc, UnicodeDecodeError):
+            found = DAMAGED
+        elif not isinstance(exc, sqlite3.NotSupportedError):  # that SQLite can never tell: such copies would pile up
+            found = UNREAD
+    # In one step: another run at the same time reads the answer before or this one, never none.
+    if found == DAMAGED or (found and (whole or live)):
+        _found[path.name] = found
+    elif whole or live:
+        _found.pop(path.name, None)
+    return 0 if found in (DAMAGED, UNREAD) else size
 
 
 class ForgetsPending(RuntimeError):
@@ -461,6 +555,7 @@ def _prepare_and_copy(src: Path, live: Path, needed: int) -> tuple[int, bool]:
     from kazma_core.data_folder import _free_bytes
     from kazma_core.db.sqlite_snapshot import snapshot_copy
     from kazma_core.memory import forget
+    from kazma_core.memory.fts_health import fts_drift_check
     from kazma_core.security.file_access import restrict_to_owner
 
     folder = _private_folder()
@@ -488,6 +583,10 @@ def _prepare_and_copy(src: Path, live: Path, needed: int) -> tuple[int, bool]:
                 conn.row_factory = sqlite3.Row
                 apply_sqlite_pragmas(conn)
                 journal = forget.converge(conn)["journal"]
+                if journal["pending"] and condition(conn) == INDEX:  # it refuses a forget: rebuild this private copy's
+                    fts_drift_check(conn, every=True)
+                    applied, journal = journal["applied"], forget.converge(conn)["journal"]
+                    journal["applied"] += applied
                 if journal["pending"]:
                     raise ForgetsPending(journal["pending"])
             return journal["applied"], _put_in_place(stage, live)
