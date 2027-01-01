@@ -1273,7 +1273,10 @@ Five problems page once each, and once more when they are over:
 | Memory's search index is damaged | A copy of memory showed it, and Kazma could not rebuild the index. The copy holds every memory and restores, but new memories may not be saved until a copy with a whole index is back |
 | Memory's file is damaged | A copy of memory showed damaged memories. It pages again each day, with the day of the last whole copy |
 
-Damaged copies go. The newest copy that restores and the newest with a whole index stay, whatever their age: **Health and maintenance**, **Backups and upkeep**, **Show backups**, **Restore**.
+Cleanup keeps the newest copy that restores and the newest with a whole index, whatever their age.
+Under **Health and maintenance**, open **Backups and upkeep**, then **Show backups** and **Restore**.
+If a copy has damaged facts, Restore leaves readable memory unchanged and asks you to choose another copy.
+If Kazma cannot open your memory, it can restore a partly damaged copy and tells you about the damage.
 
 While the first is open, a deep pass given up on does not page again.
 

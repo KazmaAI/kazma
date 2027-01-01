@@ -214,14 +214,20 @@ async def rebind_workspace_mcp_servers(
         # None means transition/uncertain, never a verified new binding.
         set_bound_mcp_root(None)
         rebound = 0
+        revisions = getattr(getattr(ex, "_mcp", None), "revisions", {})
+        seen = {name: revisions.get(name, 0) for name, _ in configs}
         for name, cfg in configs:
             try:
+                if revisions.get(name, 0) != seen[name]:
+                    continue  # someone stopped or saved it since
                 if hasattr(ex, "disconnect_server"):
                     await ex.disconnect_server(name, forget_config=False)
+                if revisions.get(name, 0) > seen[name] + 1:
+                    continue
                 # The config as it is stored, and the folder beside it: a config with
                 # the folder written into it would be kept, and stay there for good.
                 if hasattr(ex, "connect_server"):
-                    await ex.connect_server(cfg, root=root)
+                    await ex.connect_server(cfg, root=root, automatic=True)
                 elif hasattr(ex, "_mcp") and hasattr(ex._mcp, "connect_from_config"):
                     await ex._mcp.connect_from_config([cfg], raise_on_error=True, root=root)
                 else:
@@ -253,13 +259,14 @@ def _collect_bound_server_configs(ex: Any) -> list[tuple[str, dict[str, Any]]]:
     out: list[tuple[str, dict[str, Any]]] = []
 
     # UnifiedToolExecutor may keep original configs
-    stored = getattr(ex, "_server_configs", None) or getattr(ex, "server_configs", None)
+    stored = getattr(ex, "_server_configs", None)
+    if stored is None:
+        stored = getattr(ex, "server_configs", None)
     if isinstance(stored, dict):
         for name, cfg in stored.items():
             if isinstance(cfg, dict) and is_workspace_bound_server(cfg):
                 out.append((name, dict(cfg)))
-        if out:
-            return out
+        return out
 
     mcp = getattr(ex, "_mcp", None) or getattr(ex, "mcp", None)
     servers = getattr(mcp, "_servers", None) if mcp is not None else None

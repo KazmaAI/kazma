@@ -4526,7 +4526,7 @@
             <!-- Active mode banner -->
             <div class="card-nested" style="padding:16px;margin-bottom:20px;">
                 <div style="font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-muted);margin-bottom:4px;">{{ t('settings.email_active_provider') }}</div>
-                <div style="font-family:var(--font-mono);font-size:1rem;font-weight:600;" translate="no" x-text="emailStatus.active_provider || 'sandbox'"></div>
+                <div style="font-family:var(--font-mono);font-size:1rem;font-weight:600;" translate="no" x-text="emailStatus.active_provider && emailStatus.active_provider !== 'none' ? emailStatus.active_provider : t('settings.email_not_connected')"></div>
                 <p style="margin:8px 0 0 0;font-size:0.8rem;color:var(--text-tertiary);">{{ t('settings.email_auto_hint') }}</p>
             </div>
 
@@ -4729,7 +4729,7 @@
                 <p style="font-size:0.85rem;color:var(--text-muted);margin:0 0 12px 0;">{{ t('settings.calendar_desc') }}</p>
                 <p style="font-size:0.8rem;margin:0 0 12px 0;">
                     <span style="color:var(--text-tertiary);">{{ t('settings.calendar_active') }}:</span>
-                    <code translate="no" x-text="calendarStatus.active_provider || 'sandbox'"></code>
+                    <code translate="no" x-text="calendarStatus.active_provider && calendarStatus.active_provider !== 'none' ? calendarStatus.active_provider : t('settings.email_not_connected')"></code>
                 </p>
                 {# One row per calendar, each with its own state and its own
                    sign-in. The card had one "Connect Calendar" button that only

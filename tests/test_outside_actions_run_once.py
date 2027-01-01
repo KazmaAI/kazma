@@ -1679,6 +1679,7 @@ async def test_control_an_email_timeout_ends_the_turn_on_the_unknown_outcome(tmp
 
     monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("KAZMA_COMMITMENT_ENABLED", "0")
+    monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "sandbox")
     state = initial_supervisor_state(thread_id="send")
     state["messages"] = [{"role": "user", "content": "send it"}]
     state["tool_calls_pending"] = [{"id": "1", "name": "email_send", "arguments": _EMAIL}]

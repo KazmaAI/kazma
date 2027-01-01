@@ -27,7 +27,7 @@ from kazma_core.tools.text_newlines import (
     encoding_refusal, existing_newline, in_newline_style, save_refusal, text_codec, write_new_text,
 )
 from kazma_core.workspace.path_policy import check_path_access, denied_message, resolve_and_check
-from kazma_core.agent.made_files import note_made
+from kazma_core.agent.made_files import note_before, note_made
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect, effect_unknown
 
 __all__ = ["configure_workspace", "file_write", "still_wanted"]
@@ -177,7 +177,7 @@ async def file_write(path: str, content: str, *, encoding: str = "utf-8") -> str
             raise RefusedBeforeEffect(reason)
         # Overwriting keeps the file's own line endings (text mode turned an
         # LF file into CRLF on Windows); a new file takes the platform's.
-        how = "edited" if p.is_file() else "written"
+        how = note_before(p)
         nl = existing_newline(p, encoding)
         if nl is None:
             write_new_text(p, content, encoding)

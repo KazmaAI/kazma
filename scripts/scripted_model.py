@@ -21,10 +21,25 @@ class ScriptedModel:
     def __init__(self, key: str, *steps: Any) -> None:
         self.key, self.steps = key, steps
 
+    def _plan(self, body: dict[str, Any]) -> list[Any]:
+        """Steps for this call. ``(words, steps)`` pairs follow what was just said."""
+        steps = list(self.steps)
+        first = steps[0] if steps else None
+        if not isinstance(first, tuple) or len(first) != 2 or not isinstance(first[1], list):
+            return steps
+        texts = [m["content"] if isinstance(m.get("content"), str) else json.dumps(m.get("content"), ensure_ascii=False)
+                 for m in body["messages"] if m.get("role") == "user"]
+        for text in reversed(texts):
+            found = next((plan for words, plan in reversed(steps) if words in text), None)
+            if found:
+                return found
+        return steps[-1][1]
+
     def _message(self, body: dict[str, Any]) -> dict[str, Any]:
         asked = max(n for n, m in enumerate(body["messages"]) if m["role"] == "user")
         results = [str(m["content"]) for m in body["messages"][asked:] if m["role"] == "tool"]
-        step = self.steps[min(len(results), len(self.steps) - 1)] if body.get("tools") else "{}"
+        plan = self._plan(body) if body.get("tools") else ["{}"]
+        step = plan[min(len(results), len(plan) - 1)]
         if isinstance(step, float):
             time.sleep(step)
             step = "Done."
