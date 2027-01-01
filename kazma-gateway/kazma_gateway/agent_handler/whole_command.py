@@ -124,8 +124,7 @@ async def _arrived(manager: Any, part: OutboundMessage) -> bool:
 
 
 def was_shown(payload: dict[str, Any], chat: str, *, keep: bool = False) -> bool:
-    """Whether *chat* (``telegram:123``) was shown the REAL calls of this live card whole, by the card's own row.
-    *keep*: note there that it was, and whether that was kept. Blocking."""
+    """Whether *chat* was shown the REAL calls of this live card whole, by its row; *keep* notes that there. Blocking."""
     from kazma_core.safety.hitl_gates import gate_for, note_shown_whole
 
     gate = str(payload.get("interrupt_id") or "")
