@@ -188,6 +188,7 @@ class SupervisorState(TypedDict, total=False):
 
     tool_results: dict[str, Any]
     """Historical tool results keyed by tool_call_id (cumulative)."""
+    turn_wrote: dict[str, Any]  # How many files the turn wrote (agent/made_files.py).
 
     task_proofs: dict[str, Any]
     """What the task check still needs of this turn's calls that left the
