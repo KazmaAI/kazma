@@ -123,15 +123,15 @@ def _connection_refusal(name: str, args: dict[str, Any]) -> str | None:
     """Why the mailbox or calendar *name* would change is not connected, or None."""
     try:
         if name in _MAIL_TOOLS:
-            from kazma_skills.native.email_manager import router
-            missing = router.EmailNotConnectedError
+            from kazma_skills.native.email_manager.router import EmailNotConnectedError as missing
+            from kazma_skills.native.email_manager.router import select_backend
         else:
-            from kazma_skills.native.calendar import router
-            missing = router.CalendarNotConnectedError
+            from kazma_skills.native.calendar.router import CalendarNotConnectedError as missing
+            from kazma_skills.native.calendar.router import select_backend
     except ImportError:
         return None
     try:
-        router.select_backend(str(args.get("provider") or "auto"), str(args.get("account") or "").strip() or None)
+        select_backend(str(args.get("provider") or "auto"), str(args.get("account") or "").strip() or None)
     except missing as exc:
         return exc.hint
     except (ValueError, TypeError, OSError, RuntimeError, sqlite3.Error):  # a setting that can't be read: the tool says which
