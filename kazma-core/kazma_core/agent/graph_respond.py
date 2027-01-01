@@ -513,8 +513,8 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                     # Prefer synthesis as the terminal message; keep prior
                     # drafts in history but surface the complete answer last.
                     if state.get("approval_stop"):  # Kazma's own words lead: the model's are no proof
-                        _fact, _, _ask = state["approval_stop"].partition("\n")
-                        _content = f"{_fact}\n\n{_content}" + ("" if asks_at_the_end(_content) else f"\n\n{_ask}")
+                        _said = state["approval_stop"].split("\n")  # the fact, the question; twice in a mixed chat
+                        _content = "\n\n".join([*_said[::2], _content, *([] if asks_at_the_end(_content) else _said[1::2])])
                     messages.append({"role": "assistant", "content": _content})
                     logger.info(
                         "[Respond] Synthesized final answer (%d chars, prior_draft=%d)",

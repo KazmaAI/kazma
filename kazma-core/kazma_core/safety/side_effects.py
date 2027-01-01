@@ -821,8 +821,7 @@ _NO_RESULT_WORDS = frozenset({
 
 
 def _result_by_register(tool_name: str) -> bool | None:
-    """:func:`leaves_result` as the registers say it; None when none does
-    (never for a tool of ``TOOL_TIERS``: ``tests/test_stop_after_five_approvals.py``)."""
+    """:func:`leaves_result` as the registers say it; None when none does (never for a tool of ``TOOL_TIERS``)."""
     effect = get_effect_profile(tool_name).effect
     if (tool_name in NO_RESULT or TOOL_TIERS.get(tool_name) == "read"
             or effect in (EffectKind.READ, EffectKind.WORKING_STATE, EffectKind.EXEC)
@@ -832,7 +831,6 @@ def _result_by_register(tool_name: str) -> bool | None:
         return True
     # Delegation, and a tool known by its tier alone: by where its writes land.
     from kazma_core.store_registry import TOOL_WRITES
-
     write = TOOL_WRITES.get(tool_name)
     return None if write is None else any(
         target not in ("none", "host") for group in write.groups() for target in group.targets)

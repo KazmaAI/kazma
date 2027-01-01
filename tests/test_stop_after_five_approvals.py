@@ -70,9 +70,11 @@ async def test_that_nights_calls_end_after_the_fifth_card_in_one_question(play, 
     *_, told, said = [m["content"] for m in night.messages if m["role"] in ("tool", "assistant")]
     assert said == (fact := t("task.approval_stop.missing", lang)) + "\n" + t(QUESTION, lang)
     assert "'file_write' was NOT executed" in told and "python_exec ×4" in told
-    for last, ends in ((claim := "I posted it to X. Shall I go on?", claim), ("Wait.", t(QUESTION, lang))):
-        said = (await play(NIGHT, text=ASK[lang], last=last, thread=last)).messages[-1]["content"]
-        assert said.startswith(fact) and said.endswith(ends), "what the model says is no proof"
+    both = "\n\n".join(t("task.approval_stop.missing", x) for x in ("ar", "en"))
+    for text, facts, last, ends in ((ASK[lang], fact, claim := "I posted it to X. Shall I go on?", claim),
+                                    (ASK[lang], fact, "Wait.", t(QUESTION, lang)), ("كتاب book", both, claim, claim)):
+        said = (await play(NIGHT, text=text, last=last, thread=text + last)).messages[-1]["content"]
+        assert said.startswith(facts) and said.endswith(ends), "what the model says is no proof"
 
 
 @pytest.mark.parametrize(("rounds", "answers", "cards", "ran"), [
