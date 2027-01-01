@@ -204,7 +204,8 @@ def test_the_record_keeps_every_name_and_the_digest_of_the_real_call(gate_db):
     assert row is not None
     shown = row.args()
     assert set(shown) == set(ARGS)  # every name stays
-    assert shown["access_token"] == HIDDEN and shown["headers"] == HIDDEN
+    assert shown["access_token"] == HIDDEN
+    assert shown["headers"] == {"X-Api": HIDDEN}
     assert shown["path"] == "notes/plan.md"
     assert row.args_digest == arguments_digest(json.dumps(ARGS, default=str))
     payload = row.payload()
