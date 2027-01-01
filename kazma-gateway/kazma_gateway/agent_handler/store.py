@@ -7,6 +7,7 @@ import time
 import uuid
 from typing import Any
 
+from kazma_core.agent.made_files import note_chat
 from kazma_gateway.gateway import IncomingMessage, SessionStore
 
 logger = logging.getLogger(__name__)
@@ -265,6 +266,7 @@ async def _build_initial_state(msg: IncomingMessage, store: SessionStore) -> dic
         # state as a top-level key (platform-isolation invariant, AGENTS.md §2).
         "delivery_target": _build_target_id(msg.platform, msg.context_metadata),
     }
+    note_chat(state["_gateway"]["delivery_target"], msg.platform, ctx)
 
     # Attach the user message — multimodal when media is present.
     # Plain text (no attachments) stays a string; images become an OpenAI

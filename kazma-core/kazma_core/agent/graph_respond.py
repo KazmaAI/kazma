@@ -605,10 +605,13 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
     # no tool wrote gets a "Not done" line; files written but not named get
     # one line built from the receipts. Pure, no I/O.
     from kazma_core.agent.answer_receipts import check_answer_receipts
+    from kazma_core.agent.made_files import add_made_files
 
+    said = f"{state.get('checked_answer') or ''}\n{messages[-1].get('content') or ''}"
     messages = check_answer_receipts(messages, state)
     if state.get("checked_answer"):
         _finish_checked_answer(messages, state["checked_answer"], str(state.get("thread_id") or ""))
+    messages = await add_made_files(messages, state, said)
 
     # Metadata only, once at the shared graph terminal boundary. A ledger
     # failure must not prevent a reply, and disk work stays off the loop.

@@ -32,7 +32,7 @@ WRITERS = frozenset({
     "file_write", "file_append", "file_apply_patch", "file_apply_patch_set",
     "generate_pdf", "generate_docx", "generate_xlsx", "generate_markdown_doc",
     "document_convert", "document_redact", "convert_document", "send_file",
-    "x_download_media", "download_image", "generate_pptx",
+    "x_download_media", "download_image", "generate_pptx", "generate_image",
 })
 _EXT = r"(?:md|markdown|pdf|docx?|xlsx?|csv|tsv|txt|json|html?|py|js|ts|tsx|css|ya?ml|png|jpe?g|gif|webp|svg|zip|pptx|mp4|xml)"
 #: A file or path is read from the start of its run of name characters only.
@@ -169,4 +169,6 @@ def check_answer_receipts(messages: list[dict[str, Any]], state: dict[str, Any])
         shown = ", ".join(files[:8]) + (f" (+{len(files) - 8})" if len(files) > 8 else "")
         lines.append(in_their_language(text, f"Files written or sent this turn: {shown}.",
                                        f"الملفات المكتوبة أو المرسلة في هذه الدورة: {shown}."))
-    return [*messages[:-1], {**final, "content": text.rstrip() + "\n\n" + "\n".join(lines)}]
+    told, _, ask = text.rstrip().rpartition("\n") if state.get("approval_stop") else (text.rstrip(), "", "")
+    lines = [told.rstrip(), "\n".join(lines), ask]  # The question a stopped turn ends with stays last.
+    return [*messages[:-1], {**final, "content": "\n\n".join(filter(None, lines))}]
