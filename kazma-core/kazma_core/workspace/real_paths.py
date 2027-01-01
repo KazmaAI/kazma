@@ -22,6 +22,8 @@ import stat
 from collections.abc import Callable, Iterator
 from pathlib import Path, PureWindowsPath
 
+from kazma_core.workspace.remote_paths import resolve_with_retry
+
 __all__ = ["checked_child", "inside", "is_linked", "own_files", "real_path", "short_name"]
 
 #: Reparse points that lead elsewhere: a symbolic link, and a junction or
@@ -41,7 +43,7 @@ def real_path(path: str | os.PathLike[str]) -> Path:
     cannot hold, and "is it inside?" asked of that is asked of another file."""
     text = os.fspath(path)
     try:
-        real = Path(os.path.realpath(text))
+        real = Path(resolve_with_retry(text, os.path.realpath))
         if real.is_absolute():
             return real
     except (OSError, ValueError):

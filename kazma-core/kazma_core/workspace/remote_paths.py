@@ -23,10 +23,15 @@ module is imported early (AGENTS.md §24 A).
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
+from typing import TypeVar
 
-__all__ = ["device_path_reason", "drive_relative_reason", "remote_path_reason", "resolve_local_path"]
+__all__ = ["device_path_reason", "drive_relative_reason", "remote_path_reason", "resolve_local_path",
+           "resolve_with_retry"]
 
 
 def _flat_text(path: str | os.PathLike[str] | None) -> str | None:
@@ -142,6 +147,33 @@ _LOCAL_ROOTS = (
     tuple(letter + ":\\" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
     if os.name == "nt" else ("/",)
 )
+_Source = TypeVar("_Source")
+_Result = TypeVar("_Result", str, Path)
+_EXTENDED = "\\\\?\\"
+_EXTENDED_DRIVES = tuple(_EXTENDED + root for root in _LOCAL_ROOTS)
+
+
+def resolve_with_retry(path: _Source, resolve: Callable[[_Source], _Result]) -> _Result:
+    """Retry only an unexpected Windows extended drive spelling.
+
+    If a parent appears during realpath, its final check sees file missing
+    instead of path missing. Ask again about the original name. Never trim
+    the prefix ourselves: it can change which file a trailing dot names.
+    Leave a persistent prefix for the caller's usual refusal.
+    """
+    result = resolve(path)
+    if os.name != "nt" or not str(result).startswith(_EXTENDED_DRIVES) or str(path).startswith(_EXTENDED):
+        return result
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # File tools resolve in a worker. Never sleep on a caller's event loop.
+        for _ in range(2):
+            time.sleep(0.001)
+            result = resolve(path)
+            if not str(result).startswith(_EXTENDED_DRIVES):
+                break
+    return result
 
 
 def resolve_local_path(path: str | os.PathLike[str], *, fold_first: bool = False,
@@ -159,7 +191,7 @@ def resolve_local_path(path: str | os.PathLike[str], *, fold_first: bool = False
         if remote_path_reason(path):
             raise PermissionError("The home directory is not local.")
     source = os.path.abspath(path) if fold_first else path
-    real = os.path.realpath(source)
+    real = resolve_with_retry(source, os.path.realpath)
     if real.startswith(_LOCAL_ROOTS) and not remote_path_reason(real):
         return Path(real)
     raise PermissionError("The resolved path is not local.")
