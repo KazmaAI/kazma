@@ -603,7 +603,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
     messages = check_answer_receipts(messages, state)
     if state.get("checked_answer"):
         _finish_checked_answer(messages, state["checked_answer"], str(state.get("thread_id") or ""))
-    messages, sent = await add_made_files(messages, state, said)
+    messages = await add_made_files(messages, state, said)
 
     # Metadata only, once at the shared graph terminal boundary. A ledger
     # failure must not prevent a reply, and disk work stays off the loop.
@@ -633,7 +633,6 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
 
     return {
         "messages": messages,
-        **sent,
         "checked_answer": "",
         "iteration": iteration,
         "tool_calls_pending": [],

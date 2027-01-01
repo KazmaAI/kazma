@@ -18,9 +18,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-import httpx
-
 from kazma_core import language_lock
+from kazma_core.agent.effect_journal import EffectUncertain, execute_operation
 from kazma_core.agent.turn_input import is_tool_allowed_under_constraints
 from kazma_core.chat_files import load_shared, share_file
 from kazma_core.db.pg_helpers import store_errors
@@ -105,12 +104,11 @@ def result_line(state: Any, notes: list[dict[str, str]], content: str, step: int
 def _made_this_turn(state: Any) -> dict[str, dict[str, Any]]:
     """The files this turn's tools made, by path, as last written."""
     uid, files = str(state.get("turn_uid") or ""), {}
-    for call, result in (state.get("tool_results") or {}).items():
+    for result in (state.get("tool_results") or {}).values():
         for note in result.get("made_files") or [] if isinstance(result, dict) and uid else []:
             known = files.get(note["path"]) or {}
             if note.get("turn") == uid and (known or note["how"] in ("finished", "written")):
-                files[note["path"]] = {**note, "call": call,
-                                       "finished": note["how"] == "finished" or known.get("finished")}
+                files[note["path"]] = {**note, "finished": note["how"] == "finished" or known.get("finished")}
     return files
 
 
@@ -139,39 +137,43 @@ def _wanted(said: str, files: dict[str, dict[str, Any]], few: bool) -> list[dict
 
 
 async def _put(platform: str, target: str, file: dict[str, Any]) -> str:
-    """Put one unchanged file into the chat: its Markdown, or the send's outcome."""
+    """Put one unchanged file into the chat: its Markdown, or the send's outcome. A receipt opened before the
+    send makes it the only one, also when the turn is cut and continued: open, its outcome is unknown."""
     from kazma_core.tools.send_message import send_message
 
-    path, limit, sending = Path(file["path"]), (10 if platform == "discord" else 50) << 20, False
+    path, limit = Path(file["path"]), (10 if platform == "discord" else 50) << 20
 
     def as_made() -> bytes | None:
         data = path.read_bytes() if _may_leave(path) and path.stat().st_size <= limit else b""
         return data if data and hashlib.sha256(data).hexdigest() == file["sha256"] else None
 
-    try:
-        if (data := await asyncio.to_thread(as_made)) is None:
-            return "not_sent"
-        if platform == "web":
-            return (await asyncio.to_thread(share_file, path, thread_id=target)).markdown()
+    async def send() -> dict[str, Any]:
+        if data is None:
+            return {"outcome": "not_sent"}
         shown = data.startswith((b"\x89PNG", b"\xff\xd8\xff")) and len(data) <= 5 << 20
-        sending = True
-        return (await send_message(target, f"📎 {path.name}", backend=platform, attachments=[{
+        return {"outcome": (await send_message(target, f"📎 {path.name}", backend=platform, attachments=[{
             "kind": "image" if shown else "file", "filename": path.name, "data": data,
-            "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream"}])).outcome
-    except (*store_errors(), LookupError, httpx.HTTPError) as exc:
-        logger.warning("[made-files] a made file was not put into the %s chat (%s)", platform, type(exc).__name__)
-        return "unknown" if sending else "not_sent"
+            "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream"}])).outcome}
+
+    try:
+        data = await asyncio.to_thread(as_made)
+        if platform == "web":
+            return (await asyncio.to_thread(share_file, path, thread_id=target)).markdown() if data else "not_sent"
+        once = "|".join((target, file["turn"], file["path"], file["sha256"]))
+        return (await execute_operation("made-files", once, "send_file", {}, send))["outcome"]
+    except (EffectUncertain, *store_errors(), LookupError) as exc:
+        logger.warning("[made-files] a made file is not known to be in the %s chat (%s)", platform, type(exc).__name__)
+        return "unknown" if isinstance(exc, EffectUncertain) else "not_sent"
 
 
-async def add_made_files(messages: list[dict[str, Any]], state: Any, said: str) -> tuple[list[dict[str, Any]], dict]:
-    """Put the turn's files into its chat with the answer (*said*: the model's words): messages, state's change."""
+async def add_made_files(messages: list[dict[str, Any]], state: Any, said: str) -> list[dict[str, Any]]:
+    """Put the turn's files into its chat with the answer (*said*: the model's words)."""
     wanted = await asyncio.to_thread(_wanted, said, _made_this_turn(state), written(state) <= _MOST_WRITTEN)
     chat = await asyncio.to_thread(_chat, state) if wanted else None
-    text = str(messages[-1].get("content") or "")
+    text, lines = str(messages[-1].get("content") or ""), []
     bare = state.get("turn_failed") or text.strip()[:1] + text.strip()[-1:] in ("{}", "[]")
     if not chat or (bare and chat[0] == "web"):  # No link is added to an error or a JSON answer.
-        return messages, {}
-    results, lines = dict(state["tool_results"]), []
+        return messages
     for count, file in enumerate(wanted):
         outcome, name = await _put(*chat, file) if count < 10 else "not_sent", f"`{Path(file['path']).name}`"
         if outcome == "not_sent":
@@ -179,12 +181,8 @@ async def add_made_files(messages: list[dict[str, Any]], state: Any, said: str) 
                                            f"⚠️ لم يُرسل إلى هذه المحادثة: {name}."))
         elif chat[0] == "web":
             lines.append(outcome)
-        else:  # Sent, or perhaps sent: never a second time.
-            made, note = results[file["call"]], {key: file[key] for key in ("path", "sha256", "turn")}
-            results[file["call"]] = {**made, "made_files": [*made["made_files"], {**note, "how": "sent"}]}
         if outcome in ("partial", "unknown"):
             lines.append(language_lock.in_their_language(
                 text, f"⚠️ I could not confirm that this arrived: {name}. Check the chat before asking again.",
                 f"⚠️ لم أتمكن من تأكيد الوصول: {name}. تحقّق من المحادثة قبل أن تطلب مرة أخرى."))
-    final = {**messages[-1], "content": "\n\n".join([text.rstrip(), *lines])} if lines else messages[-1]
-    return [*messages[:-1], final], {"tool_results": results}
+    return [*messages[:-1], {**messages[-1], "content": "\n\n".join([text.rstrip(), *lines])}] if lines else messages

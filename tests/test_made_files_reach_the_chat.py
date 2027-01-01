@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 from pathlib import Path
@@ -14,8 +15,7 @@ from kazma_core.agent import made_files
 from kazma_core.agent.state import initial_supervisor_state
 from kazma_core.agent.tool_registry import LocalToolRegistry
 from kazma_core.paths import data_dir
-from kazma_core.spaces import identity, scope
-from kazma_core.spaces.files import space_dir
+from kazma_core.spaces import files as space_files, identity, scope
 from kazma_core.tools import image_download, image_gen, send_message
 from kazma_core.tools.file_write import file_write
 from kazma_skills.native.document_generator import tools as generator
@@ -82,9 +82,9 @@ async def _turn(platform: str, *plan: list[tuple[str, dict]]) -> tuple[str, list
 @pytest.mark.parametrize("tool", MAKERS)
 async def test_a_made_file_arrives_without_send_file(sent, tool):
     _, results = await _turn("telegram", [(tool, MAKERS[tool][1])])
-    assert results[0]["made_files"][-1]["how"] == "sent" and [s["target"] for s in sent] == ["telegram:42"]
     made = Path(results[0]["made_files"][0]["path"])
-    assert sent[0]["data"] == made.read_bytes() and (sent[0]["kind"] == "image") == (made.suffix == ".png")
+    got = [(s["target"], s["data"], s["kind"] == "image") for s in sent]
+    assert got == [("telegram:42", made.read_bytes(), made.suffix == ".png")]
     made.unlink()
     link = re.search(r"/api/chat/files/(att_\w+)", (await _turn("web", [(tool, MAKERS[tool][1])]))[0])
     shared, blob = made_files.load_shared(link.group(1))
@@ -108,15 +108,14 @@ def _state(path: Path, platform="telegram", target="telegram:42", how="finished"
             "tool_results": {"c1": {"made_files": [{**note, "turn": "u1"}]}}, **other}
 
 
-async def _answer(said: str, state: dict) -> tuple[str, dict]:
-    messages, change = await made_files.add_made_files([{"role": "assistant", "content": said}], state, said)
-    return messages[-1]["content"], {**state, **change}
+async def _answer(said: str, state: dict) -> str:
+    return (await made_files.add_made_files([{"role": "assistant", "content": said}], state, said))[-1]["content"]
 
 
 @pytest.mark.parametrize("case, other", [
     ("own", {}), ("changed", {}), ("store", {}), (".env", {}), ("third", {"how": "written", "wrote": 3}),
     ("fourth", {"how": "written", "wrote": 4}), ("not made", {"tool_results": {}}), ("edited", {"how": "edited"}),
-    ("next turn", {"how": "written", "turn_wrote": {"turn": "u0", "files": 9}}),
+    ("next", {"how": "written", "turn_wrote": {"turn": "u0", "files": 9}}),
     ("old", {"turn_uid": "u2"}), ("group", {"target": "telegram:-42"}), ("no send", {"hard_constraints": ["no_send"]}),
     ("guild", {"platform": "discord", "target": "discord:4"}), ("DM", {"platform": "discord", "target": "discord:5"})])
 async def test_only_the_turns_own_file_goes_to_a_private_chat(sent, case, other, tmp_path):
@@ -126,33 +125,37 @@ async def test_only_the_turns_own_file_goes_to_a_private_chat(sent, case, other,
         made_files.note_chat(f"discord:{chat}", "discord", {"channel_id": chat, "guild_id": server})
     if case == "changed":
         _write(path, b"something else")
-    text, _ = await _answer(f"Here: {path} and {path.name}", state)
-    assert (len(sent), "⚠️" in text) == (case in {"own", "third", "next turn", "DM"}, case in {"changed", "store", ".env"})
+    text = await _answer(f"Here: {path} and {path.name}", state)
+    assert (len(sent), "Not" in text) == (case in {"own", "third", "next", "DM"}, case in {"changed", "store", ".env"})
 
 
 async def test_another_persons_file_stays(monkeypatch):
     monkeypatch.setattr(identity, "read_registry", lambda: {"spaces": {"ann-s": {"personal_of": "ann"}, "team": {}}})
     with scope.as_if_enforced():
         for bound, owner, shown in (("ann-s", "ann-s", True), ("ann-s", "bob-s", False), ("team", "team", False)):
-            path = _write(space_dir(owner) / "files" / "plan.pdf")
-            with scope.bind_scope(bound, "ann"):
-                text, state = await _answer(f"Here: {path}", _state(path, "web"))
-                text, _ = await _answer(text, state)  # A file the answer shows already stays once.
+            path = _write(space_files.space_dir(owner) / "files" / "plan.pdf")
+            with scope.bind_scope(bound, "ann"):  # Twice: a file the answer shows already stays once.
+                text = await _answer(await _answer(f"Here: {path}", state := _state(path, "web")), state)
             assert text.count("/api/chat/files/") == shown, (bound, owner)
 
 
-async def test_a_file_goes_once_and_a_failed_send_is_said(sent, monkeypatch, tmp_path):
-    state = _state(_write(tmp_path / "plan.pdf"))
-    _, after = await _answer("Here is plan.pdf", state)
-    assert (await _answer("Again: plan.pdf", after))[1] and len(sent) == 1
+async def test_ten_files_go_at_most(sent, tmp_path):
     made = [_state(_write(tmp_path / f"p{n}.pdf"))["tool_results"]["c1"]["made_files"][0] for n in range(11)]
-    text, _ = await _answer(" ".join(n["path"] for n in made), {**state, "tool_results": {"c1": {"made_files": made}}})
-    assert len(sent) == 11 and text.endswith("Not sent to this chat: `p10.pdf`."), "ten files at most"
-    for receipt, said, words in (("Error: refused", "Here", "Not sent to this chat: `plan.pdf`"),
-                                 ("Error: refused", "تفضل", "لم يُرسل إلى هذه المحادثة: `plan.pdf`"),
-                                 ("Error: [partial] x", "Here", "could not confirm that this arrived: `plan.pdf`")):
-        monkeypatch.setitem(send_message._message_backends, "telegram", AsyncMock(return_value=receipt))
-        assert words in (await _answer(said, state))[0]
+    text = await _answer(" ".join(n["path"] for n in made),
+                         _state(tmp_path / "p0.pdf", tool_results={"c1": {"made_files": made}}))
+    assert len(sent) == 10 and text.endswith("Not sent to this chat: `p10.pdf`.")
+
+
+@pytest.mark.parametrize("outcome, said, words", [
+    ("sent:telegram:42", "Here", "Here"), ("Error: refused", "Here", "Not sent to this chat: `plan.pdf`."),
+    ("Error: refused", "تفضل", "لم يُرسل إلى هذه المحادثة: `plan.pdf`."),
+    *((unsure, "Here", "I could not confirm that this arrived: `plan.pdf`. Check the chat before asking again.")
+      for unsure in ("Error: [partial] x", OSError(), asyncio.CancelledError()))])
+async def test_a_continued_turn_sends_nothing_again(sent, monkeypatch, tmp_path, outcome, said, words):
+    monkeypatch.setitem(send_message._message_backends, "telegram", app := AsyncMock(side_effect=[outcome]))
+    state = _state(_write(tmp_path / "plan.pdf"))
+    first, again = [(await asyncio.gather(_answer(said, state), return_exceptions=True))[0] for _ in range(2)]
+    assert again.removeprefix(f"{said}\n\n⚠️ ") == words and str(first) in (again, "") and app.await_count == 1
 
 
 @pytest.mark.parametrize("said, named", [
