@@ -5477,7 +5477,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Not restored, the value is not allowed: {count}",
     },
     "settings.restore_left_out": {
-        "ar": "لم يُستعد في {list}: {names}. أضفهم بنفسك إن كان لهم أن يستخدموا كاظمه.",
+        "ar": "لم يُستعد في {list}: {names}. أضفهم بنفسك إن كان مسموحًا لهم باستخدام كاظمه.",
         "en": "Not brought back in {list}: {names}. Add them yourself if they may still use Kazma.",
     },
     "settings.restore_unchanged": {
