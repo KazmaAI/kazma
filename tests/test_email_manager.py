@@ -113,11 +113,19 @@ def test_router_auto_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
     for k in list(os.environ):
         if k.startswith("EMAIL_"):
             monkeypatch.delenv(k, raising=False)
-    from kazma_skills.native.email_manager.router import detect_available_provider, resolve_provider
+    from kazma_skills.native.email_manager.router import (
+        EMAIL_NOT_CONNECTED,
+        EmailNotConnectedError,
+        detect_available_provider,
+        resolve_provider,
+    )
 
-    assert detect_available_provider() == "sandbox"
-    assert resolve_provider("auto") == "sandbox"
-    assert resolve_provider("microsoft") in ("microsoft", "sandbox")  # no creds → may still request ms
+    assert detect_available_provider() == ""
+    with pytest.raises(EmailNotConnectedError) as exc:
+        resolve_provider("auto")
+    assert exc.value.hint == EMAIL_NOT_CONNECTED
+    assert resolve_provider("sandbox") == "sandbox"
+    assert resolve_provider("microsoft") == "microsoft"
 
 
 def test_native_loader_registers_email(tmp_path: Path) -> None:
