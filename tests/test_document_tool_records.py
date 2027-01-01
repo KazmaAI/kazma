@@ -142,3 +142,20 @@ def test_the_tools_take_the_records():
     # The images generate_pdf took were emptied before rendering, from the
     # first commit: a control that did nothing is not offered.
     assert "images" not in _generate_schema(generator.generate_pdf)["properties"]
+
+
+def test_document_tool_descriptions_put_chat_text_in_sections():
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    manifest = yaml.safe_load(
+        (root / "kazma-skills" / "kazma_skills" / "native" / "document_generator" / "skill_manifest.yaml")
+        .read_text(encoding="utf-8")
+    )
+    for name in ("generate_pdf", "generate_docx"):
+        desc = manifest["tools"][name]["description"]
+        assert "directly in sections" in desc, name
+        assert "file that already exists" in desc, name
+    cfg = yaml.safe_load((root / "kazma.yaml").read_text(encoding="utf-8"))
+    assert "directly in sections" in cfg["system_prompt"]
+    assert "file that already exists" in cfg["system_prompt"]

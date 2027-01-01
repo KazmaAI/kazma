@@ -36,6 +36,14 @@ def assert_grounding_before_user(messages):
     assert rules[0] < next(i for i, m in enumerate(messages) if m.get("role") == "user")
     assert "does not establish that a release has not shipped" in messages[rules[0]]["content"]
     assert "has not been published" in messages[rules[0]]["content"]
+    for rule in ("Open the final answer with the result", "what is missing", "table of failed tries",
+                 "at most one question", "keeps its full length"):
+        assert rule in messages[quality[0]]["content"]
+
+
+def test_the_answer_guidance_stays_as_short_as_it_was():
+    """It goes with every call: 1,821 characters before it put the result first."""
+    assert len(ANSWER_QUALITY_PROMPT) <= 1_821
 
 
 @pytest.mark.asyncio

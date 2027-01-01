@@ -8,15 +8,13 @@
 # Why: editing tracked kazma.yaml causes "local changes would be overwritten
 # by merge" on every git pull / kazma update. Keep product defaults clean.
 
-# ui:
-#   port: 9090
-#   host: 127.0.0.1
+# Set KAZMA_PORT and KAZMA_HOST in the environment.
+# To save a port for this installation, run `kazma setup port 9090`.
 
-# gateway:
-#   voice:
-#     enabled: true
-#     stt_provider: groq
-#     tts_provider: edgetts
+# voice:
+#   enabled: true
+#   stt_provider: groq
+#   tts_provider: edgetts
 
 # connectors:
 #   telegram:

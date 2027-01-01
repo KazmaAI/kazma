@@ -186,9 +186,53 @@ def test_upload_keeps_whole_text_and_counts_fenced_preview(upload, ext):
             model = build_user_content("", atts, False, received=received)
             path = received[0][0]
             assert Path(path).read_bytes() == data and path in model
-            assert letter * 2000 in model and letter * 2001 not in model
+            assert letter * 8000 in model and letter * 8001 not in model
             assert letter * 10 not in outside_fences(model)
-            assert f"2,000 of {size:,}" in model
+            assert f"8,000 of {size:,}" in model
+
+
+def _upload_build(upload, files, monkeypatch=None):
+    from kazma_gateway.agent_handler import attachments
+    from kazma_ui.chat_attachments import attachments_from_client_payload
+
+    if monkeypatch is not None:
+        monkeypatch.setattr(attachments, "_try_parse_attachment", lambda *_a, **_kw: pytest.fail("must not parse"))
+    atts = attachments_from_client_payload([upload(name, data) for name, data in files])
+    received = []
+    return attachments.build_user_content("", atts, False, received=received), atts, received
+
+
+@pytest.mark.parametrize("name,letter,encoding", [("spend.csv", "a", "utf-8"), ("notes.txt", "س", "utf-16")])
+def test_whole_text_file_says_whole_and_names_no_tool(upload, name, letter, encoding):
+    model, _atts, rec = _upload_build(upload, [(name, (letter * 1234).encode(encoding))])
+    utf16 = " (UTF-16)" if encoding == "utf-16" else ""
+    assert f"[Attached: {name} — the whole file, 1,234 characters{utf16}.]" in model
+    assert f"[Full document at: {rec[0][0]}]" in model and "file_read" not in model
+    assert letter * 1234 in model and letter * 10 not in outside_fences(model) and rec[0][3] is True
+
+
+def test_text_file_of_8001_chars_keeps_partial_excerpt(upload):
+    model, _atts, rec = _upload_build(upload, [("big.csv", ("a" * 8000 + "Z").encode("utf-8"))])
+    assert "[Attached: big.csv — showing 8,000 of 8,001 characters.]" in model
+    assert "a" * 8000 in model and "Z" not in model and "a" * 10 not in outside_fences(model)
+    assert f"[Full document at: {rec[0][0]} — use file_read for complete content]" in model
+    assert rec[0][3] is True
+
+
+def test_three_text_files_share_16000_char_budget(upload, monkeypatch):
+    model, _atts, _rec = _upload_build(
+        upload, [("a.csv", b"a" * 7000), ("b.csv", b"b" * 7000), ("c.csv", b"c" * 5000)], monkeypatch)
+    assert "[Attached: a.csv — the whole file, 7,000 characters.]" in model
+    assert "[Attached: b.csv — the whole file, 7,000 characters.]" in model
+    assert "[Attached: c.csv — showing 2,000 of 5,000 characters.]" in model
+    assert "c" * 2000 in model and "c" * 2001 not in model
+
+    model2, full, rec2 = _upload_build(
+        upload, [("x.csv", b"x" * 9000), ("y.csv", b"y" * 9000), ("z.csv", b"z" * 500)], monkeypatch)
+    assert "[Attached: x.csv — showing 8,000 of 9,000 characters.]" in model2
+    assert "[Attached: y.csv — showing 8,000 of 9,000 characters.]" in model2
+    assert f"[Attached: z.csv ({full[2].mime}) — use file_read to open: {rec2[2][0]}]" in model2
+    assert "z" * 10 not in model2
 
 
 def test_a_web_page_keeps_its_parser():

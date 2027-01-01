@@ -205,6 +205,7 @@ def test_the_cli_skips_the_folder_for_mcp_and_ask(argv, include_cwd, monkeypatch
 
 #: Entry points that must NOT load `.env`, and why.
 ENV_FREE_ENTRY_POINTS: dict[str, str] = {
+    "scripts/bench_thinking_limit.py": "one measuring call with the key the operator names for it",
     "kazma-core/kazma_core/security/low_integrity_launch.py": (
         "the Low-integrity launcher: it hands the child the environment its runner built "
         "(tool_child_env, secret-free); loading .env would give a Low tool Kazma's secrets"
@@ -335,6 +336,10 @@ ENV_FREE_ENTRY_POINTS: dict[str, str] = {
     "scripts/small_store_offsets.py": "reads the benchmark's recorded vectors only; no store, no setting",
     "scripts/memory_threshold_sweep.py": (
         "asks the retrieval benchmark's private temp stores with recorded vectors; reads no install"
+    ),
+    "scripts/everyday_test.py": (
+        "asks a private throw-away Kazma and reads its schedule read-only; an install's "
+        ".env would point the run at that install's people, keys and data"
     ),
     "scripts/embedder_compare.py": (
         "asks the memory benchmark's private temp stores with each compared model's vectors; public models "

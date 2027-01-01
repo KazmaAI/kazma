@@ -80,14 +80,16 @@ def _words(link: str, *, language: str, hours: int) -> tuple[str, str]:
 
 def _send(to: str, subject: str, body: str) -> tuple[str, str]:
     """Send one mail from the owner's main account: ``(state, reason)``.
-    The sandbox mailbox (what the tools use when nothing is connected) sends
-    to nobody, so it counts as no account."""
+    No account connected or a sandbox default counts as no account."""
     from kazma_core.eventloop import run_coroutine_sync
     from kazma_skills.native.email_manager.backends.sandbox import SandboxBackend
     from kazma_skills.native.email_manager.models import SendRequest
-    from kazma_skills.native.email_manager.router import get_backend
+    from kazma_skills.native.email_manager.router import EmailNotConnectedError, get_backend
 
-    backend = get_backend("auto", None)
+    try:
+        backend = get_backend("auto", None)
+    except EmailNotConnectedError:
+        return "not_sent", "not_connected"
     if isinstance(backend, SandboxBackend):
         return "not_sent", "not_connected"
     result: Any = run_coroutine_sync(

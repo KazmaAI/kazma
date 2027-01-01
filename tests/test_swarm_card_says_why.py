@@ -97,7 +97,7 @@ def test_a_one_time_card_leaves_the_value_out():
     notes = [{"code": "outside_memory"}, {"code": "set_to_ask"}]
     result = _ask("vault_store", {"name": "work", "value": "fake-private-value"}, notes, always=True)
     for page in ("chat", "dashboard", "swarm"):
-        assert result[page]["card_notes"] == notes
+        assert result[page]["card_notes"] == [*notes, {"code": "hidden_parts", "count": 1}]
         assert not result[page].get("worker_tip")
     assert "fake-private-value" not in str(result)
     assert "args" not in result["row"].payload()

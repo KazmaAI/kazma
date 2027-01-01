@@ -117,6 +117,9 @@ async def test_respond_node_synthesizes_after_max_with_tool_tail(monkeypatch):
             # last wrap message should force final answer
             assert messages[-1]["role"] == "user"
             assert "limit" in messages[-1]["content"].lower()
+            # The result first, and still what was not finished.
+            assert "- Start with the result" in messages[-1]["content"]
+            assert "did NOT finish" in messages[-1]["content"] and "one-line status" not in messages[-1]["content"]
             return _Resp()
 
     state = {
