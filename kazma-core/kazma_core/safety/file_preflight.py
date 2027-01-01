@@ -67,6 +67,21 @@ def _host_path(value: Any) -> bool:
     ) or "/attachments/" in value
 
 
+def path_refusal(raw: str) -> str | None:
+    """Why no file is written at *raw*, or None. In Kazma's install the owner's switch can allow an approved write."""
+    from kazma_core.safety.deployment_policy import policy_read_failures
+    from kazma_core.workspace.path_policy import check_path_access, denied_message
+
+    try:
+        access = check_path_access(raw, "write") if raw else None
+    except policy_read_failures():
+        logger.warning("[file_write] Path policy unavailable before approval. The tool will check it.")
+        return None
+    if access is None or access.allowed or access.via == "install":
+        return None
+    return denied_message(raw, "write", result=access)
+
+
 def file_refusal(name: str, args: dict[str, Any]) -> str | None:
     if name == "file_write":
         from kazma_core.safety.deployment_policy import policy_read_failures

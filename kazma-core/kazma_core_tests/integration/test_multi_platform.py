@@ -447,7 +447,7 @@ class TestHITLE2E:
                     tool_calls=[ToolCall(
                         id="call_123",
                         name="file_write",
-                        arguments={"path": "/tmp/test.txt", "content": "hello"}
+                        arguments={"path": "test.txt", "content": "hello"}
                     )],
                     finish_reason="tool_calls",
                     usage={"total_tokens": 100},

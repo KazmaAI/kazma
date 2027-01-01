@@ -52,6 +52,7 @@ __all__ = [
     "parse_hard_constraints",
     "extract_active_attachments",
     "extract_latest_user_text",
+    "count_latest_user_pictures",
     "format_working_memory_anchor",
     "filter_tools_for_constraints",
     "is_tool_allowed_under_constraints",
@@ -601,10 +602,13 @@ def latest_turn_priority_note(
     topic_shift: bool = False,
     focus: str = "",
     blanks: list[str] | None = None,
+    pictures: int = 0,
 ) -> str:
     """System note so the model does not pivot to an old recalled topic.
     *blanks* are template blanks the message still holds
-    (:func:`unfilled_blanks`): the model asks for them before it acts."""
+    (:func:`unfilled_blanks`): the model asks for them before it acts.
+    *pictures* is the number of images shown directly in the latest user
+    message (:func:`count_latest_user_pictures`)."""
     base = (
         "LATEST USER MESSAGE PRIORITY: Your job this turn is to fulfill the "
         "user's *most recent* message. Recalled memory and earlier chat are "
@@ -612,6 +616,19 @@ def latest_turn_priority_note(
         "recalled topic (e.g. reminders, quota resets, prior tools) when the "
         "latest message is about something else."
     )
+    if pictures > 0:
+        if pictures == 1:
+            base += (
+                " The user's message shows 1 picture to you directly: look at "
+                "it and answer from what you see; it is not a file in the "
+                "workspace, and no tool or code is needed to open it."
+            )
+        else:
+            base += (
+                f" The user's message shows {pictures} pictures to you directly: "
+                "look at them and answer from what you see; they are not files "
+                "in the workspace, and no tool or code is needed to open them."
+            )
     if blanks:
         shown = "; ".join(b[:80] for b in blanks)
         base += (
@@ -1040,6 +1057,24 @@ def extract_latest_user_text(
             return "\n".join(parts).strip()
         return str(content or "").strip()
     return ""
+
+
+def count_latest_user_pictures(messages: list[dict[str, Any]] | None) -> int:
+    """Count ``image_url`` parts in the most recent user message only."""
+    if not messages:
+        return 0
+    for m in reversed(messages):
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        content = m.get("content")
+        if not isinstance(content, list):
+            return 0
+        return sum(
+            1
+            for p in content
+            if isinstance(p, dict) and p.get("type") == "image_url"
+        )
+    return 0
 
 
 def pin_read_only(state: dict[str, Any]) -> None:
