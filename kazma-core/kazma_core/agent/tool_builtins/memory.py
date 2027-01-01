@@ -56,17 +56,18 @@ _origin: ContextVar[_Origin | None] = ContextVar("memory_origin", default=None)
 
 
 @contextmanager
-def helper_memory(chat: str | None = None, uid: str = "") -> Iterator[None]:
+def helper_memory(chat: str | None = None, uid: str = "", *, scheduled_prompt: str = "") -> Iterator[None]:
     """Bind the first chat for memory alone. A swarm task names its *chat* and
-    turn; started outside a running turn of that chat, it knows no more of it."""
+    turn; started outside a running turn of that chat, it knows no more of it.
+    A scheduled task has its prompt for the remember request, but no booking turn id."""
     if _origin.get() is not None:
         yield
         return
     here, turn = _chat_of_call()
-    if chat in (None, here):
+    if chat is None or (chat == here and not scheduled_prompt):
         chat, source = here, _Origin(here, turn, _turn_uid() or uid, _turn_question())
     else:
-        source = _Origin(chat, 0, uid, "")
+        source = _Origin(chat, 0, uid, scheduled_prompt)
     token = _origin.set(source if chat else None)
     try:
         yield
