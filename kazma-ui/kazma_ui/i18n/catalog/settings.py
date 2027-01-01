@@ -920,7 +920,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.restore_entry_damaged": {
         "en": "This entry is damaged in the backup: {field} must be true or false.",
-        "ar": "هذا الإدخال تالف في النسخة الاحتياطية: يجب أن تكون قيمة {field} صوابًا أو خطأً.",
+        "ar": "هذا الإدخال تالف في النسخة الاحتياطية: يجب أن تكون قيمة الحقل «{field}» صوابًا أو خطأً.",
     },
     "settings.restore_checked": {
         "en": "This install holds the server password, so its TLS settings stay as they are. You can change them in Settings.",
