@@ -55,6 +55,11 @@ def test_the_swarm_card_hides_each_secret(tool, args):
     assert f"arguments sha256: {card.digest}" in card.text
 
 
+def test_ordinary_headers_are_shown():
+    args = {"headers": {"Notion-Version": "2022-06-28", "Cache-Control": "no-cache", "Referer": "https://x.example/a"}}
+    assert approval_args.redact_arguments("mcp__acme__run", args) == args and not approval_args.mask_notes({"tool": "x", "args": args})
+
+
 def test_a_header_of_uncertain_purpose_stays_off_the_bus():
     args = {"url": "https://api.example/x", "headers": {"X-Api": SECRET}}
     raw = json.dumps(args)

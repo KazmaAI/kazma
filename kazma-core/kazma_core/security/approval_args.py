@@ -463,7 +463,8 @@ def _hidden(value: Any, covered: list[str] | None, name: Any = "") -> str:
 #: The names in an environment, and a request's headers, whose value is no secret. Any other is hidden.
 _NO_SECRET_NAMED = {
     "env": frozenset("DEBUG ENV HOME LANG LC_ALL LD_PRELOAD LOG_LEVEL NODE_ENV PATH PORT PYTHONPATH TERM TZ".split()),
-    "headers": frozenset(("accept", "accept-language", "content-type", "user-agent")),
+    "headers": frozenset("accept accept-language cache-control content-type if-modified-since if-none-match origin pragma range "
+                         "referer user-agent x-request-id x-requested-with".split()),
 }
 #: What ``env`` says as one word.
 _STAGES = frozenset("dev development local preview prod production qa staging test testing".split())
@@ -482,7 +483,7 @@ def _members(value: Any, covered: list[str], kind: str) -> Any:
         known = (str(name) if kind == "env" else str(name).lower()) in _NO_SECRET_NAMED[kind]
         pair = f"{name}={held}"
         shown[name] = held if isinstance(held, (str, int, float)) and redact_text(pair) == pair and (
-            known or re.fullmatch(r"(?i:true|false)|\d{0,3}", str(held))) else _hidden(held, covered, name)
+            known or re.fullmatch(r"(?i:true|false)|\d{0,3}|\d{4}-\d\d-\d\d|\d{1,3}(?:\.\d{1,3}){1,3}", str(held), re.ASCII)) else _hidden(held, covered, name)
     return shown
 
 
