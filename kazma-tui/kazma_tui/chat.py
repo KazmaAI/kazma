@@ -472,6 +472,10 @@ class ChatPanel(Vertical):
                     self.write("system", word("stop.request"))
                 else:
                     self.write("error", handoff("turn.recover"))
+                if result.get("warning"):
+                    self.write("error", word("chat.abort_marker_failed"))
+                if key := result.get("memory_notice"):
+                    self.write("system", word(key))
         except Exception:
             self.write("error", handoff("turn.recover"))
         finally:

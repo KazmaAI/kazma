@@ -327,7 +327,7 @@ def test_a_telegram_turn_reads_the_web_chat_and_not_another_space(tmp_path, monk
     for session in (web, other, forgotten):
         manager.put(session)
     token = set_current_tenant_id("space-a")
-    monkeypatch.setattr(own_chats, "_remembered", lambda key, space: key != "web-gone")
+    monkeypatch.setattr(own_chats, "_remembered", lambda key, space, conn=None: key != "web-gone")
     try:
         manager.mark_deleted("web-gone", "web-gone")
         # mark_deleted hides it; the remembered stub is the other door.

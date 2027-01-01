@@ -340,7 +340,7 @@ The page direction follows the language. Kazma listens on `KAZMA_PORT` (default 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `time_travel.enabled` | bool | `true` | Enable `/replay`. |
-| `time_travel.max_snapshots` | int | `50` | Snapshot cap (per thread). ConfigStore override `time_travel.max_snapshots` (Settings → Memory → Time travel) takes precedence over this value; effective resolution is store > yaml > default. Applies at server startup. |
+| `time_travel.max_snapshots` | int | `50` | Steps kept per conversation. At startup, Settings → Memory → Time travel takes precedence over YAML, then the default. If the store is unavailable, Kazma waits for a successful read before applying this cap. |
 | `time_travel.retention_days` | int | `30` | Prune snapshots older than this many days (1–3650). ConfigStore override `time_travel.retention_days` (Settings → Memory → Time travel) is read LIVE by the daily maintenance loop — no restart needed. |
 | `time_travel.auto_maintain` | bool | `true` | Enable the daily snapshot prune + VACUUM loop. ConfigStore override `time_travel.auto_maintain` is read live, same as `retention_days`. |
 | `time_travel.db_path` | string | `kazma-data/snapshots.db` | Snapshot DB. |

@@ -847,7 +847,7 @@ def register_system_routes(self: Any) -> None:
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="invalid backup name")
         import sqlite3
-        from kazma_core.memory.backup import ForgetsPending, NotAMemoryBackup, memory_backup_path
+        from kazma_core.memory.backup import ForgetsPending, NotAMemoryBackup, RestoreNeedsSpace, memory_backup_path
         from kazma_core.paths import primary_memory_db
 
         # Only a backup of the memory database, never the operations
@@ -872,6 +872,12 @@ def register_system_routes(self: Any) -> None:
             except ForgetsPending as exc:
                 from fastapi.responses import JSONResponse
                 return JSONResponse({"detail": "forgets_pending", "forgets_pending": exc.pending}, status_code=409)
+            except RestoreNeedsSpace as exc:
+                from fastapi import HTTPException
+
+                from kazma_ui import i18n
+                raise HTTPException(status_code=507, detail=i18n.t(
+                    "memory.console.restore_space", i18n.current_language(), size=-(-exc.needed // 1024**2))) from None
             except NotAMemoryBackup:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=400, detail="not_a_memory_backup") from None

@@ -53,6 +53,7 @@ __all__ = [
     "chat_keys_for",
     "clear_thread_snapshots",
     "fork_thread",
+    "memory_rewind_notice",
     "projected_rows",
     "rewind_thread",
 ]
@@ -117,7 +118,14 @@ def _best_effort(what: str, fn: Callable[..., Any], *args: Any, default: Any = N
         return False, default
 
 
-def _restore_notices(removed: int | None, dropped: int) -> list[str]:
+def memory_rewind_notice(memory: dict[str, Any]) -> str:
+    """The catalog key for a restore or abort whose memory work is unfinished."""
+    if memory.get("ok") or memory.get("error") == "chat required":
+        return ""
+    return "replay.memory_pending" if memory.get("pending") else "replay.memory_failed"
+
+
+def _restore_notices(removed: int | None, dropped: int, memory_notice: str) -> list[str]:
     """Catalog keys for the parts of a successful restore that did not happen."""
     notices = []
     if removed is None:
@@ -126,6 +134,8 @@ def _restore_notices(removed: int | None, dropped: int) -> list[str]:
         notices.append("replay.transcript_failed")
     if dropped < 0:
         notices.append("replay.steps_failed")
+    if memory_notice:
+        notices.append(memory_notice)
     return notices
 
 
@@ -414,7 +424,8 @@ async def rewind_thread(
             before = await graph.aget_state(_config(thread_id))
             prior = str(((getattr(before, "config", None) or {}).get("configurable") or {})
                         .get("checkpoint_id") or "")
-            payload = await apply_snapshot_to_thread(graph, record.get_state(), thread_id)
+            memory: dict[str, Any] = {}
+            payload = await apply_snapshot_to_thread(graph, record.get_state(), thread_id, memory_result=memory)
             bump_rewind_generation(thread_id)
             # The conversation is rewritten: what follows completes the
             # rewind, and a step that fails is said, never a failed restore.
@@ -432,6 +443,7 @@ async def rewind_thread(
             )
             await _tell_tabs(thread_id, session_id=session_id, snapshot_id=snapshot_id,
                              turn_index=record.turn_index, message_count=len(restored))
+    memory_notice = memory_rewind_notice(memory)
     out = {
         "ok": True,
         "thread_id": thread_id,
@@ -444,14 +456,14 @@ async def rewind_thread(
         # later turns, and every surface says so.
         "transcript_kept": removed is None or removed < 0,
         "later_steps_removed": dropped,
-        "restore_notices": _restore_notices(removed, dropped),
+        "restore_notices": _restore_notices(removed, dropped, memory_notice),
         "prior_checkpoint_id": prior,
     }
     _metric("restore", "ok")
     await _audit("restore", "ok", prior_checkpoint_id=prior,
                  detail={"turn_index": record.turn_index, "transcript_rows_removed": removed or 0,
                          "transcript_kept": out["transcript_kept"],
-                         "later_steps_removed": dropped}, **audit)
+                         "later_steps_removed": dropped, "memory_notice": memory_notice}, **audit)
     logger.info("[rewind] %s restored %s to step %s (turn %d): %d transcript row(s), %d later step(s) removed",
                 surface, thread_id[:12], snapshot_id[:12], record.turn_index, removed or 0, dropped)
     return out

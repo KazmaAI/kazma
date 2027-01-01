@@ -52,6 +52,7 @@ class Script:
         self.plan_s = plan_s
         self.answer_s = answer_s
         self.events: list[str] = []
+        self.check: str = ""
 
     async def think(self, seconds: float) -> None:
         if seconds <= 0:
@@ -75,6 +76,14 @@ def build_graph(script: Script, *, checkpointer: bool = True) -> Any:
     async def supervisor(state: dict[str, Any]) -> dict[str, Any]:
         goal = str(state.get("active_goal") or "")
         messages = list(state.get("messages") or [])
+        if script.check and not state.get("task_check_nudge"):
+            from kazma_core.llm_stream import emit_token_delta
+
+            emit_token_delta(script.check, thread_id=state["thread_id"])
+            messages.extend([{"role": "assistant", "content": script.check},
+                             {"role": "system", "content": "check"}])
+            return dict(messages=messages, no_plan_bounce=1, task_check_nudge=True,
+                        next_node=NodeName.SUPERVISOR)
         tool, sep, target = goal.partition(":")
         if state.get("tool_calls_done") or not sep:
             await script.think(script.answer_s)
@@ -646,6 +655,46 @@ def test_a_web_turn_past_its_limit_is_cut_and_closed(no_env, monkeypatch, alerts
     assert closes and closes[0]["turn_id"] == "turn-tb"
     row = _reply_row(web_session)
     assert row["content"] == text and not row.get("pending")
+
+
+@pytest.mark.parametrize("asked,answer", [("Planet?", "Mercury. 58 million km."),
+                                          ("أي كوكب؟", "عطارد. ٥٨ مليون كم."),
+                                          ("Plan?", "```plan\n1. Look it up\n```\n\nMercury. 58 million km.")])
+def test_timeout_during_answer_check(monkeypatch, alerts, web_session, asked, answer):
+    from kazma_core.agent.turn import run_agent_turn
+    from kazma_core.agent.turn_budget import TurnBudget, _timed_out_text
+
+    monkeypatch.setenv(ENV, "1")
+    script = Script(answer_s=30)
+    script.check = answer
+    graph = build_graph(script)
+    notice = _timed_out_text(TurnBudget(1, "env"), asked)
+    expected = answer + "\n\n" + notice
+    app = run(run_agent_turn(graph=graph, thread_id="app", state=_turn_input("app", asked)))
+    frames = run(_web_segment(graph, "web", web_session, _turn_input("web", asked)))
+    assert app.text == expected and sum(str(m["content"]).count(answer) for m in app.state["messages"]) == 1
+    assert [d["notice"] for e, d in frames if e == "done"] == [notice]
+    assert _reply_row(web_session)["content"] == expected
+    assert [p["text"].strip() for p in _reply_row(web_session)["parts"] if p["type"] == "text"] == [answer, notice]
+
+
+@pytest.mark.parametrize("line,pending", [
+    ("Let me check.", False), ("سأتحقق…", False), ("Looking.", True),
+    ("```plan\n1. Look up the distance\n2. Answer\n```", False),
+    ("```plan\n١. أبحث عن المسافة\n٢. أجيب\n```\n\nسأتحقق…", False),
+])
+def test_timeout_skips_unfinished_text(alerts, line, pending):
+    from kazma_core.agent import turn_budget as tb
+
+    graph = build_graph(Script())
+    state = _turn_input("check", "q")
+    state.update(no_plan_bounce=1, task_check_nudge=True, tool_calls_pending=[{"id": "x"}] if pending else [])
+    state["messages"].append(dict(role="assistant", content=line))
+    cfg = _config("check")
+    run(graph.aupdate_state(cfg, state, as_node="supervisor"))
+    budget = tb.TurnBudget(1, "env")
+    text, _ = run(tb._end_timed_out_segment(graph, cfg, thread_id="check", input_state=None, budget=budget))
+    assert text == tb._timed_out_text(budget, "q")
 
 
 def test_without_the_budget_the_web_turn_runs_past_the_limit(no_env, monkeypatch, alerts, web_session):

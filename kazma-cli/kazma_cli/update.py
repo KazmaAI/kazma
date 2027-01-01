@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import functools
 import json
 import logging
 import re
@@ -971,14 +972,20 @@ def do_pip_update(
         return False
 
 
-def _extras_file() -> Path:
+@functools.cache  # said once
+def _say_home_unknown() -> None:
+    logger.warning("The install folder cannot be found out: the installed parts are kept in the settings only.")
+
+
+def _extras_file() -> Path | None:
     """User-level file that survives git pull / stash (project-local home)."""
     try:
         from kazma_core.paths import installed_extras_path
 
         return installed_extras_path()
     except Exception:
-        return Path.cwd() / ".kazma" / "installed_extras.json"
+        _say_home_unknown()
+        return None
 
 
 #: Read and write settings in a process of its own (:func:`_settings_in_a_child`).
@@ -1039,7 +1046,7 @@ def load_persisted_extras() -> list[str]:
 def _recorded_extras_file() -> list[str]:
     try:
         path = _extras_file()
-        if path.is_file():
+        if path is not None and path.is_file():
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 data = data.get("extras") or data.get("installed") or []
@@ -1067,11 +1074,12 @@ def persist_extras(extras: list[str]) -> None:
     clean = _normalize_extras(extras)
     try:
         path = _extras_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps({"extras": clean}, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps({"extras": clean}, indent=2) + "\n",
+                encoding="utf-8",
+            )
     except Exception as exc:
         logger.debug("Could not write installed_extras.json: %s", exc)
     try:

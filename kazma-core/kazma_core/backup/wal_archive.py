@@ -431,7 +431,7 @@ def _base_backup(record: dict[str, Any], superuser_password: str, *, run=subproc
     done = run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3600, check=False, env=env)
     if done.returncode != 0:
         shutil.rmtree(partial, ignore_errors=True)
-        said = ((done.stderr or done.stdout or "").strip().splitlines() or [""])[-1][:300]
+        said = " | ".join((done.stderr or done.stdout or "").strip().splitlines())[-2000:]
         if ended_by_kazmas_stop(done.returncode):
             raise StoppedByKazma(f"pg_basebackup was stopped by Kazma's own stop: {said}")
         raise RuntimeError(f"pg_basebackup exited {done.returncode}: {said}")
@@ -828,11 +828,20 @@ def wal_sweep(now: float | None = None) -> str:
             except StoppedByKazma as exc:
                 logger.info("[backup] %s; the next sweep takes it", exc)
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                from kazma_core.errors import validation_error
+                from kazma_core.observability.program_watch import _title
+                from kazma_ui.i18n import install_language, t
+
                 logger.warning("[backup] base backup failed: %s", exc)
                 reason = "pg_basebackup is not installed" if isinstance(exc, FileNotFoundError) and (
-                    not exc.filename or Path(exc.filename).stem == "pg_basebackup") else str(exc)
+                    not exc.filename or Path(exc.filename).stem == "pg_basebackup") else (
+                    "pg_basebackup did not finish within an hour") if isinstance(exc, subprocess.TimeoutExpired) else validation_error(exc)
+                # The server's own words name its address and the role: they stay in the log.
+                refused = any(word in reason.lower() for word in ("connect", "translate host", "authentication", "fatal:"))
+                lang = install_language()
+                detail = t("backup.base_connection", lang) if refused else reason[:500]
                 alert("backup.pg_base_backup", *copy_words("backup.pg_base_backup", reason,
-                      "The weekly database base backup failed", reason[:500]),
+                      _title("backup.pg_base_backup", lang), detail),
                       severity="warn", cooldown_s=6 * 3600.0)
     removed = prune(archive_dir, root)
     pushed = _push_offsite(archive_dir, root=root, tag=str(record.get("offsite_tag") or ""))

@@ -389,7 +389,7 @@ def register_filesystem_tools(registry: Any) -> None:
         if end_line is not None:
             start = start_line if start_line is not None else offset
             limit = max(1, end_line - start + 1)
-        return await _fr_tool(path, offset=offset, limit=limit)
+        return await _fr_tool(path, offset=offset, limit=limit, encoding=encoding)
     @registry.register(
         description=(
             "Write content to a local file (full overwrite). Creates parent directories "
@@ -399,7 +399,7 @@ def register_filesystem_tools(registry: Any) -> None:
     )
     async def file_write(path: str, content: str, encoding: str = "utf-8") -> str:
         from kazma_core.tools.file_write import file_write as _fw_tool
-        return await _fw_tool(path, content)
+        return await _fw_tool(path, content, encoding=encoding)
     @registry.register(
         description=(
             "Surgically edit an existing workspace file. Prefer this over file_write "

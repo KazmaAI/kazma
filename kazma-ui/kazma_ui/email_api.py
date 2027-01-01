@@ -191,10 +191,16 @@ from kazma_skills.native.email_manager.credentials import account_env, set_accou
 def email_status() -> JSONResponse:
     try:
         from kazma_skills.native.email_manager.credentials import status_summary
-        from kazma_skills.native.email_manager.router import detect_available_provider
+        from kazma_skills.native.email_manager.router import (
+            EmailNotConnectedError,
+            resolve_provider,
+        )
 
         data = status_summary()
-        data["active_provider"] = detect_available_provider()
+        try:
+            data["active_provider"] = resolve_provider("auto")
+        except EmailNotConnectedError:
+            data["active_provider"] = "none"
         # Auth modes
         from kazma_skills.native.email_manager.credentials import cred
 

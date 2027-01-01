@@ -2048,6 +2048,7 @@ def create_graph_handler(
             from kazma_ui.turn_abort import aborted_turn, question_at_cancel
 
             _ab_asked = None
+            _ab_note = ""
             try:
                 from kazma_core.agent.task_stop import stop_task_and_children
 
@@ -2073,9 +2074,15 @@ def create_graph_handler(
                     # A turn aborted before its answer leaves memory too (M09).
                     if _ab_turn:
                         from kazma_core.memory.forget import rewind_memory
+                        from kazma_ui.i18n import t
+                        from kazma_ui.thread_rewind import memory_rewind_notice
 
-                        await rewind_memory(thread_id, _before, _msgs, tenant_id=space_of_state(_snap.values),
-                                            from_turn=_ab_turn, aborted=True)
+                        _ab_memory = await rewind_memory(
+                            thread_id, _before, _msgs, tenant_id=space_of_state(_snap.values),
+                            from_turn=_ab_turn, aborted=True,
+                        )
+                        if key := memory_rewind_notice(_ab_memory):
+                            _ab_note = "\n" + language_lock.in_their_language("", t(key, "en"), t(key, "ar"))
                 from kazma_ui.turn_runtime import close_aborted_turn
 
                 await close_aborted_turn(thread_id)  # never raises
@@ -2101,7 +2108,7 @@ def create_graph_handler(
                 _ab_text, _ab_ctx = _prepare_tg_outbound(
                     msg,
                     "⛔ Task aborted — I won't continue it unless you ask me "
-                    "to redo it.",
+                    "to redo it." + _ab_note,
                     ctx,
                 )
                 await manager.send(OutboundMessage(

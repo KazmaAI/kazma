@@ -31,12 +31,12 @@ def _manager():
     return get_session_manager()
 
 
-def _remembered(key: str, space: str) -> bool:
+def _remembered(key: str, space: str, conn: sqlite3.Connection | None = None) -> bool:
     if not key:
         return True
     from kazma_core.memory.forget import chat_remembered
 
-    return chat_remembered(key, tenant_id=space)
+    return chat_remembered(key, tenant_id=space, conn=conn)
 
 
 def _asker_blocked() -> bool:
@@ -74,7 +74,7 @@ def _asker_keeps(session: Any) -> bool:
     return True
 
 
-def _visible(session: Any, space: str, manager: Any) -> bool:
+def _visible(session: Any, space: str, manager: Any, conn: sqlite3.Connection) -> bool:
     if not _asker_keeps(session):
         return False
     if str(getattr(session, "tenant_id", "") or "") not in ("", space):
@@ -82,7 +82,7 @@ def _visible(session: Any, space: str, manager: Any) -> bool:
     if manager.chat_deleted(session.session_id, session.thread_id or ""):
         return False
     try:
-        if not _remembered(session.session_id, space) or not _remembered(session.thread_id or "", space):
+        if not _remembered(session.session_id, space, conn) or not _remembered(session.thread_id or "", space, conn):
             return False
     except (sqlite3.Error, OSError, RuntimeError):
         logger.warning("[own-chats] the forget ledger could not be read; the chat is left out")
@@ -135,12 +135,26 @@ def _match(chats: list[Any], chat: str) -> Any | None:
 
 def _readable(manager: Any, space: str) -> list[Any]:
     """Filter before matching or listing, without changing the manager's cached sessions."""
+    from kazma_core.memory.forget import _open
+
+    try:
+        conn = _open()
+    except (sqlite3.Error, OSError, RuntimeError):
+        logger.warning("[own-chats] the forget ledger could not be read; the chat is left out")
+        return []
+    try:
+        return _readable_on(manager, space, conn)
+    finally:
+        conn.close()
+
+
+def _readable_on(manager: Any, space: str, conn: sqlite3.Connection) -> list[Any]:
     from kazma_core.memory.transcript_recall import _Reader
 
     reader = _Reader([], space)
     out = []
     for session in manager.list_all(include_archived=True, include_empty=True, prune_empty=False):
-        if not _visible(session, space, manager):
+        if not _visible(session, space, manager, conn):
             continue
         item = copy(session)
         try:

@@ -1742,9 +1742,9 @@ async def supervisor_node(
                 pass
         if _want_summary:
             try:
-                from kazma_core.agent.semantic_compact import inject_summary_of_dropped
+                from kazma_core.agent.semantic_compact import finish_trim
 
-                messages = await inject_summary_of_dropped(
+                messages = await finish_trim(
                     _before_trim_msgs, messages, llm=turn_llm
                 )
                 messages = sanitize_tool_chains(messages)

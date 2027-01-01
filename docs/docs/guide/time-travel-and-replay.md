@@ -104,7 +104,9 @@ A restore follows the same steps on every surface:
 
 If Kazma cannot tell where the step sits among the chat's messages, the later
 ones stay visible. The page or the reply then says so, and Kazma still goes on
-from the step. It also says when later messages or steps could not be deleted.
+from the step. It also tells you if later messages or steps could not be
+deleted, if forgetting will take a few minutes, or if you need to forget
+the turns yourself on the **Memory** page.
 
 The next message continues from the restored step.
 
@@ -144,7 +146,10 @@ the agent's state.
 | `auto_maintain` | `true` | Run the daily clean-up |
 | `retention_days` | `30` | The clean-up deletes steps older than this |
 
-The budgets are checked in the database on every save. The clean-up runs once
+Kazma checks each known limit on every save. If it cannot read a conversation
+or database step count limit at startup, it retries on later saves, at most
+once every five seconds. Until then, that count alone cannot remove steps.
+Size and per-turn limits still apply. The clean-up runs once
 a day (first pass two minutes after start), reads its two settings live, and
 compacts the file only when at least a quarter of it, and 8 MB, is free.
 A clean-up that did not remove what it deleted raises an operator alert.

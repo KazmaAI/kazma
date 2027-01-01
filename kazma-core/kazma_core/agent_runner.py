@@ -93,6 +93,24 @@ class AgentConfig:
     default_model: str = ""
     system_prompt: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+    _retry_identity: bool = field(default=False, init=False, repr=False)
+
+    def _read_identity(self) -> None:
+        """Apply the three overrides together, keeping YAML on a failed read."""
+        from kazma_core.config_store import get_config_store
+        from kazma_core.safety.deployment_policy import policy_read_failures
+
+        try:
+            store = get_config_store()
+            self.name, self.language, self.system_prompt = (
+                store.get("agent.name") or self.name,
+                store.get("agent.language") or self.language,
+                store.get("agent.system_prompt") or self.system_prompt,
+            )
+            self._retry_identity = False
+        except policy_read_failures():
+            self._retry_identity = True
+            logger.debug("[AgentRunner] Cannot read agent settings, using YAML", exc_info=True)
 
 
 def load_config(config_path: str | Path | None = None) -> AgentConfig:
@@ -122,39 +140,19 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     except Exception:
         _version = str(agent_cfg.get("version", "0.10.0")).split("+", 1)[0]
 
-    # Settings-UI overrides (ConfigStore) win over YAML for the agent identity
-    # fields — the Settings page persists agent.name / agent.language /
-    # agent.system_prompt there. Previously these keys were read back for
-    # display only, so UI edits silently never reached the running agent.
-    # Applied at agent construction (next boot), mirroring settings.py's
-    # ConfigStore-first display fallback.
-    try:
-        from kazma_core.config_store import get_config_store
-
-        _cs = get_config_store()
-        _name = _cs.get("agent.name") or agent_cfg.get("name", "kazma")
-        _language = _cs.get("agent.language") or agent_cfg.get("language", "en")
-        _system_prompt = _cs.get("agent.system_prompt") or raw.get("system_prompt", "")
-    except Exception:
-        logger.debug(
-            "[AgentRunner] ConfigStore agent-identity read failed — YAML values apply",
-            exc_info=True,
-        )
-        _name = agent_cfg.get("name", "kazma")
-        _language = agent_cfg.get("language", "en")
-        _system_prompt = raw.get("system_prompt", "")
-
-    return AgentConfig(
-        name=_name,
+    config = AgentConfig(
+        name=agent_cfg.get("name", "kazma"),
         version=_version,
         # Default to English so cultural Arabic context does not bias every
         # reply when the user has not set agent.language explicitly.
-        language=_language,
+        language=agent_cfg.get("language", "en"),
         rtl=agent_cfg.get("rtl", False),
         default_model=models_cfg.get("default", ""),
-        system_prompt=_system_prompt,
+        system_prompt=raw.get("system_prompt", ""),
         raw=raw,
     )
+    config._read_identity()
+    return config
 
 
 class DeclaredToolExecutor:
@@ -422,6 +420,10 @@ class KazmaAgent:
             llm_client=self._make_compaction_client(),
             memory_store=_memory_store,
         )
+        if self.config._retry_identity:
+            from kazma_core.eventloop import run_where_no_loop
+
+            run_where_no_loop(self.config._read_identity)
         self.system_prompt = compose_system_prompt(
             self.config.system_prompt or self._default_system_prompt()
         )
@@ -1417,7 +1419,7 @@ async def run_agent(
     3. Runs the input through the ReAct loop
     4. Returns the result state
     """
-    agent = KazmaAgent(config)
+    agent = await asyncio.to_thread(KazmaAgent, config)
 
     # Wire thread_id for durable resume
     if thread_id:
@@ -1451,7 +1453,7 @@ async def main() -> None:
         pass  # Logging must never block boot.
 
     config = await asyncio.to_thread(load_config)
-    agent = KazmaAgent(config)
+    agent = await asyncio.to_thread(KazmaAgent, config)
 
     # Connect MCP servers
     tool_count = await agent.connect_mcp_servers()
