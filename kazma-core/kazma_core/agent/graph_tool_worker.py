@@ -2177,12 +2177,14 @@ async def tool_worker_node(
             # command run and what a forget by text forgets.
             from kazma_core.safety.card_notes import card_language, reason_notes
             from kazma_core.safety.git_repo_programs import git_card_note
+            from kazma_core.security.approval_args import mask_notes
 
             _unexplained = [str(tc.get("name") or "") for tc in danger_tools if not _why.get(str(tc.get("id") or ""))]
             if _unexplained:
                 logger.error("[ToolWorker] the card holds calls with no reason to show: %s", _unexplained)
             _card_notes: list[dict[str, Any]] = reason_notes(
                 [(str(tc.get("name") or ""), _why.get(str(tc.get("id") or ""), [])) for tc in danger_tools])
+            _card_notes += await asyncio.to_thread(mask_notes, {"tools": tools_payload})
             if any(_print_notice(tc) for tc in danger_tools):
                 _card_notes.append({"code": "print_limits"})
             if any(id(tc) in _outside for tc in danger_tools):

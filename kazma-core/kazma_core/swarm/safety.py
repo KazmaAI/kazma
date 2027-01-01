@@ -490,7 +490,7 @@ class SafetyMiddleware:
     ) -> list[dict[str, Any]]:
         """The display fields the registry supplies. Never copy arguments into a note."""
         from kazma_core.safety.card_notes import REASON_CODES
-        from kazma_core.security.approval_args import redact_text, visible_marks
+        from kazma_core.security.approval_args import mask_notes, redact_text, visible_marks
 
         def display(value: Any) -> str:
             return visible_marks(redact_text(value))[0]
@@ -510,7 +510,7 @@ class SafetyMiddleware:
             reason = self.danger_reason(tool)
         if reason and not any(n["code"] == reason for n in shown):
             shown.append({"code": reason})
-        return shown
+        return shown + mask_notes({"tool": tool, "args": raw})
 
     async def _card_details(
         self, tool: str, raw: str | None, always_ask: bool, notes: list[dict[str, Any]] | None,
@@ -521,7 +521,7 @@ class SafetyMiddleware:
         tracker = bound_tracker()
         lang = card_language(tracker.task_text if tracker else "")
         shown = await asyncio.to_thread(self._worker_notes, tool, raw, always_ask, notes)
-        return {"card_notes": shown, "card_lang": lang}
+        return {"card_notes": shown, "card_lang": lang, "judged": True}  # what is hidden (covered_notes)
 
     async def _ask_the_bus(
         self,
