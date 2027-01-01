@@ -1402,7 +1402,7 @@ async def tool_worker_node(
         _file_asks = {key for key, step in _steps.items() if not step.source.approved}
         _covered = set(_steps) - _file_asks
         _outside = {id(tc) for tc in pending if _gw.get("file_task") and id(tc) not in _steps
-                    and file_task.outside(tc["name"])}
+                    and file_task.outside(tc["name"], state)}
 
         def _print_notice(tc: PendingToolCall) -> bool:
             return tc["name"] == "pdf_optimize" or (
@@ -1417,15 +1417,12 @@ async def tool_worker_node(
             if str(tc.get("id") or "") in _rebuild:
                 notes.append({"code": "document_rebuild"})
 
-        from kazma_core.agent.turn_input import extract_active_attachments
-
         # Attachment hints can only add a restriction. They never authorize a path.
         _rebuild = {
             str(tc.get("id") or "") for tc in pending
             if tc["name"] in {"generate_pdf", "generate_docx", "generate_xlsx", "generate_pptx",
                               "generate_markdown_doc"}
-            and (state.get("active_attachments") or _gw.get("file_task")
-                 or extract_active_attachments(state.get("messages"), user_text=_user_text))
+            and file_task.rebuilds(state, user_text=_user_text)
         }
 
         # A call that might repeat an outside action done (or perhaps done)
