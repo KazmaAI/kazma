@@ -177,7 +177,7 @@ def partition(names: list[str], count: int, weights: dict[str, int]) -> list[lis
 
 def deal(names: list[str], of: int) -> list[list[str]]:
     """The tests of each of *of* parts: the same for the same names, in every
-    process and in both lanes (``postgres_suite_part`` keeps the same)."""
+    process and in both lanes."""
     return partition(names, of, {n: CELL_SECONDS.get(n.rpartition("[")[2].removesuffix("]"), 12) for n in names})
 
 
