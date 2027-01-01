@@ -2179,12 +2179,12 @@ async def tool_worker_node(
                 # A repeat card: its answers, and the earlier receipts each of
                 # its calls might repeat -- the answer binds to them alone.
                 **({"effect_card": _effect_card} if _effect_card else {}),
-                "asked_from": str((state.get("_gateway") or {}).get("platform") or ""),
                 # Early in the payload: the approval record cuts a long one
                 # (hitl_gates._PAYLOAD_MAX), and this is what an approval of
                 # a forget by text approves.
                 **({"forget_fp": _forget_fps} if _forget_fps else {}),
                 **({"file_marks": _file_marks} if _file_marks else {}),
+                "asked_from": str((state.get("_gateway") or {}).get("platform") or ""),
                 "tool": primary_tool,
                 "args": primary_args,
                 "tools": tools_payload,
