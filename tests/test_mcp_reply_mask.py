@@ -142,7 +142,7 @@ async def test_http_replies(bridge, monkeypatch, caplog, transport, signed_in):
     for token in tokens if signed_in else [KEY]:
         auth = {"type": "bearer", "token": token} if token == KEY else {}
         entry = dict(HTTP, transport=transport, auth=auth, headers={"X-Key": "apple-pie"})
-        await bridge.connect_from_config([entry], raise_on_error=True)
+        await bridge.connect_from_config([entry], raise_on_error=True, restart_stopped=True)
         assert set(seen) == {token}
         await _check_replies(bridge, monkeypatch, caplog, "before **** **** after", [token, "apple-pie"])
         record["expires_at"] = 0
