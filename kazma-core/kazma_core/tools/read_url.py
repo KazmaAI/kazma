@@ -345,7 +345,8 @@ def _page_key(url):
     from kazma_core.web_acquire.origins import _origin
     from kazma_core.web_acquire.robots import active_robots
     bot = bool((context := active_robots.get()) and context.enforce())  # named KazmaBot, as saves are: a site may refuse only that name
-    parts = urlsplit(url := url if url.startswith(("http://", "https://")) else "https://" + url)
+    from kazma_core.security.ssrf import web_address
+    parts = urlsplit(url := web_address(url))
     address = hashlib.sha256(((parts.path or "/") + "?" + parts.query).encode()).digest()
     query = "&".join(q for q in parts.query.split("&") if not q.lower().startswith("utm_"))
     return (require_space_id(), _origin(url), bot), address, (hash(parts.path.rstrip("/")), hash(query) if query else None)
@@ -1052,9 +1053,9 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
     if cached is not None:
         return cached
 
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
+    from kazma_core.security.ssrf import web_address
 
+    url = web_address(url)
     require_scope(url)
     try:
         from kazma_core.security.ssrf import SSRFError, validate_url

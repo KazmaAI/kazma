@@ -70,7 +70,7 @@ def _refused_inflight(iid: str, lang: str):
 
 def _status_without_views(route):
     """The chat's status as the kill-switch leaves it: no gate view."""
-    got = route.fetch()
+    got = route.fetch(max_retries=2)
     body = got.json()
     body["gate_views"] = []
     route.fulfill(response=got, body=json.dumps(body), content_type="application/json")
@@ -208,7 +208,7 @@ def _git_refs(card: dict) -> dict:
 
 def _replayed_as_git(route):
     """The chat's stored messages, each card's notes a git_programs reference."""
-    got = route.fetch()
+    got = route.fetch(max_retries=2)
     body = got.json()
     for message in body if isinstance(body, list) else body.get("messages") or []:
         for part in (message or {}).get("parts") or []:
@@ -219,7 +219,7 @@ def _replayed_as_git(route):
 
 def _views_as_git(route):
     """The chat's status, each gate view's card a git_programs reference."""
-    got = route.fetch()
+    got = route.fetch(max_retries=2)
     body = got.json()
     for view in body.get("gate_views") or []:
         if isinstance(view, dict) and isinstance(view.get("payload"), dict):
