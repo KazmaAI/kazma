@@ -22,7 +22,6 @@ from kazma_core.db.sqlite_session import committed_and_closed
 from kazma_core.errors import safe_error
 from kazma_core.memory.hygiene import belief_version
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
-from kazma_core.observability.log_words import words_for_log
 from kazma_ui.json_body import check_switches
 
 logger = logging.getLogger(__name__)
@@ -43,7 +42,7 @@ def _protection(conn: sqlite3.Connection, eid: str, tenant: str) -> str | None:
     try:
         return protection(conn, eid, tenant_id=tenant)
     except sqlite3.Error:
-        logger.warning("[memory_api] protection check failed for %s", words_for_log(eid), exc_info=True)
+        logger.warning("[memory_api] protection check failed for 1 entity", exc_info=True)
         return "unknown"
 
 
@@ -55,7 +54,7 @@ def _merge_refusal(conn: sqlite3.Connection, source_id: str, target_id: str, ten
     try:
         return merge_refusal(conn, source_id, target_id, tenant_id=tenant)
     except sqlite3.Error:
-        logger.warning("[memory_api] merge protection check failed for %s", words_for_log(source_id), exc_info=True)
+        logger.warning("[memory_api] protection check failed for 1 merge", exc_info=True)
         return "unknown"
 
 
@@ -129,7 +128,7 @@ def register_undo(restore: Any, *, label: str, kind: str) -> str:
     Args:
         restore: an ``async def``/coroutine factory that replays the inverse
                  mutation. Called with no args by ``POST /undo/{token}``.
-        label:   human-readable summary for logs ("invalidated 3 beliefs").
+        label:   human-readable summary returned to the caller.
         kind:    op category (invalidate / link / edit / delete-entity).
 
     Returns:
@@ -334,7 +333,7 @@ def _entity_owner(conn: sqlite3.Connection, eid: str) -> str | None:
     try:
         return entity_owner(conn, eid, _memory_tenant_id())
     except sqlite3.Error:
-        logger.warning("[memory_api] entity owner lookup failed for %s", words_for_log(eid), exc_info=True)
+        logger.warning("[memory_api] owner lookup failed for 1 entity", exc_info=True)
         return None
 
 
@@ -638,12 +637,10 @@ async def undo_action(token: str) -> dict[str, Any]:
         result = await restore() if callable(restore) else None
         if result and result.get("skipped"):
             return {"ok": False, "error": "undo_changed", "code": "undo_changed", "result": result}
-        logger.info(
-            "[memory_api] undo %s (%s): %s",
-            entry.get("kind"),
-            words_for_log(entry.get("label")),
-            "restored",
-        )
+        # A single restore returns an id, a batch returns a count.
+        restored = (result or {}).get("restored", (result or {}).get("updated", 0))
+        count = restored if isinstance(restored, int) else int(bool(restored))
+        logger.info("[memory_api] undo %s restored %d", entry["kind"], count)
         return {
             "ok": True,
             "kind": entry.get("kind"),
@@ -651,7 +648,7 @@ async def undo_action(token: str) -> dict[str, Any]:
             "result": result,
         }
     except Exception as exc:
-        logger.exception("[memory_api] undo %s failed", entry.get("kind"))
+        logger.exception("[memory_api] undo %s failed", entry["kind"])
         return {"ok": False, "error": safe_error(exc)}
 
 
@@ -1665,14 +1662,34 @@ def _current_fact(conn: sqlite3.Connection, bid: str, only: str | None) -> sqlit
     return conn.execute(sql, (bid, only, only)).fetchone()
 
 
+def _named_alike(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, sqlite3.Row]:
+    """The other current facts of the same subject under the same name."""
+    return {r["id"]: r for r in conn.execute(
+        "SELECT id, object, predicate_type, extraction_method, metadata_json FROM beliefs WHERE tenant_id IS ? "
+        "AND subject=? AND predicate=? AND id<>? AND valid_until IS NULL AND invalidated_at IS NULL",
+        (row["tenant_id"], row["subject"], row["predicate"], row["id"]))}
+
+
 def _beside(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, sqlite3.Row]:
     from kazma_core.memory.belief_mutation import _classify_predicate
     if _classify_predicate(row["predicate"], row["predicate_type"]) != "functional":
         return {}
-    return {r["id"]: r for r in conn.execute(
-        "SELECT id, predicate_type, extraction_method FROM beliefs WHERE tenant_id IS ? AND subject=? "
-        "AND predicate=? AND id<>? AND valid_until IS NULL AND invalidated_at IS NULL",
-        (row["tenant_id"], row["subject"], row["predicate"], row["id"]))}
+    return _named_alike(conn, row)
+
+
+def _told_again(conn: sqlite3.Connection, row: sqlite3.Row, known: set[str]) -> bool:
+    """Whether an entry that came after *known* says all that *row* says: the
+    same words, days and speaker. Two visits to one place are two facts, and
+    where they differ both stay."""
+    from kazma_core.memory.belief_mutation import _same_value
+    from kazma_core.memory.fact_days import metadata_of
+
+    def told(fact: sqlite3.Row) -> list[Any]:
+        meta = metadata_of(fact["metadata_json"])
+        return [meta.get(k) or None for k in ("started", "planned", "happened", "said_by")]
+
+    return any(bid not in known and _same_value(other["object"], row["object"]) and told(other) == told(row)
+               for bid, other in _named_alike(conn, row).items())
 
 
 def _occupied(conn: sqlite3.Connection, row: sqlite3.Row, known: set[str]) -> bool:
@@ -1797,7 +1814,7 @@ def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
             conn.rollback()
             conn.close()
             return {"ok": False, "error": "fact_changed", "code": "fact_changed"}
-        known = set(_beside(conn, row))
+        known = set(_named_alike(conn, row))
         # Null embedding when payload text changes so stale vectors don't rank.
         if object_changed:
             conn.execute(
@@ -1873,7 +1890,8 @@ def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
             with committed_and_closed(_conn()) as c:
                 c.execute("BEGIN IMMEDIATE")
                 live = _current_fact(c, bid, only)
-                if (not live or belief_version(live) != written or _occupied(c, row, known)
+                again = _told_again(c, row, known)
+                if (not live or belief_version(live) != written or (not again and _occupied(c, row, known))
                         or c.execute("SELECT COUNT(*) FROM memory_forget_applied").fetchone()[0] != forget_count):
                     return {"restored": 0, "skipped": 1}
                 restored = c.execute(
@@ -1885,6 +1903,10 @@ def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
                 )
                 if not restored.rowcount:
                     return {"restored": 0, "skipped": 1}
+                if again:  # the newer entry says it: this one closes, with its own words back
+                    now = time.time()
+                    c.execute("UPDATE beliefs SET valid_until=?, invalidated_at=? "
+                              "WHERE id=? AND (? IS NULL OR tenant_id = ?)", (now, now, bid, only, only))
                 endpoints = [row["subject"], row["object"], subject, obj]
                 recompute_entity_counts(c, entity_ids_named(c, endpoints, tenant_id=owner), tenant_id=owner)
             return {"restored": bid}
@@ -2026,7 +2048,7 @@ def _invalidate_batch_sync(wanted: list[str], versions: dict | None = None) -> d
         # no longer see them as active.
         warn_orphaned = _would_orphan(conn, [b for b in wanted if b in owned], tenant_id=tid)
         only = narrowed_to(tid)
-        known = {b: set(_beside(conn, row)) for b in owned if (row := _current_fact(conn, b, only))}
+        known = {b: set(_named_alike(conn, row)) for b in owned if (row := _current_fact(conn, b, only))}
     finally:
         conn.close()
 
@@ -2063,7 +2085,11 @@ def _invalidate_batch_sync(wanted: list[str], versions: dict | None = None) -> d
                 endpoints: dict[str, list[str]] = {}
                 for bid, written in invalidated_ids.items():
                     row = _current_fact(conn, bid, only)
-                    if row and belief_version(row) == written and not _occupied(conn, row, known[bid]):
+                    if not row or belief_version(row) != written:
+                        continue
+                    if _told_again(conn, row, known[bid]):
+                        restored += 1
+                    elif not _occupied(conn, row, known[bid]):
                         restored += conn.execute(
                             "UPDATE beliefs SET valid_until=NULL, invalidated_at=NULL "
                             "WHERE id=? AND (? IS NULL OR tenant_id = ?)", (bid, only, only),

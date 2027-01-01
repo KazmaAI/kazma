@@ -2013,10 +2013,11 @@
             try {
                 const data = await this._fetch('/api/settings/containers');
                 if (data && data.installed) {
+                    const known = typeof data.engine === 'string';
                     this.containerEngine = {
-                        engine: typeof data.engine === 'string' ? data.engine : '',
+                        engine: known ? data.engine : (data.effective || ''),
                         effective: data.effective || '',
-                        loaded: true,
+                        loaded: known, // a choice that could not be read is shown, not saved over
                         installed: { kazma: !!data.installed.kazma, desktop: !!data.installed.desktop },
                     };
                 }

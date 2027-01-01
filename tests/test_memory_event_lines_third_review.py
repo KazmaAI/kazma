@@ -280,8 +280,8 @@ def test_a_habit_never_hides_the_other_event_of_a_period(mem, dentist, other, qu
     assert [dentist in hits[0].content, other in hits[1].content] == [True, True], [h.content for h in hits]
     # The occasions the block has no room for are counted, not lost.
     shown = [h for h in hits if dentist in h.content]
-    assert len(hits) == 5 and len(shown) + int(shown[0].metadata["more"]) == 6
-    assert [h.metadata.get("more") for h in shown[1:]] == [None] * (len(shown) - 1)
+    assert len(hits) == 5 and len(shown) + int(shown[0].metadata["more_events"]) == 6
+    assert [h.metadata.get("more_events") for h in shown[1:]] == [None] * (len(shown) - 1)
 
 
 def test_a_period_shows_its_own_occasions_only(mem):
@@ -312,7 +312,7 @@ def test_a_list_shows_every_place_before_a_habits_occasions(mem, gym, places, qu
     hits, _rows = _ordered(mem, named, [gym], listing=True, limit=12)
     contents = [h.content for h in hits]
     assert [any(p in c for c in contents[:6]) for p in places] == [True] * 5, contents
-    assert len({h.id for h in hits}) == 12 and int(hits[0].metadata["more"]) == 20 - (12 - 5)
+    assert len({h.id for h in hits}) == 12 and int(hits[0].metadata["more_events"]) == 20 - (12 - 5)
 
 
 def test_a_lists_siblings_are_those_asked_about_then_the_newest(mem):
