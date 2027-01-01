@@ -262,7 +262,6 @@ _F_STRING = re.compile(r"(?i)(?:fr?|rf)(?:\"\"|'')?\Z")
 _KEPT = "\ufdd0(\\d+)\ufdd0"
 _PARAMETERS = re.compile(rf"""[\w-]+=\*{{4}}(?P<kept>{_KEPT})?(?P<after>(?:&(?:page|per_page|limit|offset|q|lang|format|sort|order|fields|"""
                          r"""units|city|x|y)=[^\s&"']*+)*+[])}"',;]*+)""")
-_ADDRESS = re.compile(r"""(?:(?<=["'])|(?<!\S)[^\s"'?:]*+://)[^\s"'?]*+\?[^\s"']*+\Z""")
 #: The marks after a value.
 _AFTER = re.compile(r"""(?<=\*{4})[])},;:&|\\'"]+""")
 _QUOTE_OR_COMMENT = re.compile(r"""\\.|['"\n]|(?<!\S)#""", re.DOTALL)
@@ -405,6 +404,14 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     return cut if plain else 0
 
 
+def _in_query(text: str, start: int) -> bool:
+    """Whether *start* stands among the parameters of an address, or of a path in quotes."""
+    word = re.split(r"""[\s"']""", text[max(0, start - 200):start])[-1]
+    at = start - len(word)
+    before = text[at - 1:at]
+    return "?" in word and (before in ("'", '"') or not before.strip() and bool(re.match(r"[^?:]*+://", word)))
+
+
 def _no_secret(text: str, start: int, end: int, opened: int, code: bool) -> str:
     """What a card shows for a hidden ``text[start:end]`` that surely holds no secret, or none beside a mask; "" for any
     other."""
@@ -421,7 +428,7 @@ def _no_secret(text: str, start: int, end: int, opened: int, code: bool) -> str:
                                 and _CONDITION.search(text, max(0, start - 200), start)):
         return hit
     after = _PARAMETERS.fullmatch(hit)
-    if after and (after["kept"] if "&" not in after["after"] else _ADDRESS.search(text, max(0, start - 200), start)
+    if after and (after["kept"] if "&" not in after["after"] else _in_query(text, start)
                   and mask_urls_in_text(after["after"]) == after["after"]):
         return hit if after["kept"] else URL_PASSWORD_MASK + after["after"]
     return ""
