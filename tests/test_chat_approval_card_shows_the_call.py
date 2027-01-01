@@ -21,7 +21,8 @@ from kazma_gateway.adapters.message_parts import markdown_parts
 from kazma_gateway.adapters.whatsapp import WhatsAppAdapter
 from kazma_gateway.agent_handler import hitl
 from kazma_gateway.agent_handler.graph import create_graph_handler
-from kazma_gateway.agent_handler.store import _InMemoryStore
+from kazma_gateway.agent_handler.store import _build_target_id, _InMemoryStore
+from kazma_gateway.approval_words import say_key
 from kazma_gateway.gateway import GatewayManager, IncomingMessage
 from tests import test_chat_app_cards_arrive as arrive
 
@@ -31,9 +32,11 @@ APPS = ("discord", "telegram", "slack", "whatsapp")
 AS_WRITTEN = {
     "discord": re.compile(r"```\n(.+?)\n```|\\([^a-zA-Z0-9\s])", re.S),
     "telegram": re.compile(r"<pre>(.+?)</pre>|<code>(.+?)</code>", re.S),
-    "slack": re.compile(r"\x02(.+?)\x03", re.S),
+    "slack": re.compile(r"\x02(.+?)\x03|```\n(.+?)\n```", re.S),
     "whatsapp": re.compile(r"```\n?(.+?)\n?```|`([^`\n]+)`", re.S),
 }
+#: The line above each message of a call the card has no room for.
+HEAD = re.compile(r"(?m)^.* · \d (?:of|من) \d.*$")
 _MARKS = r"\*[^*\n]+\*|\b_[^_\n]+_\b|`[^`\n]+`|https?://\S+"
 #: What it draws in the rest as something else: hidden, a link, a ping, a mark that disappears.
 DRAWN = {
@@ -80,7 +83,8 @@ def read(app: str, bodies: list[dict]) -> tuple[str, list[str]]:
         kept: list[str] = []
 
         def keep(found: re.Match, kept: list[str] = kept) -> str:
-            kept.append(next(g for g in found.groups() if g is not None))
+            kept.append((html.unescape if app == "slack" and found[0][0] == "`" else str)(
+                next(g for g in found.groups() if g is not None)))
             return chr(0xE000 + len(kept) - 1)
 
         text = AS_WRITTEN[app].sub(keep, text or body.get("content") or body.get("text") or "")
@@ -109,9 +113,10 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
     manager.add_adapter(arrive.TelegramAdapter(token=arrive.TOKENS["telegram"], allow_all=True))
     manager.add_adapter(arrive.SlackAdapter(bot_token=arrive.TOKENS["slack"], app_token="demo-app", allow_all=True))
     manager.add_adapter(WhatsAppAdapter("demo", "1", allow_all=True, client=client))
+    manager.adapter_named("whatsapp").heard_from("96555")
 
     def place(app: str) -> dict:
-        return {"chat_id": arrive.CHATS["telegram"], "channel_id": arrive.CHATS.get(app, "96555"), "user_id": "7"}
+        return {"chat_id" if app in ("telegram", "whatsapp") else "channel_id": arrive.CHATS.get(app, "96555"), "user_id": "7"}
 
     def got(app: str) -> list[dict]:
         bodies = [p["body"] for p in apps.taken(app)] if app != "whatsapp" else list(whatsapp)
@@ -138,7 +143,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
     async def ask(app: str, payload: dict) -> tuple[list[dict], str, list[str]]:
         hitl._recent_cards.clear()
         first, thread = await say(app, "اكتب", payload), f"gw-{app}-7"
-        await hitl._deliver_resume(manager, platform=app, target_id=f"{app}:{place(app)['channel_id']}", ctx=place(app),
+        await hitl._deliver_resume(manager, platform=app, target_id=_build_target_id(app, place(app)), ctx=place(app),
                                    thread_id=thread, result_state={}, chained={**payload, "interrupt_id": "gate-1"},
                                    fallback_text="")
         assert first and first == got(app), "a resumed turn's card is not the card a turn asks with"
@@ -147,7 +152,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
         return first, f"{thread}~gate-1", pressed[-1]
 
     return SimpleNamespace(card=lambda app, payload: asyncio.run(ask(app, payload)), got=got, say=say, manager=manager,
-                           discord=discord)
+                           discord=discord, client=client, place=place)
 
 
 @pytest.mark.parametrize("kind", CARDS)
@@ -163,11 +168,16 @@ def test_a_person_reads_what_they_approve_and_nothing_of_it_is_live(chat, app, k
         assert drawn == [], f"{app} hides, links or changes a part of the card ({lang})"
         assert app != "telegram" or bodies[0]["parse_mode"] == "HTML", "the card's marks are sent as its words"
         assert [w for w in words if w not in seen] == [], f"{app} does not show a part of the call ({lang})"
-        card = hitl._build_approval_prompt(payload, ident.partition("~")[0], platform=app)["text"]
+        parts = [b for b in bodies if re.search(" · [1-4] (?:of|من) [1-4]", str(b))]  # what the card cuts, above it
+        assert bool(parts) == ("command" in kind) and bodies[:len(parts)] == parts
+        assert not parts or "".join(payload["args"]["command"].split()) in "".join(HEAD.sub("", read(app, parts)[0]).split())
+        seen = read(app, bodies[len(parts):])[0]
+        card = hitl._build_approval_prompt(payload, ident.partition("~")[0], platform=app,
+                                           above=say_key("gateway.hitl.whole_above", lang))["text"]
         assert "".join(seen.split()).lstrip("❓") in "".join(card.split()), "words the card does not say"
         assert app == "slack" or "".join(seen.split()) == "".join(card.split()), "a part of the card is lost"
         assert pressed and all(b.endswith(ident) for b in pressed), "its buttons answer another card"
-        assert kind != "a cut command" or [b.split(":")[1] for b in pressed] == ["deny"], "approved here, read nowhere"
+        assert not parts or "approve" in [b.split(":")[1] for b in pressed], "read here, approved nowhere"
 
 
 @pytest.mark.parametrize("app", arrive.PLATFORMS)

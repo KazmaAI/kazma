@@ -25,7 +25,7 @@ from kazma_core.swarm.safety import SafetyMiddleware
 from kazma_core.x_api import policy
 from kazma_core.x_api.config import XCredentials
 from tests import test_chat_app_cards_arrive as arrive
-from tests.test_chat_approval_card_shows_the_call import APPS, apps, chat, read  # noqa: F401 -- the fixtures
+from tests.test_chat_approval_card_shows_the_call import APPS, HEAD, apps, chat, read  # noqa: F401 -- the fixtures
 from tests.test_hitl_card_readability import _card_of
 from tests.test_no_card_no_approve import _typed
 from tests.test_swarm_approval_page import _client
@@ -35,7 +35,7 @@ WRITE = {"name": "file_write", "arguments": {"path": "a.txt", "content": "x"}}
 #: The lengths of a call's drafts, for each call of a card; whether a chat app's card has room for all of it.
 CARDS = {
     "a post that fits": ([[2900]], True),
-    "a post too long": ([[5000]], False),
+    "a post too long": ([[3600]], False),
     "ten drafts that fit": ([[900] + [200] * 9], True),
     "ten drafts too long": ([[500] * 10], False),
     "two posts that fit": ([[350], [350]], True),
@@ -82,15 +82,11 @@ def test_a_chat_app_approves_only_drafts_it_showed_to_their_end(chat, monkeypatc
     card = {**asyncio.run(_card_of(monkeypatch, *calls)), "card_lang": lang, "interrupt_id": "gate-1"}
     for app in APPS:
         bodies, _ident, pressed = chat.card(app, card)
-        seen = _squeezed(read(app, bodies)[0])
-        assert any("approve" in button for button in pressed) is fits, f"{app}: {pressed}"
+        seen = _squeezed(HEAD.sub("", read(app, bodies)[0]))
+        assert any("approve" in button for button in pressed), f"{app}: {pressed}"
         assert any("deny" in button for button in pressed), f"{app} offers no Deny"
-        if fits:
-            assert [d[-20:] for d in drafts if _squeezed(d) not in seen] == [], f"{app} approves a draft it did not show"
-        else:
-            assert _squeezed(t("gateway.hitl.command_cut", lang)) in seen, f"{app} does not say where to approve it"
-            how_much = _squeezed(t("gateway.hitl.clip_hidden", lang)).split("{shown}")
-            assert re.search(r"[\d,]+".join(map(re.escape, how_much)), seen), f"{app} does not say how much is missing"
+        assert [d[-20:] for d in drafts if _squeezed(d) not in seen] == [], f"{app} approves a draft it did not show"
+        assert fits is not (_squeezed(t("gateway.hitl.whole_above", lang)) in seen), f"{app} does not say where all of it is"
     said, recorder = _typed(monkeypatch, "/hitl approve thread~gate-1", card)
     if fits:
         assert recorder.await_args.kwargs["decision"] == "approved"
