@@ -640,7 +640,7 @@ class MCPBridgeError(Exception):
 
 
 class _NotSent(MCPBridgeError):
-    """The server was saved anew while this request waited for its turn: none of it left Kazma."""
+    """The server was saved anew or ended while this request waited for its turn: none of it left Kazma."""
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -658,7 +658,7 @@ class _ReadLock(asyncio.Lock):
         await super().acquire()
         if self.retired:
             self.release()
-            raise _NotSent("MCP server settings changed before dispatch")
+            raise _NotSent("its settings changed while this call waited for its turn")
         self.started = time.monotonic()
         return True
 
@@ -810,8 +810,8 @@ class _Stdio:
                 self.loop.call_soon_threadsafe(self.receive, data, ready)
                 ready.wait()  # Bound the number of lines queued on the loop.
                 ready.clear()
-        except (OSError, ValueError, EOFError, RecursionError) as exc:
-            with suppress(RuntimeError):
+        except (OSError, ValueError, EOFError, RecursionError, RuntimeError) as exc:
+            with suppress(RuntimeError):  # The loop has ended.
                 self.loop.call_soon_threadsafe(self.end, exc)
 
     def end(self, reason):
@@ -1867,9 +1867,9 @@ class AsyncMCPManager:
                 outcome = "hard" if is_error else "ok"
             return {"content": content, "is_error": is_error, "outcome": outcome}
 
-        except _NotSent:
-            return {"content": f"Nothing was sent: the settings of MCP server '{server_name}' changed while this call "
-                               "waited for its turn. Call the tool again if it is still needed.",
+        except _NotSent as exc:
+            return {"content": f"Nothing was sent to MCP server '{server_name}': {exc}. "
+                               "Call the tool again if it is still needed.",
                     "is_error": True, "refused": True, "not_run": True}
         except MCPBridgeError as exc:
             duration_ms = (time.monotonic() - start) * 1000
@@ -2292,7 +2292,7 @@ class AsyncMCPManager:
                 read timeout fires.
         """
         if handle.read_lock.retired:
-            raise _NotSent("MCP server settings changed before dispatch")
+            raise _NotSent("its settings changed while this call waited for its turn")
         request = _jsonrpc_request(method, params)
         raw = json.dumps(request) + "\n"
         handle.in_flight += 1
@@ -2459,7 +2459,7 @@ class AsyncMCPManager:
                 await self._write_stdin(proc, raw)
                 return _jsonrpc_parse(await proc.stdout.readline())
             if handle.process is not proc or (proc.channel and proc.channel.ended):
-                raise MCPBridgeError("The server connection ended, nothing was sent")
+                raise _NotSent("its connection ended, nothing was sent")
             pipe = proc.channel = proc.channel or _Stdio(self, handle)
             key = request.get("id")
             pipe.job = Future()
