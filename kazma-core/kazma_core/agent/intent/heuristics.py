@@ -66,14 +66,27 @@ _HAND_BACK_RE = re.compile(
 _AS_IT_IS_RE = re.compile(
     r"\b(?:as\s+(?:data|is|written|given)|verbatim|word\s+for\s+word|unchanged|exact|exactly)\b"
     r"|(?<![\w])(?:كما\s+(?:هو|هي|ورد|وردت)|حرفي(?:ا|ً)*|بالحرف|كبيانات|بنصه|بنصها"
-    r"|(?:بدون|دون|من\s+غير)\s+تغيير)(?![\w])",
+    r"|مثل\s++ما\s*+(?:هو|هي)|(?:بدون|دون|من\s+غير)\s+تغيير)(?![\w])",
+    re.IGNORECASE,
+)
+# "Show me this example exactly", "Copy this", "رجع لي هالنص": verbs that are
+# work with any other object (files, steps, a script), so the text itself has
+# to be the object. Read on the folded lead.
+_HAND_THIS_BACK_RE = re.compile(
+    r"\b(?:show|print|write|copy)\s++(?:me\s++)?"
+    r"(?:(?:this|the\s++following)(?:\s++(?:exact\s++)?(?:text|example|message))?(?:\s++back)?|it\s++back)"
+    r"(?=\s*+(?:$|[,.;!?(—–-])|\s++(?:as|verbatim|word|unchanged|exact|exactly|please|only|without)\b)"
+    r"|(?<!\w)(?:ا?رجع|اطبع|انسخ)\s++(?:(?:لي|لنا)\s++)?"
+    r"(?:(?:هذا|هذه|هذي)(?:\s++ال(?:نص|مثال|رساله|كلام))?|التالي"
+    r"|(?:هال|ال)(?:نص|مثال|رساله|كلام)(?:\s++(?:نفسه|نفسها|التالي|التاليه))?)"
+    r"(?=\s*+(?:$|[,،.؛;!?؟(])|\s++(?:كما|مثل|حرفيا|بالحرف|بنصه|بنصها|بدون|دون|من|فقط)(?!\w))",
     re.IGNORECASE,
 )
 
 
 def _asking_part(text: str) -> str:
     """The part of *text* that asks. For a request to hand text back as it
-    is (:data:`_HAND_BACK_RE` and :data:`_AS_IT_IS_RE` in its first line, up
+    is (one of the two hand-back patterns and :data:`_AS_IT_IS_RE` in its first line, up
     to its colon), the request alone: what follows is data. Else all of it."""
     cut = len(text)
     for mark in (":", "\n"):
@@ -81,7 +94,11 @@ def _asking_part(text: str) -> str:
         if 0 <= at < cut:
             cut = at
     lead = text[:cut]
-    if cut < len(text) and _HAND_BACK_RE.search(lead) and _AS_IT_IS_RE.search(lead):
+    if cut == len(text):
+        return text
+    folded = fold_for_search(lead)
+    hands_back = _HAND_BACK_RE.search(lead) or _HAND_THIS_BACK_RE.search(folded)
+    if hands_back and (_AS_IT_IS_RE.search(lead) or _AS_IT_IS_RE.search(folded)):
         return lead
     return text
 

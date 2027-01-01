@@ -7,6 +7,7 @@ compliance and forensic review.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import aiosqlite
 
+from kazma_core.db.pg_helpers import store_errors
 from kazma_core.paths import audit_db
 
 __all__ = ["AuditEntry", "AuditLogger"]
@@ -78,19 +80,30 @@ class AuditLogger:
     def __init__(self, db_path: str | None = None) -> None:
         self.db_path = db_path or _default_db()
         self._db: aiosqlite.Connection | None = None
+        self._init_lock = asyncio.Lock()
 
     async def _get_db(self) -> aiosqlite.Connection:
-        if self._db is None:
-            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-            # Autocommit: each entry is one statement, and one that raises
-            # cannot leave the write lock held (tests/test_sqlite_kept_connections.py).
-            self._db = await aiosqlite.connect(self.db_path, isolation_level=None)
+        async with self._init_lock:
+            if self._db is not None:
+                return self._db
             from kazma_core.config_store import apply_sqlite_pragmas_async
 
-            await apply_sqlite_pragmas_async(self._db)
-            self._db.row_factory = aiosqlite.Row
-            await self._db.executescript(_SCHEMA)
-        return self._db
+            await asyncio.to_thread(Path(self.db_path).parent.mkdir, parents=True, exist_ok=True)
+            # Autocommit: each entry is one statement, and one that raises
+            # cannot leave the write lock held (tests/test_sqlite_kept_connections.py).
+            db = await aiosqlite.connect(self.db_path, isolation_level=None)
+            try:
+                await apply_sqlite_pragmas_async(db)
+                db.row_factory = aiosqlite.Row
+                await db.executescript(_SCHEMA)
+                self._db = db
+                return db
+            finally:
+                if self._db is not db:
+                    try:
+                        await db.close()
+                    except store_errors():
+                        logger.warning("[audit] could not close after setup failure", exc_info=True)
 
     async def close(self) -> None:
         """Close the database connection."""

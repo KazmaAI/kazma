@@ -421,6 +421,29 @@ def test_a_wait_whose_page_was_lost_is_paged_again_after_five_minutes(monkeypatc
 # ── restart pages ─────────────────────────────────────────────────────
 
 
+def test_each_page_has_its_own_cooldown(monkeypatch):
+    h = _Harness(monkeypatch, mode="off")
+    tries = _telegram_loses(h, 1)
+    h.g.page_cooldown_s = 900
+
+    def page(name):
+        return h.g._page("warn", name, kind="guard.internal_error", fingerprint=name)
+
+    assert not page("A")  # lost
+    assert page("A")
+    assert not page("A")
+    h.clock.now += 60
+    assert page("B")
+    assert not page("A")
+    h.clock.now += 840
+    assert page("A")
+    assert not page("B")
+    assert len(tries) == 4
+    h.clock.now += 900
+    assert page("C")
+    assert list(h.g._page_times) == ["C"]
+
+
 def test_one_restart_page_an_hour_per_reason(monkeypatch):
     """2026-11-12: eighteen "never became healthy" pages, 15-20 min apart,
     each past the 15-minute page cooldown."""
@@ -433,9 +456,10 @@ def test_one_restart_page_an_hour_per_reason(monkeypatch):
     assert h.events().count("notify.restart_collapsed") == 2
     h.clock.now += 1600
     h.g.restarts += 1
-    h.g.notify_restart("never became healthy", 300)  # 81 min after the first
+    h.g.notify_restart("never became healthy", 300, tail="first\nlast")  # 81 min after the first
     pages = h.pages_titled("Kazma stopped: never became healthy")
     assert len(pages) == 2 and "It restarted 2 more times for this since the last page." in pages[1]
+    assert pages[1].index("Restarting in") < pages[1].index("It restarted") < pages[1].index("first\nlast")
     # Another reason pages; a healthy start ends the series.
     h.g.notify_restart("process exited (code 1)", 15)
     assert len(h.pages_titled("Kazma stopped: process exited")) == 1
@@ -443,6 +467,10 @@ def test_one_restart_page_an_hour_per_reason(monkeypatch):
     h.clock.now += 60
     h.g.notify_restart("never became healthy", 15)
     assert len(h.pages_titled("Kazma stopped: never became healthy")) == 3
+    h.g.notify_recovered()
+    h.g.notify_restart("never became healthy", 15)
+    h.g.notify_recovered()
+    assert ["healthy again" in page for page in h.pages[-4:]] == [False, True, False, True]
     # Control: the cooldown alone (900 s) let a restart every 20 min page.
     assert guard.PAGE_COOLDOWN_S < 1200 < guard.RESTART_REPAGE_S
 
@@ -567,9 +595,9 @@ def test_a_container_that_ran_after_the_outage_and_was_stopped_is_left_alone(mon
 def test_an_invalid_name_never_reaches_a_command(monkeypatch):
     h = _Harness(monkeypatch, containers=(
         "-rm", "../x", "a;b", "_hidden", "x" * 200, "kazma-db-win", "kazma-db-win"))
-    assert h.deps.recorded_containers() == ["kazma-db-win"]
     h.docker.states = {"kazma-db-win": "running"}
     h.run(5)
+    assert h.deps.containers == ["kazma-db-win"]
     inspect = h.docker.ran("inspect")
     assert inspect and inspect[0][4:] == ["kazma-db-win"]
     assert guard._valid_container_name("kazma_db.1-win")
@@ -883,6 +911,58 @@ def test_publish_writes_only_a_change_and_never_on_a_silent_docker(monkeypatch, 
     assert json.loads(path.read_text(encoding="utf-8"))["containers"] == data["containers"]
 
 
+@pytest.mark.parametrize("writer", ["sweep", "move"])
+def test_unreadable_record_survives(monkeypatch, tmp_path, caplog, writer):
+    path = tmp_path / "guard_dependencies.json"
+    containers = [{"name": "db", "ports": [5432], "for": ["database"]},
+                  {"name": "graph", "ports": [7687], "for": ["graph"]}]
+    before = json.dumps({"version": 1, "engine": "desktop", "containers": containers}).encode()
+    path.write_bytes(before)
+    monkeypatch.setenv(gd.RECORD_FILE_ENV, str(path))
+    monkeypatch.setattr("kazma_core.container_engine.engine_setting", lambda: "kazma")
+    monkeypatch.setattr(gd, "_containers", lambda: None)
+    monkeypatch.setattr("kazma_core.atomic_files._SHARED_READ_WAIT_S", 0)
+    original = Path.open
+
+    def locked(self, mode="r", *args, **kwargs):
+        if self == path and mode == "r":
+            raise PermissionError("record busy")
+        return original(self, mode, *args, **kwargs)
+
+    def update():
+        if writer == "move":
+            try:
+                return gd.set_record_engine(path, "kazma")
+            except OSError as exc:  # the move says it to the person
+                assert path.name in str(exc)
+                return False
+        return gd._publish_dependencies()
+
+    for outage in (1, 2):
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", locked)
+            results = [update(), update()]
+        assert path.read_bytes() == before, "unreadable container record was replaced"
+        assert results == [False, False]
+        warnings = [r for r in caplog.records if r.name == gd.__name__ and r.levelname == "WARNING"]
+        assert len(warnings) == outage
+        update()
+        assert json.loads(path.read_bytes())["containers"] == containers
+        assert json.loads(path.read_bytes())["engine"] == "kazma"
+        path.write_bytes(before)
+
+
+def test_guard_rebuilds_a_damaged_record(monkeypatch, tmp_path):
+    path = tmp_path / "guard_dependencies.json"
+    path.write_bytes(b"{broken")
+    monkeypatch.setenv(gd.RECORD_FILE_ENV, str(path))
+    monkeypatch.setattr("kazma_core.container_engine.engine_setting", lambda: "")
+    monkeypatch.setattr(gd, "_containers", lambda: [_row("db", 5433)])
+    monkeypatch.setattr(gd, "_endpoints", lambda: ([gd.Endpoint("database", 5433)], set()))
+    assert gd._publish_dependencies()
+    assert gd._read_record(path)[0]["name"] == "db"
+
+
 def test_the_guard_reads_what_the_server_writes(monkeypatch, tmp_path):
     h = _Harness(monkeypatch, containers=None)
     monkeypatch.setenv(gd.RECORD_FILE_ENV, h.deps.server_env()["KAZMA_GUARD_DEPENDENCIES_FILE"])
@@ -891,7 +971,8 @@ def test_the_guard_reads_what_the_server_writes(monkeypatch, tmp_path):
     monkeypatch.setattr(gd, "_containers", lambda: [_row("kazma-db-win", 5433),
                                                     _row("shipx-db", 5434)])
     assert gd._publish_dependencies() is True
-    assert h.deps.recorded_containers() == ["kazma-db-win"]
+    h.deps.tick()
+    assert h.deps.containers == ["kazma-db-win"]
 
 
 @pytest.mark.parametrize("value", ["auto", "off"])
@@ -1008,6 +1089,52 @@ def _running_broker(monkeypatch, h) -> list[tuple]:
     monkeypatch.setattr(broker, "stop", lambda why: None)
     monkeypatch.setattr(broker, "_start", start)
     return restarts
+
+
+@pytest.mark.parametrize("failure", ["denied", "bad json", "[]", ""])
+def test_unreadable_dependencies_wait_for_a_record(monkeypatch, failure):
+    pinned = _engine_contexts(monkeypatch)
+    h = _Harness(monkeypatch)
+    h.write_record(["kazma-db-win"], engine="kazma")
+    h.run(1)
+    assert h.deps.state == "ok"
+    restarted = _running_broker(monkeypatch, h)
+    h.g.broker.wanted = True
+    h.docker.engine = False
+    h.clock.now += 65
+    h.deps.tick()  # seen down just before the record can't be read
+    assert h.deps.engine_up is False and not h.launches
+    h.docker.calls.clear()
+    pinned.clear()
+    read = guard._read_shared_text
+
+    def unreadable(path, *args):
+        if path != guard._deps_record_path():
+            return read(path, *args)
+        if failure == "denied":
+            raise PermissionError
+        return failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(guard, "_read_shared_text", unreadable)
+        h.deps.apply_engine()  # also read at guard startup
+        for _ in range(8):
+            h.clock.now += 65
+            h.deps.tick()
+    assert not restarted and not h.launches and not h.docker.calls and not h.pages and not pinned
+    assert h.deps.record()["state"] == "record_unreadable"
+    assert h.deps.record()["engine_up"] is None
+    assert h.events().count("deps.record_unreadable") == 1
+    # Readable again and the engine still down: the grace time starts now.
+    h.write_record(["kazma-db-win"], engine="kazma")
+    h.clock.now += 65
+    h.deps.tick()
+    assert h.deps.engine_up is False and not h.launches and not h.pages
+    h.docker.engine = True
+    h.write_record(["kazma-db-win"], engine="desktop")
+    h.clock.now += 65
+    h.deps.tick()
+    assert h.deps.state == "ok" and restarted == [("desktop-linux", None)]
 
 
 def test_a_new_choice_restarts_the_document_broker(monkeypatch):

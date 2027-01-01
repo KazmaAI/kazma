@@ -487,7 +487,7 @@ Infinite loops are prevented by two guards in `swarm/handoff_guards.py`:
 
 Mechanics:
 
-1. `_visited` is a `dict[str, int]` of per-worker visit counts (not a boolean set), keyed by **worker identity** (`SwarmEngine._handoff_identity`): a pool instance counts as its template, since a hop to a template spawns a new instance each time.
+1. `_visited` is a `dict[str, int]` of per-worker visit counts, keyed by **worker identity** (`SwarmEngine._handoff_identity`). A pool instance counts as its template whether a hop reuses an idle instance or starts a new one.
 2. `_register_handoff_visit` increments the source worker's count.
 3. `_handoff_guard_error` refuses a hop when its depth is 5 or more, or when its target has already been counted twice.
 4. `_depth` is incremented inside `worker_dispatch.dispatch_worker` when it calls `engine._handle_handoff(..., _depth=_depth + 1)`; the offer asks the same guard at the same depth before the request is raised.
@@ -635,7 +635,7 @@ existed with nothing calling it, so history was never pruned.
 ## 7. Worker registry & phonebook
 
 - **`WorkerRegistry`** (`swarm/registry.py`) — JSON-backed registry in the data dir (`<data dir>/swarm_registry.json`, so the backup copies it), loaded at singleton construction; an older build's file in the working directory is moved there once and renamed `.migrated`. Writes are atomic, and every change and read holds the registry's lock. Each `WorkerEntry` has: `name, expertise, roles, model, provider, worker_type, system_prompt, enabled, tools, metadata`.
-- **`WorkerPhonebook`** (`swarm/phonebook.py`) — `summon(name)` builds an `InProcessWorker` from a WorkerRegistry entry (legacy TelegramWorker subprocess path removed); it runs nothing itself. `SwarmEngine.dispatch_by_name` registers a summoned worker the engine does not hold, adds the V2 `recall.search` hits (strategies + this worker's learnings, **prompt-fenced**, off the event loop: `phonebook.memory_context`) and dispatches through `dispatch()`, with admission, the RUNNING row and cancellation like any task.
+- **`WorkerPhonebook`** (`swarm/phonebook.py`) builds an `InProcessWorker` from a saved registry entry with `summon(name)`. To send work to a registered worker, use `await engine.dispatch(SwarmTask(prompt=task, workers=[name]))`. The engine handles admission, records the running task and supports cancellation.
 - **`worker_factory._IN_PROCESS_TYPES`** = `\{"in_process", "telegram_bot"\}` — both resolve to `InProcessWorker`.
 
 > **No predefined role/preset catalog.** Roles are free-form strings. The registry starts empty (nothing ships in it): it holds the workers added from the Swarm page or the API, and the page's edits and removals of workers from `kazma.yaml`. A worker with an empty `system_prompt` counts as a generalist (`WorkerEntry.is_generalist`) whatever its expertise tags.
@@ -776,7 +776,7 @@ The full `kazma swarm` surface (dispatch, broadcast, consult, pipeline, fanout, 
 
 When a dispatched task has `workers=["auto"]` and no registered worker can
 handle it (`NoCapableWorkersError`), the engine falls back to the **autoscaler**
-(`swarm/autoscaler.py`) which **spawns a worker on demand** from a template —
+(`swarm/autoscaler.py`) which **reuses an idle worker or starts one** from a template —
 so the swarm works with zero pre-registered workers.
 
 - **Templates** live in `swarm_templates.json` (repo root). The shipped defaults

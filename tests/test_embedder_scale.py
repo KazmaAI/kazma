@@ -46,6 +46,18 @@ def _pair(cos: float, dim: int = 8) -> tuple[list[float], list[float]]:
     return a, b
 
 
+@pytest.mark.parametrize("way, told", [("en", "en"), ("msa", "ar")])
+def test_told_subject(way, told):
+    from kazma_core.memory.benchmark_kinds import TOLD
+    from scripts import embedder_compare as compare
+
+    value = TOLD[0]["told"][told][1]
+    row = dict(told=told, asked=way, question=TOLD[0]["asked"][way][0], form="mine", size=5, found=True)
+    ranked = [(0.9, ("other", value)), (0.8, ("user", value))]
+    summary = compare._told_summary([row], [{"ranked": ranked, "shown": 1}])["by_way"][way]
+    assert summary["meaning_top1_5"] == 0 and summary["meaning_mrr_5"] == 0.5
+
+
 def test_the_scale_is_measured_for_a_model_and_one_for_any_other():
     assert embedder._similarity_scale(BGE) == 1.0
     assert embedder._similarity_scale("intfloat/multilingual-e5-large") == 1.0

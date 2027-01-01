@@ -396,6 +396,8 @@ Copy `.env` and `kazma.yaml` into the install root. Copy `kazma-data/` there or 
 |---------|--------------|-----|
 | Settings empty / keys missing | Wrong or missing `KAZMA_VAULT_KEY` | Restore vault key from password manager |
 | 401 everywhere | Wrong `KAZMA_SECRET` | Restore secret; clear old cookies |
+| SQLite “database is locked” | Process still running | Kill uvicorn/python; retry |
+| Vector search empty | Vector volume not in backup path | Restore `vector_memory` / Chroma path; re-index if needed |
 
 ### Repository password rotation
 
@@ -407,8 +409,6 @@ add, verification or persistence refuses revocation. Read passphrases through
 a password manager or `getpass`, never command arguments or printed output.
 Back up the stored passphrase, schedule rotation while backups are idle, and
 verify repository access and a restore drill afterwards.
-| SQLite “database is locked” | Process still running | Kill uvicorn/python; retry |
-| Vector search empty | Vector volume not in backup path | Restore `vector_memory` / Chroma path; re-index if needed |
 
 ---
 

@@ -160,9 +160,9 @@ async def crawl_site(
     if not start_url or not str(start_url).strip():
         return "Error: No start_url provided."
 
-    start = str(start_url).strip()
-    if not start.startswith(("http://", "https://")):
-        start = "https://" + start
+    from kazma_core.security.ssrf import web_address
+
+    start = web_address(start_url)
     if len(start) > 8192:
         return "Error: Crawl seed exceeds its 8192-character URL budget."
 

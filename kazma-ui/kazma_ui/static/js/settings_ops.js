@@ -2013,10 +2013,11 @@
             try {
                 const data = await this._fetch('/api/settings/containers');
                 if (data && data.installed) {
+                    const known = typeof data.engine === 'string';
                     this.containerEngine = {
-                        engine: typeof data.engine === 'string' ? data.engine : '',
+                        engine: known ? data.engine : (data.effective || ''),
                         effective: data.effective || '',
-                        loaded: true,
+                        loaded: known, // a choice that could not be read is shown, not saved over
                         installed: { kazma: !!data.installed.kazma, desktop: !!data.installed.desktop },
                     };
                 }
@@ -2334,6 +2335,13 @@
                 : shown;
         },
 
+        _restoreLeftOut(plan) {
+            const refused = Object.entries(plan.refused || {});
+            const lines = refused.map(([key, why]) => '  ' + _iso(key + ': ' + why));
+            if (refused.length) lines.unshift(_t('settings.restore_refused', 'Not restored, the value is not allowed: {count}', { count: refused.length }));
+            return lines.concat(Object.entries(plan.left_out || {}).map(([list, names]) => _t('settings.restore_left_out', 'Not brought back in {list}: {names}. Add them yourself if they may still use Kazma.', { list: _iso(list), names: this._restoreNames(names) })));
+        },
+
         // The preview a restore shows before it writes: names and counts,
         // never a value.
         _restorePreviewText(plan, source) {
@@ -2361,7 +2369,7 @@
                 lines.push('  ' + this._restoreNames(plan.keys_restored));
             }
             if (plan.keys_to_reenter.length) {
-                lines.push(_t('settings.restore_keys_reenter', 'Keys this vault no longer has, to enter again in Settings: {count}', { count: plan.keys_to_reenter.length }));
+                lines.push(_t('settings.restore_keys_reenter', 'Keys to enter again in Settings (no longer in this vault, or saved for another address): {count}', { count: plan.keys_to_reenter.length }));
                 lines.push('  ' + this._restoreNames(plan.keys_to_reenter));
             }
             const kept = plan.kept || {};
@@ -2371,11 +2379,7 @@
             }
             if (kept.learned) lines.push(_t('settings.restore_learned_kept', 'What Kazma learned (its Soul) stays as it is now.'));
             if (kept.retired_defaults) lines.push(_t('settings.restore_retired_kept', 'Defaults Kazma changed since the backup keep their new value: {count}', { count: kept.retired_defaults }));
-            const refused = Object.entries(plan.refused || {});
-            if (refused.length) {
-                lines.push(_t('settings.restore_refused', 'Not restored, the value is not allowed: {count}', { count: refused.length }));
-                refused.forEach(([key, why]) => lines.push('  ' + _iso(key + ': ' + why)));
-            }
+            lines.push(...this._restoreLeftOut(plan));
             if (plan.unchanged) lines.push(_t('settings.restore_unchanged', 'Already as in the backup: {count}', { count: plan.unchanged }));
             lines.push('');
             lines.push(_t('settings.restore_nothing_deleted', 'Nothing is deleted, and you can undo this restore afterwards.'));
@@ -2414,10 +2418,11 @@
                 let plan = (await post({ dry_run: 'true' })).plan;
                 for (let shown = 0; shown < 3; shown++) {
                     if (!plan.changed.length) {
-                        const lines = [_t('settings.restore_nothing_to_do', 'Your settings already match this backup; nothing to restore.')];
+                        const lines = this._restoreLeftOut(plan);
+                        if (!lines.length) lines.push(_t('settings.restore_nothing_to_do', 'Your settings already match this backup; nothing to restore.'));
                         if (plan.keys_to_reenter.length) {
                             lines.push('');
-                            lines.push(_t('settings.restore_keys_reenter', 'Keys this vault no longer has, to enter again in Settings: {count}', { count: plan.keys_to_reenter.length }));
+                            lines.push(_t('settings.restore_keys_reenter', 'Keys to enter again in Settings (no longer in this vault, or saved for another address): {count}', { count: plan.keys_to_reenter.length }));
                             lines.push('  ' + this._restoreNames(plan.keys_to_reenter));
                         }
                         await window.kazmaAlert({ title: _t('settings.restore_preview_title', 'Restore settings?'), message: lines.join('\n') });

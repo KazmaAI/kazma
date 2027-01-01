@@ -640,7 +640,7 @@ def forget_turn(conn: sqlite3.Connection, *, tenant_id: str, keys: list[str], tu
     rules above by a forget of such a turn alone. Caller's transaction."""
     if not keys or turn <= 0:
         return 0
-    from kazma_core.memory.forget import TURN_UID
+    from kazma_core.memory.forget import TURN_UID, _THROUGH_CREATED
 
     marks = ",".join("?" for _ in keys)
     fact_uid = ("COALESCE((SELECT CASE WHEN json_valid(b.metadata_json) THEN "
@@ -649,10 +649,10 @@ def forget_turn(conn: sqlite3.Connection, *, tenant_id: str, keys: list[str], tu
     if uid:
         return conn.execute(
             f"DELETE FROM memory_changes WHERE tenant_id = ? AND source_session IN ({marks}) "  # nosec B608 - placeholders only
-            f"AND (source_turn_uid = ? OR {fact_uid} = ?)", (tenant_id, *keys, uid, uid)).rowcount
+            f"AND (source_turn_uid = ? OR {fact_uid} = ?){_THROUGH_CREATED}", (tenant_id, *keys, uid, uid, before)).rowcount
     sql = (f"DELETE FROM memory_changes WHERE tenant_id = ? AND source_turn = ? AND source_session IN ({marks}) "  # nosec B608 - placeholders only
-           f"AND (? IS NULL OR created_at <= ?) AND source_turn_uid = '' AND {fact_uid} = ''")
-    params: list[Any] = [tenant_id, turn, *keys, before, before]
+           f"AND source_turn_uid = '' AND {fact_uid} = ''{_THROUGH_CREATED}")
+    params: list[Any] = [tenant_id, turn, *keys, before]
     if spared_shas:
         from kazma_core.memory.forget import TURN_SHA
 
@@ -665,14 +665,19 @@ def forget_turn(conn: sqlite3.Connection, *, tenant_id: str, keys: list[str], tu
     return conn.execute(sql, params).rowcount
 
 
-def forget_chat(conn: sqlite3.Connection, *, tenant_id: str | None, keys: list[str]) -> int:
+def forget_chat(conn: sqlite3.Connection, *, tenant_id: str | None, keys: list[str],
+                before: float | None = None) -> int:
     """Forget takes every change a forgotten chat made. *tenant_id* None: any
     tenant. Caller's transaction."""
+    from kazma_core.memory.forget import _THROUGH_CREATED
+
     if not keys:
         return 0
     marks = ",".join("?" for _ in keys)
     sql = f"DELETE FROM memory_changes WHERE source_session IN ({marks})"  # nosec B608 - placeholders only
     params: list[Any] = [*keys]
+    sql += _THROUGH_CREATED
+    params.append(before)
     if tenant_id is not None:
         sql += " AND tenant_id = ?"
         params.append(tenant_id)

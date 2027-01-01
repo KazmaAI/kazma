@@ -1097,7 +1097,7 @@ class AsyncMCPManager:
             }
         """
         schemas: list[dict[str, Any]] = []
-        for handle in self._servers.values():
+        for handle in list(self._servers.values()):
             if not handle.connected:
                 continue
             for tool in handle.tools:
@@ -2608,6 +2608,19 @@ class UnifiedToolExecutor:
         return defs
 
     # ── Unified execution ───────────────────────────────────────────
+
+    def cannot_start(self, name: str, arguments: Any) -> str | None:
+        """Why a call of *name* cannot start, or None (the chat graph asks before its card).
+        A tool of a set-up server that is down is left to :meth:`execute`: the graph still offers it."""
+        if self._local is not None and self._local.get_tool(name) is not None:
+            return self._local.cannot_start(name, arguments)
+        if not isinstance(self._mcp, AsyncMCPManager) or self._mcp.is_mcp_tool(name):
+            return None
+        up = {server for server, handle in self._mcp._servers.copy().items() if handle.connected}
+        if any(name.startswith(f"mcp__{server}__") for server in {*self._mcp._server_templates} - up) or any(
+                tool["function"]["name"] == name for tool in self.get_tool_definitions()):
+            return None
+        return f"Error: There is no tool named '{name[:80]}'."
 
     @chaos_injection(InjectionTarget.TOOL_EXECUTOR)
     async def execute(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:

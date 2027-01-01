@@ -36,12 +36,17 @@ def drop_last_answer(messages: list[Any]) -> list[Any] | None:
 
 def turn_of_answer(messages: list[Any], answer: int) -> int:
     """The number (``user_turn_index``'s) of the turn ``messages[answer]`` ends: its question's, never a steer's."""
-    from kazma_core.agent.steer import opens_turn
+    from kazma_core.agent.steer import is_question, opens_turn
     from kazma_core.agent.turn_identity import uid_of
+    from kazma_core.memory.chat_history import normalize_message
     from kazma_core.memory.consolidator import user_turn_index
 
     asked = [i for i in range(answer) if opens_turn(messages[i])]
-    at = ([i for i in asked if uid_of(messages[i])] or asked or [0])[-1]
+    # Keep the old positional rule for chats without ids. In newer chats a
+    # command has no id either, but unlike a graph prompt it owns its reply.
+    if any(uid_of(messages[i]) for i in asked):
+        asked = [i for i in asked if uid_of(messages[i]) or is_question(normalize_message(messages[i]))]
+    at = asked[-1] if asked else 0
     return max(1, user_turn_index(messages[: at + 1]))
 
 
