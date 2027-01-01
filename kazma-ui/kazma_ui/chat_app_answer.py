@@ -20,8 +20,7 @@ def app_of(state: Any) -> str:
 
 
 def refusal(request: Request, thread_id: str, app: str) -> JSONResponse | None:
-    """Why this caller answers no card of *thread_id*, a chat of *app*, here, or None. What cannot be read is a
-    refusal. Blocking."""
+    """Why this caller answers no card of *thread_id*, a chat of *app*, here, or None (unreadable: a refusal). Blocking."""
     from kazma_core.db.pg_helpers import store_errors
     from kazma_core.sessions.directory import ThreadOwnerUnavailable
     from kazma_core.spaces.identity import IdentityUnavailable
