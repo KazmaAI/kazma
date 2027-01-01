@@ -79,7 +79,7 @@ def _stand_ins(text: str) -> dict[str, str]:
     if not isinstance(named, dict):
         return {}
     return {origin: address for origin, address in named.items()
-            if isinstance(address, str) and re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}", address)}
+            if isinstance(address, str) and re.fullmatch(r"http:/{2}127\.0\.0\.1:\d{1,5}", address)}
 
 
 STAND_INS = _stand_ins(os.environ.get("REAL_USE_STAND_INS", ""))

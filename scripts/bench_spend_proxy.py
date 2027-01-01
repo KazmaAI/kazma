@@ -218,7 +218,7 @@ class SpendProxy:
         run answers itself, each by its origin and its address on this
         machine (``{"https://api.telegram.org": "http://127.0.0.1:5001"}``)."""
         for origin, address in (stand_ins or {}).items():
-            if origin in self.origins or not re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}", address):
+            if origin in self.origins or not re.fullmatch(r"http:/{2}127\.0\.0\.1:\d{1,5}", address):
                 raise ValueError(f"no stand-in for {origin}: it must be on 127.0.0.1, and never the provider's")
         # A proxy of this machine's (HTTP_PROXY and its kin) would be picked
         # by the child's client from the provider's address before the hook
