@@ -203,6 +203,7 @@ async def test_memory_cannot_expand_file_permission(gate_on, tmp_path, monkeypat
     from kazma_core.safety import file_task
     from tests.test_approval_card_says_why import MEMORY
 
+    monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "sandbox")
     monkeypatch.setitem(MEMORY, lang, words[lang == "ar"])
     path = tmp_path / "received.pdf"
     path.write_bytes(b"received")
@@ -240,3 +241,89 @@ async def test_memory_cannot_expand_file_permission(gate_on, tmp_path, monkeypat
     assert "outside_file_task" in {note["code"] for note in second["card_notes"]}
     assert ran == ["memory_search", str(path)]
     file_task.finish(thread, file_task.active(thread))
+
+
+async def _plain_turn(monkeypatch, tmp_path, incoming, plan, *, active=None):
+    from uuid import uuid4
+
+    from kazma_core.safety import file_task
+
+    async def runnable(_name, _args, *, user_text=None):
+        return None
+
+    monkeypatch.setattr(attachments, "ATTACHMENT_DIR", tmp_path / "received")
+    monkeypatch.setattr(attachments, "_try_parse_attachment", lambda *_a, **_kw: "Error: skip")
+    monkeypatch.setattr("kazma_core.safety.call_preflight.call_refusal", runnable)
+    received, goal = [], "how much did we spend per supplier? excel pls"
+    text = await asyncio.to_thread(attachments.build_user_content, goal, incoming, False, received=received)
+    thread = f"{THREAD}-plain-{uuid4().hex[:8]}"
+    state = initial_supervisor_state(thread_id=thread, max_iterations=15)
+    state.update(messages=[{"role": "user", "content": text}], turn_uid="turn",
+                 _gateway={"platform": "web", "delivery_target": "web"})
+    if active is not None:
+        state["active_attachments"] = active
+    file_task.receive(state, received, goal, "person")
+    file_task.opened(thread, state)  # as the turn's driver does
+    ran, registry = [], _registry([], outside=False)
+
+    def fake(tool_name):
+        async def run(**_kw):
+            ran.append(tool_name)
+            return "ok"
+        return run
+
+    for name in ("generate_xlsx", "file_read", "python_exec"):
+        registry.register_function(name, fake(name), description=name)
+    script, config = _Script([plan]), {"configurable": {"thread_id": thread}}
+    script.next_turn()
+    graph = _graph(script, registry)
+    try:
+        await graph.ainvoke(state, config)
+        return _cards(await graph.aget_state(config)), ran, received
+    finally:
+        file_task.finish(thread, file_task.active(thread))
+
+
+_CSV = Attachment(kind="file", mime="text/csv", filename="spend.csv", data=b"supplier,amount\nAcme,100\n")
+_PDF = Attachment(kind="file", mime="application/pdf", filename="exam.pdf", data=b"%PDF-1.4\n")
+_ZIP = Attachment(kind="file", mime="text/csv", filename="renamed.csv", data=b"PK\x03\x04\x00\x01")
+_TXT = Attachment(kind="file", mime="text/plain", filename="notes.txt", data=b"a,1\n")
+_XLSX = [("generate_xlsx", {"title": "Spend", "sheets": []})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incoming", [[_CSV], [_TXT]])
+async def test_plain_turn_runs_generate_xlsx_without_card(gate_on, monkeypatch, tmp_path, incoming):
+    cards, ran, received = await _plain_turn(monkeypatch, tmp_path, incoming, _XLSX)
+    assert received[0][3] is True and cards == [] and ran == ["generate_xlsx"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,args", [
+    ("file_write", {"path": "out.csv", "content": "x"}),
+    ("file_read", {"path": "other.csv"}),
+    ("python_exec", {"code": "print(1)"}),
+])
+async def test_plain_turn_still_asks_for_other_tools(gate_on, monkeypatch, tmp_path, tool, args):
+    cards, ran, _ = await _plain_turn(monkeypatch, tmp_path, [_CSV], [(tool, args)])
+    card, = cards
+    assert card["tool"] == tool and card["always_ask"] and not ran
+    assert "outside_file_task" in {n["code"] for n in card["card_notes"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incoming", [[_PDF], [_CSV, _PDF], [_ZIP]])
+async def test_pdf_or_mixed_turn_still_asks_for_generate_xlsx(gate_on, monkeypatch, tmp_path, incoming):
+    cards, ran, received = await _plain_turn(monkeypatch, tmp_path, incoming, _XLSX)
+    card, = cards
+    assert any(not r[3] for r in received) and card["tool"] == "generate_xlsx" and card["always_ask"] and not ran
+    assert {"document_rebuild", "outside_file_task"} <= {n["code"] for n in card["card_notes"]}
+
+
+@pytest.mark.asyncio
+async def test_older_attachment_still_triggers_rebuild_card(gate_on, monkeypatch, tmp_path):
+    older = [{"kind": "file", "filename": "exam.pdf", "path": "exam.pdf"}]
+    cards, ran, received = await _plain_turn(monkeypatch, tmp_path, [_CSV], _XLSX, active=older)
+    card, = cards
+    assert received[0][3] is True and card["tool"] == "generate_xlsx" and card["always_ask"] and not ran
+    assert "document_rebuild" in {n["code"] for n in card["card_notes"]}

@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from kazma_core.agent.made_files import note_made
 from kazma_core.agent.tool_registry import _workspace_scope_error
 from kazma_core.documents.errors import DocumentParseError
 from kazma_core.documents.payloads import Slide
@@ -98,7 +99,8 @@ def _not_produced(result: Any, label: str) -> str:
     return f"Error: no {label} was written: {result.message} ({result.code}); {then}."
 
 
-async def _artifact_output(result: Any, label: str) -> str:
+async def _artifact_output(result: Any, label: str, inputs: Any) -> str:
+    """The answer for a document made from *inputs* (files, or their digests)."""
     if not result.ok:
         raise KnownEffectError(_not_produced(result, label))
     from kazma_core.safety.file_task import produced
@@ -106,6 +108,7 @@ async def _artifact_output(result: Any, label: str) -> str:
     artifact = result.data
     await produced(artifact, _doc_dir())
     path = artifact.export_path if artifact is not None else None
+    await asyncio.to_thread(note_made, path, "finished", *inputs)
     warnings = (
         "\n" + "\n".join(f"  Warning: {item}" for item in result.warnings)
         if result.warnings
@@ -222,7 +225,7 @@ async def pdf_merge(file_paths: list[str], output_name: str = "merged") -> str:
         export_dir=_doc_dir(),
         **_scope(),
     )
-    return await _artifact_output(result, "PDF merge")
+    return await _artifact_output(result, "PDF merge", sources)
 
 
 async def pdf_optimize(file_path: str, dpi: int = 180, margin_mm: float = 6, output_name: str = "") -> str:
@@ -239,7 +242,7 @@ async def pdf_optimize(file_path: str, dpi: int = 180, margin_mm: float = 6, out
     notice = "\n".join(NOTE_TEXT["print_limits"][lang] for lang in ("en", "ar"))
     if not result.ok:
         raise KnownEffectError(f"{_not_produced(result, 'PDF optimization')}\n{notice}")
-    message = await _artifact_output(result, "PDF optimization")
+    message = await _artifact_output(result, "PDF optimization", [source])
     report = result.data.manifest.provenance["report"]
     return f"{message}\n  Bytes: {report['before_bytes']} -> {report['after_bytes']}\n{notice}"
 
@@ -265,7 +268,7 @@ async def pdf_split(
         export_dir=_doc_dir(),
         **_scope(),
     )
-    return await _artifact_output(result, "PDF split")
+    return await _artifact_output(result, "PDF split", [source])
 
 
 async def pdf_info(file_path: str) -> str:
@@ -315,7 +318,7 @@ async def convert_document(
         keep_source_style=bool(keep_source_style),
         **_scope(),
     )
-    return await _artifact_output(result, "Document conversion")
+    return await _artifact_output(result, "Document conversion", [source])
 
 
 async def pdf_fill_form(
@@ -338,7 +341,7 @@ async def pdf_fill_form(
         export_dir=_doc_dir(),
         **_scope(),
     )
-    return await _artifact_output(result, "PDF form fill")
+    return await _artifact_output(result, "PDF form fill", [source])
 
 
 async def pdf_redact(
@@ -358,7 +361,7 @@ async def pdf_redact(
         export_dir=_doc_dir(),
         **_scope(),
     )
-    return await _artifact_output(result, "Secure PDF redaction")
+    return await _artifact_output(result, "Secure PDF redaction", [source])
 
 
 async def generate_pptx(title: str, slides: list[Slide]) -> str:
@@ -383,4 +386,4 @@ async def generate_pptx(title: str, slides: list[Slide]) -> str:
         )
         if not result.ok:
             result = dataclasses.replace(result, message=images.explain(result.message))
-    return await _artifact_output(result, "PowerPoint")
+    return await _artifact_output(result, "PowerPoint", images.digests)

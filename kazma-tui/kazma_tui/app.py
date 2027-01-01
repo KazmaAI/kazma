@@ -538,14 +538,16 @@ class KazmaTUI(App[None]):
     @staticmethod
     def _only_floor_reasons(notes: object) -> bool:
         """Whether a card's notes say no more than why the approval floor
-        asked (``hitl.FLOOR_REASONS``, every card carries one since the
-        cards say why): any other note -- outside text, a repeat, a forget,
-        git programs, an always-asked tool -- is the web page's to show."""
+        asked and how much is hidden. Other notes -- outside text, a repeat, a forget,
+        git programs, an always-asked tool -- are the web page's to show."""
         if not notes:
             return True
         plain = set(hitl.FLOOR_REASONS) - {"always_ask"}
         return isinstance(notes, list) and all(
-            isinstance(note, dict) and set(note) == {"code"} and note.get("code") in plain for note in notes
+            isinstance(note, dict) and (
+                note.get("code") == "hidden_parts" or set(note) == {"code"} and note.get("code") in plain
+            )
+            for note in notes
         )
 
     @staticmethod

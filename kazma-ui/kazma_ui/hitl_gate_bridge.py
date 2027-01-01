@@ -68,6 +68,14 @@ async def _gate_row(gate_id: str) -> Any | None:
         return None
 
 
+def _deny_only(card: dict[str, Any]) -> bool:
+    """Whether *card* can only be denied: by its note, or by its calls, for one asked by an earlier Kazma. Blocking."""
+    from kazma_core.safety.card_notes import text_missing
+    from kazma_core.security.approval_args import covered_notes
+
+    return text_missing(card) or bool(covered_notes(card))
+
+
 async def gate_not_pending(thread_id: str, gate_id: str, *,
                            live: tuple[str, dict[str, Any]] | None = None, approved: bool = False) -> str:
     """Report recorded decisions. A live answer also needs positive proof of identity."""
@@ -84,13 +92,11 @@ async def gate_not_pending(thread_id: str, gate_id: str, *,
             row = await gate_for_async(gate_id)
         except (sqlite3.Error, OSError, ValueError, RuntimeError):
             return "unavailable"
-    from kazma_core.safety.card_notes import text_missing
-
     if row is None:
         if live is not None and gate_id != live[0]:
             return "missing"
         # The very pause the chat waits on, whose row was never written: the claim writes it.
-        return "text_missing" if live is not None and approved and text_missing(live[1]) else ""
+        return "text_missing" if live and approved and await asyncio.to_thread(_deny_only, live[1]) else ""
     if str(getattr(row, "thread_id", "") or "") not in ("", thread_id):
         # Someone else's gate id on this thread. Refusing by state would
         # be an accident; refuse by ownership and say so.
@@ -99,7 +105,7 @@ async def gate_not_pending(thread_id: str, gate_id: str, *,
     if state == "pending" and live is not None:
         if not _matches(row, thread_id, *live):
             return "different"
-        if approved and (row.text_missing() or text_missing(live[1])):
+        if approved and (row.text_missing() or await asyncio.to_thread(_deny_only, live[1])):
             return "text_missing"
     return "" if state == "pending" else (state or "")
 
@@ -540,6 +546,16 @@ def worker_tip(row: Any) -> str:
 WORKER_CARD_MECHANISMS = ("swarm_bus", "bus_bridge")
 
 
+def chat_app_card(card: dict[str, Any]) -> dict[str, Any]:
+    """What the pages show of a chat app's card ({} for another): its app, and that an answer is for the one call."""
+    from kazma_core.spaces.chat_links import PLATFORM_LABELS
+    from kazma_ui.i18n import current_language, t
+
+    app = PLATFORM_LABELS.get(str(card.get("asked_from") or ""))
+    return {"chat_app": app, "always_ask": True, "yolo_allowed": False,
+            "worker_tip": t("chat.hitl_from_chat_app", current_language(), app=app)} if app else {}
+
+
 def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     """Dashboard / timeout card shape from a pending registry row."""
     from kazma_core.safety.card_notes import card_fields
@@ -583,6 +599,7 @@ def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
         "card_notes": [],
         "card_lang": "",
         **card_fields(payload),
+        **chat_app_card(payload),
         # No forget fingerprint: a client could copy it and approve forms it
         # never saw. The pending list issues a receipt where it delivers them
         # (kazma_ui.forget_receipt; the high review's M1).

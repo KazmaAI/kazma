@@ -70,10 +70,12 @@
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                     body: JSON.stringify(data),
                 });
-                if (saved && saved.error) throw new Error(saved.error);
+                if (saved?.error && !saved.name) throw new Error(saved.error);
                 this.showMcpModal = false;
                 await this.loadMcpServers();
-                showToast(this.editingMcp ? _k('settings.saved', 'Saved') : _k('settings.int.mcp_server_added', 'MCP server added'), 'success');
+                if (saved?.command_key) await startWithMcpKey(data.name, saved.command_key, () => this.changeMcpServer(data.name));
+                else if (saved?.error) showToast(saved.error, 'error');
+                else showToast(this.editingMcp ? _k('settings.saved', 'Saved') : _k('settings.int.mcp_server_added', 'MCP server added'), 'success');
             } catch (e) {
                 showToast(_k('settings.int.failed_to_add_server', 'Failed to add server: ') + e.message, 'error');
             }

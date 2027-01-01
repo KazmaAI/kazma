@@ -56,6 +56,28 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تتم الموافقة على شيء: يجب أن تحدد الموافقة البطاقة التي تجيب عنها. وافق من البطاقة نفسها.",
         "en": "Nothing was approved: an approval must name the card it answers. Approve on the card itself.",
     },
+    "chat.hitl_from_chat_app": {
+        "ar": "طُلب في {app}. الإجابة هنا لهذه الخطوة وحدها، وتتابع المهمة في {app}.",
+        "en": "Asked in {app}. An answer here is for this one call, and the task goes on in {app}.",
+    },
+    "chat.answer_in_chat_app": {
+        "ar": "لم يُتخذ أي قرار. أجب عن هذا الطلب في {app}. لا يجيب عنه هنا إلا مالك كاظمه، ولمحادثته هو في {app}، "
+              "أو من اختير للموافقة عنه، بعد تسجيل الدخول (بالخطوة الثانية إن كانت مفعّلة).",
+        "en": "Nothing was decided. Answer this in {app}. Here only Kazma's owner answers it, for their own {app} chat, "
+              "or the person chosen to approve it, signed in (with the second step, if it is on).",
+    },
+    "chat.command_in_chat_app": {
+        "ar": "لم يتغيّر شيء. هذه محادثة في {app}، فأرسل هذا الأمر هناك. أما \u2068/yolo off\u2069 فيعمل هنا أيضًا.",
+        "en": "Nothing changed. This chat is in {app}: send this command there. /yolo off works here too.",
+    },
+    "chat.command_chat_unread": {
+        "ar": "لم يتغيّر شيء: تعذّرت معرفة صاحب هذه المحادثة. حاول مرة أخرى.",
+        "en": "Nothing changed: whose chat this is could not be read. Try again.",
+    },
+    "chat.chat_app_offline": {
+        "ar": "كاظمه غير متصل الآن بـ{app}، فتجد بقية هذا الطلب هنا على الويب.",
+        "en": "{app} is not connected now, so the rest of this task shows here on the web.",
+    },
     # An answer to a card whose person can no longer act in its space
     # (/api/approve's 409 ``asker_left``, 2026-12): it would have resumed their
     # turn as them. Nobody answers it; Kazma closes it as denied.
@@ -1600,6 +1622,34 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "chat.hitl_note_text_missing": {
         "en": "Part of this request's text is missing here, so it can only be denied.",
         "ar": "جزء من نص هذا الطلب غير موجود هنا، فلا يمكن إلا رفضه.",
+    },
+    "chat.hitl_note_hidden_with_key": {
+        "en": "Kazma cannot tell that what is hidden here is only a key or a password, so this card may not show all that would run. Ask for it again with the key read by its name from the environment.",
+        "ar": "لا تستطيع كاظمه التأكد من أن المخفي هنا مفتاح أو كلمة سر فقط، فقد لا تعرض هذه البطاقة كل ما سيُنفَّذ. اطلب الأمر من جديد على أن يُقرأ المفتاح باسمه من متغيرات البيئة.",
+    },
+    "chat.hitl_note_hidden_parts.zero": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "لا أجزاء مخفية في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.one": {
+        "en": "1 part is hidden on this card.",
+        "ar": "جزء واحد مخفي في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.two": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "جزءان مخفيان في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.few": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "{n} أجزاء مخفية في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.many": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "{n} جزءًا مخفيًا في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.other": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "{n} جزء مخفي في هذه البطاقة.",
     },
     "chat.hitl_note_reason_of": {
         "ar": "{reason} ({tools})",

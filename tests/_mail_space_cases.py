@@ -350,8 +350,9 @@ def _sandbox_kept_apart(w: World) -> None:
     reading after A sent does not see A's, A does not see B's."""
     w.tool("b", "email_send", to="x@example.org", subject=f"sent by {w.marks.b}", body=w.marks.b,
            provider="sandbox")
-    w.tool("a", "email_send", to="x@example.org", subject=f"sent by {w.marks.a}", body=w.marks.a)
-    mine = w.tool("a", "email_list", folder="Sent")
+    w.tool("a", "email_send", to="x@example.org", subject=f"sent by {w.marks.a}", body=w.marks.a,
+           provider="sandbox")
+    mine = w.tool("a", "email_list", folder="Sent", provider="sandbox")
     assert w.marks.a in mine and w.marks.b not in mine, mine[:300]
     theirs = w.tool("b", "email_list", folder="Sent", provider="sandbox")
     assert w.marks.b in theirs and w.marks.a not in theirs, theirs[:300]

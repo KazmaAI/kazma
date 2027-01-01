@@ -129,7 +129,7 @@ def test_every_page_records_its_outcome_and_never_the_token(files, monkeypatch):
     g.log = lambda *a, **k: None
     g.notify = guard.Notifier(g.log)
     g.notify.on_outcome = g._note_page_outcome
-    g._last_page_fp, g._last_page_at, g.page_cooldown_s = "", 0.0, 900
+    g._page_times, g.page_cooldown_s = {}, 900
     assert g._page("warn", "Disk space low on C:", "12% free", kind="disk.low", force=True)
     pager = _state(files)["pager"]
     assert pager["ok"] is True and pager["chat"] == "4242" and pager["source"] == "env"

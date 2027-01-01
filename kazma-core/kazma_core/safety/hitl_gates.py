@@ -216,7 +216,10 @@ class GateRow:
         from kazma_core.safety.card_notes import text_missing
 
         card = self.payload()
-        return text_missing(card) or (self.args_cut and not any(
+        # Another program's card that hides something, asked by a Kazma that did not judge what.
+        unread = self.mechanism == "bus_bridge" and not card.get("judged") and any(
+            mark in (self.args_json or "") for mark in ("****", "[hidden]"))
+        return text_missing(card) or unread or (self.args_cut and not any(
             isinstance(card.get(key), dict) and card[key] for key in ("args", "arguments")
         ))
 
