@@ -262,6 +262,7 @@ async def _plain_turn(monkeypatch, tmp_path, incoming, plan, *, active=None):
     if active is not None:
         state["active_attachments"] = active
     file_task.receive(state, received, goal, "person")
+    file_task.opened(thread, state)  # as the turn's driver does
     ran, registry = [], _registry([], outside=False)
 
     def fake(tool_name):
