@@ -101,6 +101,8 @@ async def get_shared_sqlite_saver(db_path: str | None = None) -> Any:
     """
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+    from kazma_core.db.pg_helpers import store_errors
+
     loop = asyncio.get_running_loop()
     cache = _by_loop.get(loop)
     if cache is None:
@@ -115,15 +117,24 @@ async def get_shared_sqlite_saver(db_path: str | None = None) -> Any:
                 return saver
         path = Path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
+        ready = False
         conn = await aiosqlite.connect(key)
-        await apply_sqlite_pragmas_async(conn)
-        from kazma_core.checkpoint_serde import kazma_checkpoint_serde
+        try:
+            await apply_sqlite_pragmas_async(conn)
+            from kazma_core.checkpoint_serde import kazma_checkpoint_serde
 
-        saver = AsyncSqliteSaver(conn, serde=kazma_checkpoint_serde())
-        await saver.setup()
-        cache[key] = weakref.ref(saver)
-        logger.info("[checkpoints_shared] shared AsyncSqliteSaver for %s", key)
-        return saver
+            saver = AsyncSqliteSaver(conn, serde=kazma_checkpoint_serde())
+            await saver.setup()
+            logger.info("[checkpoints_shared] shared AsyncSqliteSaver for %s", key)
+            cache[key] = weakref.ref(saver)
+            ready = True
+            return saver
+        finally:
+            if not ready:
+                try:
+                    await conn.close()
+                except store_errors():
+                    logger.warning("[checkpoints_shared] could not close after setup failure", exc_info=True)
 
 
 async def release_shared_checkpoints(db_path: str | None = None) -> None:

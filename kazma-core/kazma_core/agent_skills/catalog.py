@@ -84,7 +84,7 @@ def list_skill_summaries(
     project_root: Path | None = None,
     workspace_root: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Return summary dicts for all enabled skills (for UI / tools).
+    """Return summaries unless the switch is known to be off.
 
     Each carries ``integrity`` -- verified, unsigned, refused or unchecked, the
     answer activation gives -- and ``integrity_reason``.
@@ -166,6 +166,10 @@ def build_catalog_prompt(
     for skill in items:
         lines.append(f'  <skill integrity="{states[skill.name][0]}">')
         lines.append(f"    <name>{_xml_escape(skill.name)}</name>")
+        if skill.enabled is None:
+            from kazma_ui.i18n import current_language, t
+
+            lines.append(f"    <status>{t('skills.switch_unread', current_language())}</status>")
         lines.append(
             f"    <description>{_xml_escape(skill.description)}</description>"
         )
