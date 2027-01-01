@@ -641,6 +641,51 @@ async def test_a_calls_limit_counts_from_its_turn(live):
     assert "first" in (await call)["content"] and handle.called_at > 0
 
 
+async def test_a_folder_change_does_not_refuse_the_starting_call(live, tmp_path, monkeypatch):
+    """The call's own folder process is still starting; the change must not retire its lock."""
+    cfg = dict(_NOTES, workspace_bound=True)
+    monkeypatch.setattr("kazma_core.ide.workspace_scope.resolve_workspace_root", lambda: tmp_path / "task")
+    assert await live.connect_server(cfg, root=tmp_path) == 1
+    held, go = asyncio.Event(), asyncio.Event()
+    real = live.mcp._track
+
+    async def pause(lock, handle):
+        if not held.is_set() and "__scoped_" in handle.name:
+            held.set()
+            await go.wait()
+        await real(lock, handle)
+
+    monkeypatch.setattr(live.mcp, "_track", pause)
+    call = asyncio.create_task(live.mcp.execute_mcp_tool("notes", "read_note", {}))
+    await asyncio.wait_for(held.wait(), 5)
+    # Already waiting behind the folder start, with the old root and the old revision.
+    active = asyncio.create_task(live.mcp.connect_from_config([dict(cfg)], root=tmp_path))
+    await asyncio.sleep(0)
+    await live.disconnect_server("notes", forget_config=False)
+    go.set()
+    got, started = await asyncio.wait_for(asyncio.gather(call, active), 8)
+    assert "first" in got["content"] and not got["is_error"]
+    assert started == 0 and "notes" not in live.mcp._servers
+
+
+async def test_a_stopping_kazma_calls_the_folder_process_already_running(live, tmp_path, monkeypatch):
+    from kazma_core import shutdown
+
+    cfg = dict(_NOTES, workspace_bound=True)
+    monkeypatch.setattr("kazma_core.ide.workspace_scope.resolve_workspace_root", lambda: tmp_path / "task")
+    assert await live.connect_server(cfg, root=tmp_path) == 1
+    assert "first" in (await live.mcp.execute_mcp_tool("notes", "read_note", {}))["content"]
+    pid = next(iter(live.mcp._scoped.values())).process.pid
+    real = shutdown.is_shutting_down
+    monkeypatch.setattr(shutdown, "is_shutting_down", lambda: True)
+    try:
+        got = await live.mcp.execute_mcp_tool("notes", "read_note", {})
+    finally:
+        monkeypatch.setattr(shutdown, "is_shutting_down", real)
+    assert "first" in got["content"] and not got["is_error"]
+    assert next(iter(live.mcp._scoped.values())).process.pid == pid
+
+
 @pytest.mark.parametrize("step", ["initialize", "tools/list"])
 async def test_a_server_that_only_talks_holds_up_no_other(live, step):
     talker = dict(_NOTES, name="talker", command=[*_NOTES["command"], step], timeout=1)

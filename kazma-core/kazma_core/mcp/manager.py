@@ -784,6 +784,7 @@ class _StartLock(asyncio.Lock):
     """Stop replaces this lock, so even a queued start knows to give up."""
     pending: MCPServerHandle | None = None
     retired = False
+    folder = False  # Held by a start in a task's own folder.
 
 
 class AsyncMCPManager:
@@ -1029,6 +1030,8 @@ class AsyncMCPManager:
             self.stopped.add(name)
             self._connection_errors.pop(name, None)
             self.command_key_requests.pop(name, None)
+        if (held := self._locks.get(name)) is not None and held.folder and not clones:
+            return await self._disconnect_locked(name, None, clones)  # A folder change waits for that start.
         lock = self._locks.pop(name, _StartLock())
         lock.retired = True
         return await self._disconnect_locked(name, lock.pending, clones)
@@ -1438,14 +1441,18 @@ class AsyncMCPManager:
         """Serialize clone creation and eviction; concurrent callers share it."""
         lock = self._locks[server_name]
         async with lock:
-            return await self._spawn_scoped_locked(server_name, scoped_root, lock)
+            lock.folder = True
+            try:
+                return await self._spawn_scoped_locked(server_name, scoped_root, lock)
+            finally:
+                lock.folder = False
 
     async def _spawn_scoped_locked(self, server_name: str, scoped_root: Path, lock: _StartLock) -> MCPServerHandle | None:
         try:
             root_key = str(await asyncio.to_thread(Path(scoped_root).resolve))
         except Exception:
             root_key = str(scoped_root)
-        if lock.retired or self.closed or shutdown.is_shutting_down() or server_name in self.stopped:
+        if lock.retired or self.closed or server_name in self.stopped:
             return None
         cache_key = (server_name, root_key)
         existing = self._scoped.get(cache_key)
