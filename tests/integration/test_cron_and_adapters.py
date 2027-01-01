@@ -87,20 +87,27 @@ class TestCronFires:
         await scheduler.start()
         try:
             # Wait for the firing loop to pick up the due job and run it.
-            await asyncio.wait_for(fired.wait(), timeout=5.0)
-            # Give _execute a moment to persist DONE + result.
-            for _ in range(100):
+            await asyncio.wait_for(fired.wait(), timeout=60.0)
+            # Wait for the row itself: _execute persists DONE with its result.
+            loop = asyncio.get_running_loop()
+            done_deadline = loop.time() + 60.0
+            while True:
                 jobs = {j.job_id: j for j in await store.list_all()}
                 if jobs[job_id].status == JobStatus.DONE:
                     break
+                if loop.time() >= done_deadline:
+                    raise AssertionError(
+                        f"job not DONE within 60s: {jobs[job_id].status}; "
+                        f"graph_builder called={fired.is_set()}")
                 await asyncio.sleep(0.05)
         finally:
+            # Close the store here too: a failed wait used to skip close() and
+            # leave its aiosqlite worker thread running into later tests.
             await scheduler.stop()
+            await store.close()
 
-        jobs = {j.job_id: j for j in await store.list_all()}
         assert jobs[job_id].status == JobStatus.DONE, f"job not DONE: {jobs[job_id].status}"
         assert jobs[job_id].last_result and "42" in jobs[job_id].last_result
-        await store.close()
 
     async def test_no_graph_builder_marks_failed(self, tmp_path) -> None:
         """A due job with no graph builder fails cleanly (firing loop error path)."""

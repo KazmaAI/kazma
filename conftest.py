@@ -1067,6 +1067,17 @@ def _isolate_process_singletons(tmp_path):
     except Exception:
         _prev_install_lang = None
 
+    # The per-request language ContextVar is copied into asyncio.run tasks and
+    # TestClient portal calls. A sync test that set it in this thread and left
+    # it (test_member_install_routes set "en" without resetting its token) made
+    # a later Arabic test answer English in a whole-suite run.
+    try:
+        from kazma_ui.i18n import _REQUEST_LANG as _request_lang_var
+
+        _request_lang_var.set(None)
+    except Exception:
+        _request_lang_var = None
+
     # The document platform's coordinator: ``get_ingestion_service()`` builds
     # the process's one on first use, over the session data folder's document
     # store, and keeps it. A chat-app ``/documents`` command, a document tool
@@ -1142,6 +1153,12 @@ def _isolate_process_singletons(tmp_path):
             from kazma_ui.i18n import set_install_language as _set_install_language
 
             _set_install_language(_prev_install_lang)
+        except Exception:
+            pass
+
+    if _request_lang_var is not None:
+        try:
+            _request_lang_var.set(None)
         except Exception:
             pass
 
