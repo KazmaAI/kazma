@@ -98,6 +98,7 @@ def test_in_a_chat_a_call_that_can_work_still_asks(host, tool, args):
     ([("file_write", {"path": "notes.md"})] * 9, 2),
     ([("file_write", {"path": f"{n}.md"}) for n in range(9)], 6),
     ([("browser_navigate", {"url": f"file:///{n}"}) for n in range(9)], 6),
+    ([("browser_navigate", {"url": f"http://localhost:{n + 1}"}) for n in range(9)], 6),
     ([("python_exec", {"code": f"{n}\nfrom reportlab.pdfgen import canvas"}) for n in range(9)], 6),
 ])
 def test_a_model_that_goes_on_with_such_calls_is_stopped(host, calls, rounds):

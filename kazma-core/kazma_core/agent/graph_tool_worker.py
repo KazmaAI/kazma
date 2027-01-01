@@ -179,7 +179,7 @@ def _show_refused_steps(state: dict[str, Any], refused: list[ToolResult]) -> Non
 def _refused(tc: PendingToolCall, content: str, *, correctable: bool = False) -> ToolResult:
     """*correctable*: counted by the loop breaker, as the same refusal from the tool is (``state.ToolResult``)."""
     return ToolResult(tool_call_id=str(tc.get("id") or ""), name=str(tc.get("name") or ""), content=content,
-                      is_error=True, duration_ms=0, refused=correctable, outcome="" if correctable else "policy")
+                      is_error=True, duration_ms=0, refused=correctable, outcome="refused" if correctable else "policy")
 
 
 def _refuse_unstartable_calls(pending: list[PendingToolCall],
