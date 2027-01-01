@@ -84,7 +84,7 @@ def drawn(platform: str, card: str, *, links: bool = False) -> str:
 def card_message(platform: str, target_id: str, prompt: dict[str, Any], ctx: dict[str, Any]) -> OutboundMessage:
     """An approval card (``hitl._build_approval_prompt``), or a notice of one, that a person reads exactly
     as its ``text`` (:func:`drawn`). Slack shows a card in its buttons' blocks."""
-    out = {**ctx, DRAWN_KEY: True, **({"parse_mode": "HTML"} if platform == "telegram" else {})}
+    out = {**ctx, DRAWN_KEY: True, "approval_card": prompt.get("id", ""), **({"parse_mode": "HTML"} if platform == "telegram" else {})}
     return OutboundMessage(target_id=target_id, text=drawn(platform, prompt["card"]),
                            context_metadata=attach_markup(out, platform, prompt.get("markup")))
 

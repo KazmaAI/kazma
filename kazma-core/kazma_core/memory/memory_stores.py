@@ -554,7 +554,7 @@ EXTERNAL_SPACE_RULES: dict[str, Any] = _external_space_rules()
 
 #: Copies Forget cannot reach, said next to the Forget button and in the guide.
 ERASURE_HORIZON: tuple[tuple[str, str], ...] = (
-    ("native memory backups", "10 generations, every 6 hours"),
+    ("native memory backups", "10 generations, every 6 hours; the last whole one longer while memory is damaged"),
     ("universal backups", "7 generations"),
     ("offsite restic snapshots", "up to 12 monthly"),
     ("nightly memory exports (exports/)", "replaced every 6 hours"),

@@ -13,6 +13,7 @@ from kazma_core.documents.payloads import Section, Sheet, Table
 from kazma_core.documents.service import DocumentService
 
 from kazma_core.paths import data_dir as _data_dir
+from kazma_core.agent.made_files import note_made
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
 
 #: Resolved via paths so KAZMA_DATA_DIR is honoured.
@@ -117,11 +118,12 @@ async def _keep_with_research(result: Any, title: str, kind: str, markdown: Any)
     return "\n  Research page: kept as the finished paper of this turn's research run."
 
 
-def _output(result: Any, label: str) -> str:
+def _output(result: Any, label: str, how: str = "finished") -> str:
     if not result.ok:
         raise KnownEffectError(_not_produced(result, label))
     artifact = result.data
     path = artifact.export_path if artifact is not None else None
+    note_made(path, how)
     return (
         f"{label} generated successfully.\n"
         f"  Artifact: {result.artifact_id}\n"
@@ -376,7 +378,7 @@ async def generate_pdf(
             # file: a correctable error, not an unknown effect.
             raise KnownEffectError(f"{_err} (incomplete file: {_path})")
     _note_generated("pdf", payload, result, images.digests)
-    answer = _output(result, "PDF")
+    answer = await asyncio.to_thread(_output, result, "PDF")
     return answer + await _keep_with_research(result, title, "pdf", source_md)
 
 
@@ -434,7 +436,7 @@ async def generate_docx(
         if not result.ok:
             result = dataclasses.replace(result, message=images.explain(result.message))
     _note_generated("docx", payload, result, images.digests)
-    answer = _output(result, "DOCX")
+    answer = await asyncio.to_thread(_output, result, "DOCX")
     return answer + await _keep_with_research(result, title, "docx", source_md)
 
 
@@ -450,7 +452,7 @@ async def generate_xlsx(
         export_dir=_doc_dir(),
         **_scope(),
     )
-    return _output(result, "XLSX")
+    return await asyncio.to_thread(_output, result, "XLSX")
 
 
 async def generate_markdown_doc(
@@ -465,4 +467,4 @@ async def generate_markdown_doc(
         export_dir=_doc_dir(),
         **_scope(),
     )
-    return _output(result, "Markdown")
+    return await asyncio.to_thread(_output, result, "Markdown", "written")

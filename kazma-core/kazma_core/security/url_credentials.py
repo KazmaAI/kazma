@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from typing import Any
 
 __all__ = [
@@ -114,7 +115,11 @@ def mask_url_credentials(value: Any) -> Any:
     return m["lead"] + m["scheme"] + authority + rest
 
 
-def mask_urls_in_text(text: str) -> str:
+def _stars(_text: str, _start: int, _end: int) -> str:
+    return URL_PASSWORD_MASK
+
+
+def mask_urls_in_text(text: str, hide: Callable[[str, int, int], str] = _stars) -> str:
     """Mask every URL password inside free text (a ``repr``, a log line),
     credential phrases in either language (``errors.redact_prose_secrets``),
     and every token-shaped value (``security.token_shapes``: a ``Bearer``
@@ -131,20 +136,23 @@ def mask_urls_in_text(text: str) -> str:
     before four or more digits in any case, and ``PIN`` after any separator,
     so an ordinary ``pin skipped`` or ``turn-model pin=<model>`` line stays. "token: expired"
     is left as written; ``errors.redact_secrets`` is what masks that form.
+
+    *hide* gives what is shown instead of ``text[start:end]``, asked from left
+    to right (a command on an approval card: ``approval_args``).
     """
     from kazma_core.errors import redact_prose_secrets
     from kazma_core.security.token_shapes import mask_tokens
 
     if "://" in text:
         text = _EMBEDDED_USERINFO.sub(
-            lambda m: m["head"] + URL_PASSWORD_MASK + m["at"], text
+            lambda m: m["head"] + hide(m.string, m.end("head"), m.start("at")) + m["at"], text
         )
     if "=" in text:
         # A path with its query, as a request log line writes it, has no "://".
         text = _QUERY_PASSWORD.sub(
-            lambda q: q["key"] + (URL_PASSWORD_MASK if q["value"] else ""), text
+            lambda q: q["key"] + (hide(q.string, *q.span("value")) if q["value"] else ""), text
         )
-    return mask_tokens(redact_prose_secrets(text, URL_PASSWORD_MASK), URL_PASSWORD_MASK)
+    return mask_tokens(redact_prose_secrets(text, lambda m: hide(m.string, *m.span())), hide)
 
 
 #: A URL's whole userinfo, after its ``://`` up to the authority's LAST ``@``
