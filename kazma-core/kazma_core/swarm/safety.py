@@ -382,7 +382,7 @@ class SafetyMiddleware:
                             thread_id=tid or task_id or "",
                             timeout=timeout,
                             origin="bus_bridge", on_refusal=_card_reason.set,
-                            card=await self._card_details(tool_name, tool_args, always_ask, card_notes),
+                            card=await self._card_details(tool_name, tool_args, always_ask, card_notes, tid),
                         )
                     if bridged:
                         _card_reason.set("")
@@ -513,15 +513,19 @@ class SafetyMiddleware:
         return shown + mask_notes({"tool": tool, "args": raw})
 
     async def _card_details(
-        self, tool: str, raw: str | None, always_ask: bool, notes: list[dict[str, Any]] | None,
+        self, tool: str, raw: str | None, always_ask: bool, notes: list[dict[str, Any]] | None, tid: str | None,
     ) -> dict[str, Any]:
+        from kazma_core.agent.tool_builtins.memory import _chat_of_call
         from kazma_core.safety.card_notes import card_language
         from kazma_core.safety.outside_text_fetch import bound_tracker
 
         tracker = bound_tracker()
         lang = card_language(tracker.task_text if tracker else "")
         shown = await asyncio.to_thread(self._worker_notes, tool, raw, always_ask, notes)
-        return {"card_notes": shown, "card_lang": lang, "judged": True}  # what is hidden (covered_notes)
+        # ``judged``: what is hidden (covered_notes). ``thread``: the chat the work is for decides who answers
+        # on the web. It may be bound for memory alone (a typed or scheduled task): it gives the call none of
+        # the chat's standing approvals.
+        return {"card_notes": shown, "card_lang": lang, "judged": True, "thread": _chat_of_call()[0] or tid or ""}
 
     async def _ask_the_bus(
         self,
@@ -576,7 +580,7 @@ class SafetyMiddleware:
 
         from kazma_core.safety.card_notes import note_lines
 
-        details = await self._card_details(tool_name, tool_args, always_ask, card_notes)
+        details = await self._card_details(tool_name, tool_args, always_ask, card_notes, tid)
         thread = tid or task_id or "swarm"
         gate_id = ""
         try:

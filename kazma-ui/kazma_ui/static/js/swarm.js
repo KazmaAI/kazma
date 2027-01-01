@@ -312,6 +312,8 @@
           if (err.body && err.body.approval) renderApproval(err.body.approval);
         } else if (err && err.status === 403 && err.body && err.body.error === 'not_yours') {
           showError(t('swarm.approval.not_yours'));
+        } else if (err && err.body && err.body.status === 'refused' && err.body.error) {
+          showError(err.body.error);  // a chat app's chat asked: who answers it, and where
         } else if (err && err.status === 403) {
           showError(t('swarm.approval.forbidden'));
         } else {
