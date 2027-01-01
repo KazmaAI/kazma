@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from kazma_core import settings_restore as sr
+from tests._restore_all import restore
 from kazma_core.mcp.manager import AsyncMCPManager
 from kazma_core.mcp_servers_store import upsert_mcp_server
 from kazma_core.model_registry import ModelRegistry, initialize_model_registry
@@ -71,13 +72,13 @@ def test_the_owners_file_brings_every_key_back_from_the_vault(store, started):  
     store.set(token, "made-up")
     before, text = _rows(store), sr.backup_text(store)
     own = sr.restore(text, store)["plan"]
-    assert (own["changed"], own["refused"]) == ([], {})
+    assert own["changed"] == own["waiting"] == [] and not own["refused"]
     assert not _restore(store, {"providers.list": [{"name": "deepseek", "base_url": "", "location": "us-central1"}]})["refused"]
     assert _rows(store)["deepseek"]["base_url"] == "" and _rows(store)["deepseek"]["api_key"] == before["deepseek"]["api_key"]
     _lose_the_settings(store)
     if started:
         _start(store)
-    plan = sr.restore(text, store)["plan"]
+    plan = restore(text, store)["plan"]
     assert (plan["refused"], plan["keys_to_reenter"]) == ({}, [])
     assert plan["left_out"] == {users: ["42"]} and not store.get(users) and store.get(token) == "made-up"
     assert len(SEEDED_PRESETS) == 19 and _rows(store).keys() == before.keys()
@@ -88,7 +89,7 @@ def test_the_owners_file_brings_every_key_back_from_the_vault(store, started):  
     with store.vault._conn as conn:
         conn.execute("DELETE FROM secrets")
         conn.execute("DELETE FROM vault_meta WHERE key LIKE 'place:%'")
-    fresh = sr.restore(text, store)["plan"]
+    fresh = restore(text, store)["plan"]
     assert store.get(users) == "42" and not store.get(token) and not fresh["left_out"]
     assert set(fresh["refused"]) == {f"providers.list:{name}" for name in ACCOUNTS}
     assert set(_rows(store)) == names - ACCOUNTS.keys() and not any(r.get("api_key") for r in _rows(store).values())
@@ -392,6 +393,24 @@ def test_empty_speech_owner_stays(store, secret, field):  # noqa: F811
     for part in ({key: file[key]}, file, file):  # without the row the file may say whose, but gets no key for it
         _restore(store, part)
         assert saved_key(service, store) is None and store.vault.retrieve("cfg:" + secret) == "made-up"
+
+
+@pytest.mark.parametrize("address,secret", [("proxy.host", "proxy.password"), ("embedding.base_url", "embedding.api_key")])
+def test_a_key_is_never_put_beside_another_address(store, address, secret):  # noqa: F811
+    here, there = (one.partition("://")[2].partition("/")[0] if address == "proxy.host" else one for one in (HERE, THERE))
+    store.set(address, here)
+    store.set(secret, "made-up")
+    text = sr.backup_text(store)
+    _lose_the_settings(store)
+    store._write_db_value(address, there, "chosen since")
+    plan = sr.restore(text, store, dry_run=True)["plan"]
+    assert {one["key"]: one["with"] for one in plan["waiting"]} == {address: [secret], secret: [address]}
+    for alone in ([secret], [address]):
+        with pytest.raises(sr.PlanChanged):
+            sr.restore(text, store, yes=alone, expect=plan["waiting_digest"])
+        assert store.get(address) == there and not store.get(secret)
+    sr.restore(text, store, yes=[address, secret], expect=plan["waiting_digest"])
+    assert store.get(address) == here and store.get(secret) == "made-up"
 
 
 def test_undo_holds_only_the_pointer_and_a_failed_batch_keeps_no_key(store, monkeypatch):  # noqa: F811

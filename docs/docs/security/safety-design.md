@@ -93,6 +93,8 @@ app the turn came from, unless a standing approval covers the call. A tool with 
   counted in the next day's digest: by chat and tool, or only by person for
   other people's chats.
 
+Settings restore asks separately about destinations, programs, access, approvals and limits. It checks the file, current values, proposed changes and chat destinations again before writing the selected settings.
+
 ## 2. Policy before effects
 
 A policy layer sits between the model and anything durable, and it runs
