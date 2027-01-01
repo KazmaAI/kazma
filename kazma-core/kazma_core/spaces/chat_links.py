@@ -1116,12 +1116,12 @@ def _private_telegram_chat(raw: Any) -> str:
     return str(int(text))
 
 
-def known_owner_ids(config_store: Any, platform: str) -> list[tuple[str, str]]:
+def known_owner_ids(config_store: Any, platform: str, *, strict: bool = False) -> list[tuple[str, str]]:
     """The owner's own accounts on *platform* that Kazma already holds, as
     ``(user_id, where it was read)``: on Telegram a private chat in
     :data:`OWNER_ID_KEYS`; on any platform a ``platform:id`` entry of
     ``KAZMA_GATEWAY_ADMINS`` (an unqualified entry does not say which
-    platform it is on). Blocking: settings reads."""
+    platform it is on). *strict*: a setting that cannot be read raises. Blocking: settings reads."""
     import os
 
     plat = (platform or "").strip().lower()
@@ -1131,6 +1131,8 @@ def known_owner_ids(config_store: Any, platform: str) -> list[tuple[str, str]]:
             try:
                 raw = config_store.get(key, "")
             except _store_errors():
+                if strict:
+                    raise
                 logger.debug("[spaces] %s could not be read", key, exc_info=True)
                 continue
             uid = _private_telegram_chat(raw)
@@ -1202,6 +1204,19 @@ def _was_the_owner(store: Any, platform: str, uid: str) -> str:
     if listed and uid not in listed:
         return "it is not on the allowlist"
     return ""
+
+
+def owners_own_chat(platform: str, thread_id: str) -> bool:
+    """Whether *thread_id* is, before Spaces, surely the owner's own chat: of the one account on *platform* Kazma
+    knows as theirs (none, or several, is not sure). Raises when it cannot be read. Blocking."""
+    from kazma_core.config_store import get_config_store
+    from kazma_core.sessions.directory import thread_owner
+
+    store = get_config_store()
+    app, _sep, user = thread_owner(thread_id, strict=True).partition(":")
+    known = [uid for uid, _source in known_owner_ids(store, platform, strict=True)]
+    return app == platform and known == [platform_user_id(platform, user)] and not _was_the_owner(
+        store, platform, known[0])
 
 
 def owner_link_plan() -> tuple[list[dict[str, str]], list[dict[str, str]]]:

@@ -571,7 +571,10 @@ def _picker(harness: Harness, lang: str, width: int, *, old: bool = False) -> di
     from playwright.sync_api import sync_playwright
 
     def with_options(route) -> None:
-        response = route.fetch()
+        if route.request.method != "GET":
+            route.continue_()
+            return
+        response = route.fetch(max_retries=2)
         data = response.json()
         data["options"] = PICKER_OPTIONS
         route.fulfill(response=response, body=json.dumps(data), content_type="application/json")

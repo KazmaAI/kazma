@@ -12,6 +12,8 @@ tools:
       bold/italic, justified body; each paragraph and table laid out in its own
       language's direction, so one document can hold an Arabic and an English
       part). The way to make any report or document as a PDF.
+      Pass text the user gave in the chat directly in sections; markdown_path
+      is for a file that already exists.
       LARGE DOCUMENTS (>5 sections or >2000 words): first write the content
       to a .md file via file_write (chunked), then pass markdown_path="file.md"
       — inline sections that exceed the model's output token limit get
@@ -31,6 +33,8 @@ tools:
       justified paragraphs, in Kazma's house style; each paragraph and table is
       laid out in its own language's direction (w:bidi per paragraph), so one
       document can hold an Arabic and an English part.
+      Pass text the user gave in the chat directly in sections; markdown_path
+      is for a file that already exists.
       LARGE DOCUMENTS: write content to a .md file first, then pass
       markdown_path="file.md" (same as generate_pdf). Small docs: inline
       sections with markdown bodies.

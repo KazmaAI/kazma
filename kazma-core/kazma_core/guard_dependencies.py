@@ -102,6 +102,7 @@ _KAZMA_SERVICE = re.compile(r"(?i)^kazma[-_].*(db|postgres|pg|neo4j|searxng)")
 _SEARXNG_GUESSES = ("http://127.0.0.1:8088", "http://127.0.0.1:8080")
 
 _publish_lock = threading.Lock()
+_unreadable_records: set[Path] = set()
 
 
 @dataclass(frozen=True)
@@ -368,17 +369,32 @@ def _record_path() -> Path | None:
     return Path(raw) if raw else None
 
 
-def _read_whole(path: Path) -> dict[str, Any]:
+def _read_whole(path: Path) -> dict[str, Any] | None:
+    """Under _publish_lock. Only a missing or damaged record can start empty."""
+    from kazma_core.atomic_files import read_shared_text
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        data = json.loads(read_shared_text(path))
+    except (FileNotFoundError, ValueError):
+        data = {}
+    except OSError as exc:
+        if path not in _unreadable_records:
+            logger.warning("[guard] Could not read the container record (%s). Keeping the last record.",
+                           type(exc).__name__)
+            _unreadable_records.add(path)
+        return None
+    _unreadable_records.discard(path)
     return data if isinstance(data, dict) else {}
 
 
+def _record_containers(whole: dict[str, Any]) -> list[dict[str, Any]]:
+    containers = whole.get("containers")
+    return [c for c in containers if isinstance(c, dict)] if isinstance(containers, list) else []
+
+
 def _read_record(path: Path) -> list[dict[str, Any]]:
-    containers = _read_whole(path).get("containers")
-    return [c for c in containers or () if isinstance(c, dict)]
+    with _publish_lock:
+        return _record_containers(_read_whole(path) or {})
 
 
 def _write_atomic(path: Path, data: dict[str, Any]) -> None:
@@ -404,12 +420,15 @@ def _publish_dependencies() -> bool:
     from kazma_core.container_engine import engine_setting
 
     with _publish_lock:
-        engine = engine_setting()
         whole = _read_whole(path)
+        if whole is None:
+            return False
+        previous = _record_containers(whole)
+        engine = engine_setting()
         if str(whole.get("engine") or "") != engine:
             # The guard must follow a new choice whether or not Docker
             # answers now: written first, with the last list kept.
-            whole = {"version": RECORD_VERSION, "containers": _read_record(path),
+            whole = {"version": RECORD_VERSION, "containers": previous,
                      "engine": engine, "updated": time.time()}
             _write_atomic(path, whole)
             logger.info("[guard] the guard uses %s", {
@@ -420,7 +439,6 @@ def _publish_dependencies() -> bool:
             logger.info("[guard] Docker did not answer: the guard's list of Kazma's containers is kept")
             return False
         endpoints, unread = _endpoints()
-        previous = _read_record(path)
         containers, undecided = _match_containers(
             endpoints, inspected, previous, unread=unread,
             named_db=_env(("KAZMA_DB_CONTAINER",)), answering=_port_answers,
@@ -441,14 +459,16 @@ def set_record_engine(path: Path, engine: str) -> bool:
     Docker Desktop, :mod:`kazma_core.engine_move`): the guard pins its
     context and its document broker's from this record, and the server
     rewrites it at its next start. True when the record changed; nothing
-    when no guard keeps one."""
+    when no guard keeps one. ``OSError`` when it can't be read or written."""
     if not path.is_file():
         return False
     with _publish_lock:
         whole = _read_whole(path)
+        if whole is None:
+            raise OSError(f"{path.name} can't be read now")
         if str(whole.get("engine") or "") == engine:
             return False
-        _write_atomic(path, {"version": RECORD_VERSION, "containers": _read_record(path),
+        _write_atomic(path, {"version": RECORD_VERSION, "containers": _record_containers(whole),
                              "engine": engine, "updated": time.time()})
     return True
 

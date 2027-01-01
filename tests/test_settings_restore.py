@@ -103,13 +103,26 @@ def test_a_backup_never_holds_a_secret(store) -> None:
     store._write_db_value("backups.offsite.webdav.url", "https://owner:demo-pw@nas.local/dav", "backups")
     store._write_db_value("mcp.servers", json.dumps([
         {"name": "gh", "command": "npx", "env": {"GITHUB_TOKEN": "demo-gh-token"}},
+        {"name": "web", "url": "https://mcp.example/mcp", "timeout": 30,
+         "auth": {"type": "bearer", "value": "demo-sign-in"}},
     ]), "mcp")
     text = sr.backup_text(store)
-    for secret in ("demo-plain-token", "demo-pw", "demo-gh-token"):
+    for secret in ("demo-plain-token", "demo-pw", "demo-gh-token", "demo-sign-in"):
         assert secret not in text, secret
     held = yaml.safe_load(text)["settings"]
     assert held["connectors.telegram.bot_token"] == "****"
     assert json.loads(held["mcp.servers"])[0]["env"]["GITHUB_TOKEN"] == "****"
+    assert json.loads(held["mcp.servers"])[1]["auth"] == {"type": "bearer", "value": "****"}
+    # The stars never take the value's place: it stays here, and is asked for where it is missing.
+    assert _restore(store, text)["plan"]["changed"] == []
+    store._write_db_value("mcp.servers", store._stored_raw("mcp.servers").replace("30", "60"), "mcp")
+    assert _restore(store, text)["plan"]["changed"] == ["mcp.servers"] and "demo-sign-in" in str(store._stored_raw("mcp.servers"))
+    # Another kind of sign-in would send the value another way: it is asked for again.
+    store._write_db_value("mcp.servers", store._stored_raw("mcp.servers").replace("bearer", "header"), "mcp")
+    assert "mcp.servers:web.auth.value" in _restore(store, text)["plan"]["keys_to_reenter"]
+    store._write_db_value("mcp.servers", "[]", "mcp")
+    assert "mcp.servers:web.auth.value" in _restore(store, text)["plan"]["keys_to_reenter"]
+    assert "****" not in str(store._stored_raw("mcp.servers"))
 
 
 def test_acquisition_effects_and_spent_allowances_survive_settings_restore(store):
@@ -179,7 +192,7 @@ def test_named_lists_merge_by_name_and_keep_their_keys(store) -> None:
     backup = sr.backup_text(store)
     # Since the backup: deepseek lost its key, zai moved, and a new provider was added.
     store._write_db_value("providers.list", [
-        {"name": "deepseek", "base_url": "https://changed", "api_key": ""},
+        {"name": "deepseek", "base_url": "https://api.deepseek.com/", "api_key": ""},
         {"name": "zai", "base_url": "https://z.example", "api_key": "vault://cfg:providers.list.zai.api_key"},
         {"name": "local", "base_url": "http://127.0.0.1:1234", "api_key": ""},
     ], category="providers")
@@ -188,7 +201,7 @@ def test_named_lists_merge_by_name_and_keep_their_keys(store) -> None:
     by_name = {p["name"]: p for p in store._stored_raw("providers.list")}
     assert by_name["deepseek"]["base_url"] == "https://api.deepseek.com"
     assert by_name["deepseek"]["api_key"] == "vault://cfg:providers.list.deepseek.api_key"  # came back
-    assert by_name["zai"]["api_key"] == "vault://cfg:providers.list.zai.api_key"
+    assert "api_key" not in by_name["zai"]  # its key stays with the address it was saved for
     assert by_name["zai"]["base_url"] == "https://old.z.example"
     assert "local" in by_name, "a provider added since the backup stays"
 

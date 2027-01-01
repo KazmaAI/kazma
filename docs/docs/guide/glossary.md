@@ -195,7 +195,7 @@ The process-wide singleton (`model_registry.py:199`) managing providers, models,
 ## P
 
 **Phonebook**
-`swarm/phonebook.py` — looks up a saved worker by its name in the **WorkerRegistry** and builds it, ready to run. A task sent with `SwarmEngine.dispatch_by_name` also gets what memory (V2 recall) holds about similar work.
+`swarm/phonebook.py` looks up a saved worker by name in the **WorkerRegistry** and builds it. To send a task to a worker, name it in `SwarmTask.workers` and call `SwarmEngine.dispatch`.
 
 **PermissionLevel**
 *Removed.* The former tool-access tiers of swarm workers (`READ_ONLY`, `SYSTEM_EXEC`, `FULL_ACCESS`). A worker's tools are now the `tools` list of its **WorkerCapabilities**.

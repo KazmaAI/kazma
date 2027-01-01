@@ -22,6 +22,7 @@ from kazma_core.agent.graph_helpers import (
     _ensure_space_lessons,
     _memory_explain_cv,
     _rag_top_k,
+    answers_for_calls_not_run,
     is_unusable_assistant_content,
     sanitize_tool_chains,
 )
@@ -404,6 +405,8 @@ async def supervisor_node(
             "consecutive_tool_failures": 0,
             "consecutive_refusals": 0,
             "refused_signatures": [],
+            "cards_without_result": [],
+            "approval_stop": "",
             "tool_argument_rechecks": 0,
             "checked_answer": "",
             # What the last turn read from outside is not this turn's; a
@@ -1054,19 +1057,22 @@ async def supervisor_node(
         # Priority pin: every non-continuation turn (drop the old len>=80 gate).
         # Continuations get CONTINUITY above instead of fighting priority text.
         # Only on iteration 0 so ReAct tool rounds do not re-stack system notes.
-        if iteration == 0 and last_user_content.strip() and not _is_continue:
-            from kazma_core.agent.turn_input import unfilled_blanks
+        if iteration == 0 and not _is_continue:
+            from kazma_core.agent.turn_input import count_latest_user_pictures, unfilled_blanks
 
-            _prio = latest_turn_priority_note(
-                store_intent=_store_intent,
-                graph_cleanup=_graph_cleanup,
-                multi_part=_multi_part,
-                topic_shift=_is_shift,
-                focus=_store_focus,
-                blanks=unfilled_blanks(last_user_content),
-            )
-            _ins = 1 if messages and messages[0].get("role") == "system" else 0
-            messages.insert(_ins, {"role": "system", "content": _prio})
+            _pictures = count_latest_user_pictures(messages)
+            if last_user_content.strip() or _pictures:
+                _prio = latest_turn_priority_note(
+                    store_intent=_store_intent,
+                    graph_cleanup=_graph_cleanup,
+                    multi_part=_multi_part,
+                    topic_shift=_is_shift,
+                    focus=_store_focus,
+                    blanks=unfilled_blanks(last_user_content),
+                    pictures=_pictures,
+                )
+                _ins = 1 if messages and messages[0].get("role") == "system" else 0
+                messages.insert(_ins, {"role": "system", "content": _prio})
 
         if iteration == 0:
             logger.info(
@@ -1982,7 +1988,8 @@ async def supervisor_node(
         checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
     checked = state.get("checked_answer") if iteration else ""
-    if checked and any(m.get("role") == "user" for m in messages[before_steer:]):
+    if any(m.get("role") == "user" for m in messages[before_steer:]):
+        breaker_reset["cards_without_result"] = []  # the person spoke: their approvals count anew
         checked = breaker_reset["checked_answer"] = ""
 
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:
@@ -2896,26 +2903,24 @@ async def supervisor_node(
             iteration,
             _loop_sig.partition(":")[0],
         )
-        _loop_synth = [
-            {
-                "role": "tool",
-                "tool_call_id": p.get("id") or "",
-                "content": (
-                    f"REPETITION LOOP BREAKER: '{p.get('name') or ''}' was NOT executed — "
-                    "the same call shape (modulo numbers) has already run "
-                    "repeatedly. Do NOT retry it. Produce the final answer "
-                    "NOW from what you already have; if information is "
-                    "missing, say so explicitly."
-                ),
-            }
-            for p in pending
-        ]
+        _loop_synth = answers_for_calls_not_run(
+            state,
+            pending,
+            lambda name: (
+                f"REPETITION LOOP BREAKER: '{name}' was NOT executed — "
+                "the same call shape (modulo numbers) has already run "
+                "repeatedly. Do NOT retry it. Produce the final answer "
+                "NOW from what you already have; if information is "
+                "missing, say so explicitly."
+            ),
+        )
         return {
             **breaker_reset,
             **_tool_patch,
-            "messages": messages + [assistant_msg] + _loop_synth,
+            "messages": messages + [assistant_msg] + _loop_synth["messages"],
             "tool_calls_pending": [],
             "tool_calls_done": [],
+            "tool_results": _loop_synth["tool_results"],
             "next_node": NodeName.RESPOND,
             **_ec("breaker"),
             "iteration": _next_iter,
@@ -2952,23 +2957,21 @@ async def supervisor_node(
                 "call(s) with budget-exhausted notices and routing to respond",
                 _next_iter, len(pending),
             )
-        _synth = [
-            {
-                "role": "tool",
-                "tool_call_id": p.get("id") or "",
-                "content": (
-                    f"{_why} — "
-                    f"'{p.get('name') or ''}' was NOT executed. Work with what you have."
-                ),
-            }
-            for p in pending
-        ]
+        _synth = answers_for_calls_not_run(
+            state,
+            pending,
+            lambda name: (
+                f"{_why} — "
+                f"'{name}' was NOT executed. Work with what you have."
+            ),
+        )
         return {
             **breaker_reset,
             **_tool_patch,
-            "messages": messages + [assistant_msg] + _synth,
+            "messages": messages + [assistant_msg] + _synth["messages"],
             "tool_calls_pending": [],
             "tool_calls_done": [],
+            "tool_results": _synth["tool_results"],
             "next_node": NodeName.RESPOND,
             **_ec("max_iter"),
             "iteration": _next_iter,

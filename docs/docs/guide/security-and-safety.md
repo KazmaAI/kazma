@@ -107,6 +107,7 @@ There is **no** `create_supervisor_graph()` factory. Do not pin `app.py` line nu
 3. Danger tools call LangGraph **`interrupt()`** — the graph suspends. A registry row is registered (`pending`).
 4. On approval, the call runs with an authority bound to this tool and these arguments, so `execute()` does not re-prompt the bus. The registry **claims** then **settles**.
 5. On denial, a `ToolResult` with `is_error=True` is returned. An approval nobody answers within `approval_timeout_seconds` expires (`0`, or `auto_deny_on_timeout` off, means it waits): the tool is not run, the model is told the card is closed and nobody decided, and the turn ends with an answer saying so. An active task waits longer (`agent.task_runtime.approval_wait_hours`).
+6. Five approved cards that led to no result (no file written, nothing sent or booked) are the last ones: the sixth is not shown, nothing of its round runs, and the turn ends with what is missing and one question. The person's next message starts the count anew. A `/long` task keeps its own budgets (`agent/approval_stop.py`).
 
 If `hitl_config` is falsy, every tool skips this gate except the calls that always ask, which are refused. That is why every resumable build site must pass it.
 
@@ -177,7 +178,7 @@ Behind a reverse proxy, **peer address is not a credential**. Set `KAZMA_TRUSTED
 
 ### 2.2 Resume
 
-`POST /api/approve/{thread_id}` (`kazma_ui/routes_direct/misc.py` `approve_tool`) — not `app.py`. Claims the registry row, then starts `_drive_graph_to_journal` with the resume command. Ownership mismatch → **403**. The WebSocket takes no approvals (it refuses `approve_tool`).
+`POST /api/approve/{thread_id}` (`kazma_ui/routes_direct/misc.py` `approve_tool`) — not `app.py`. Claims the registry row, then starts `_drive_graph_to_journal` with the resume command. Ownership mismatch → **403**. A chat app's card takes an answer here from the install's owner alone, signed in, for the one call; the task goes on in that app. The WebSocket takes no approvals (it refuses `approve_tool`).
 
 Paused turns persist in the **checkpointer**. At exclusive-owner startup,
 registry `boot_sweep()` holds interrupted claimed/resuming rows as execution
@@ -295,6 +296,8 @@ Known reads such as
 
 YOLO windows also default to **1 hour** (was 4) —
 `KAZMA_YOLO_TTL_SECONDS` overrides. See [Task Ledger](task-ledger).
+Where YOLO is switched off (`KAZMA_ALLOW_YOLO=0`, or production without
+`KAZMA_ALLOW_YOLO=1`), an open window ends too, one with no end time included.
 An ended window is removed within 15 minutes whether or not its chat is
 opened again, and a flag from before windows had an end time counts as
 ended: until 2026-09-28 such a flag was honoured for good, and one chat of

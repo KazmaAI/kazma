@@ -38,6 +38,13 @@ log), and counted in ``REAL_USE_SPEND_REFUSALS`` (a folder) for the run's
 report, so a refused service on this machine (SearXNG on :8088) is not
 mistaken for one that is down.
 
+A run may name stand-ins (``REAL_USE_STAND_INS``, JSON: a service's origin
+to an address on this machine): a request for that service goes to its
+stand-in, which the process may then reach. Adding a service is one entry
+in the parent's list (``bench_spend_proxy.SpendProxy.child_env``). A list
+that cannot be read, or an address that is not ``http://127.0.0.1:<port>``,
+names no stand-in: that service stays refused.
+
 Inert unless ``REAL_USE_SPEND_ADDRESS`` and ``REAL_USE_SPEND_ORIGINS`` are
 set: the parent sets them in its child's environment alone.
 """
@@ -45,7 +52,9 @@ set: the parent sets them in its child's environment alone.
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
+import re
 import socket
 import sys
 import weakref
@@ -61,6 +70,21 @@ ORIGIN_HEADER = "x-real-use-origin"
 REFUSED = "a benchmark's private Kazma reaches nothing but this machine's own ports (bench_spend_child)"
 
 
+def _stand_ins(text: str) -> dict[str, str]:
+    """The run's stand-ins, by the origin each stands in for (module doc)."""
+    try:
+        named = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(named, dict):
+        return {}
+    return {origin: address for origin, address in named.items()
+            if isinstance(address, str) and re.fullmatch(r"http:/{2}127\.0\.0\.1:\d{1,5}", address)}
+
+
+STAND_INS = _stand_ins(os.environ.get("REAL_USE_STAND_INS", ""))
+
+
 def _norm(host: Any) -> str:
     if isinstance(host, bytes):
         host = host.decode("ascii", "replace")
@@ -68,8 +92,8 @@ def _norm(host: Any) -> str:
 
 
 def _endpoints() -> frozenset[tuple[str, int]]:
-    """The run's own addresses: the spend proxy's, and the install's own
-    port at ``127.0.0.1`` and ``localhost``."""
+    """The run's own addresses: the spend proxy's, each stand-in's, and the
+    install's own port at ``127.0.0.1`` and ``localhost``."""
     from urllib.parse import urlsplit
 
     out: set[tuple[str, int]] = set()
@@ -85,6 +109,7 @@ def _endpoints() -> frozenset[tuple[str, int]]:
         port = 0
     if port:
         out.update({("127.0.0.1", port), ("localhost", port)})
+    out.update(("127.0.0.1", int(address.rsplit(":", 1)[1])) for address in STAND_INS.values())
     return frozenset(out)
 
 
@@ -104,15 +129,17 @@ def origin_of(url: Any) -> str:
 
 def rewrite(request: Any) -> Any:
     """*request* sent to the spend proxy when it is for one of the run's
-    origins; any other request as it was built."""
+    origins, to its stand-in when the run named one for that service; any
+    other request as it was built."""
     if not PROXY or not ORIGINS:
         return request
     origin = origin_of(request.url)
-    if origin not in ORIGINS:
+    target = PROXY if origin in ORIGINS else STAND_INS.get(origin, "")
+    if not target:
         return request
     import httpx
 
-    proxy = httpx.URL(PROXY)
+    proxy = httpx.URL(target)
     url = request.url.copy_with(scheme=proxy.scheme, host=proxy.host, port=proxy.port)
     headers = request.headers.copy()
     headers[ORIGIN_HEADER] = origin

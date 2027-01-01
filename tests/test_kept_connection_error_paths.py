@@ -13,10 +13,12 @@ Python's default mode and shows the lock held.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import sqlite3
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -30,6 +32,52 @@ def _no_models(monkeypatch):
     keep_models_out(monkeypatch, llm=False)
     yield
     finish_turn_memory()  # a turn's memory write ends inside its test
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["checkpoint", "roles", "audit", "hub"])
+@pytest.mark.parametrize("error", [OSError, asyncio.CancelledError])
+async def test_failed_start_closes_only_the_unfinished_connection(tmp_path, monkeypatch, kind, error):
+    from kazma_core import config_store, paths
+    from kazma_core.audit_logger import AuditLogger
+    from kazma_core.hub.registry import KazmaHub
+    from kazma_core.rbac import RBACEngine
+    from kazma_gateway.stores import checkpoint
+
+    path = tmp_path / "test.db"
+    bad, good = AsyncMock(), AsyncMock()
+    bad.close.side_effect = RuntimeError("close failed")
+    monkeypatch.setattr("aiosqlite.connect", AsyncMock(side_effect=[bad, good]))
+    monkeypatch.setattr(config_store, "apply_sqlite_pragmas_async", AsyncMock())
+    failure = error("setup interrupted")
+    bad.executescript.side_effect = failure
+    if kind == "checkpoint":
+        monkeypatch.setattr(paths, "space_checkpoints_db", lambda space: path)
+        monkeypatch.setattr(checkpoint, "apply_sqlite_pragmas_async", AsyncMock())
+        monkeypatch.setattr(checkpoint, "AsyncSqliteSaver", lambda conn, serde: Mock(
+            conn=conn, setup=AsyncMock(side_effect=failure if conn is bad else None)))
+        store = checkpoint.CheckpointManager(object())
+
+        async def start():
+            return (await store._saver_of("second")).conn
+    elif kind == "hub":
+        store = await asyncio.to_thread(KazmaHub, str(path))
+        start = store._get_conn
+    else:
+        store = (RBACEngine if kind == "roles" else AuditLogger)(str(path))
+        if kind == "roles":
+            monkeypatch.setattr(store, "_load_default_permissions", AsyncMock())
+        start = store._get_db
+
+    with pytest.raises(error) as caught:
+        await start()
+    assert caught.value is failure
+    bad.close.assert_awaited_once()
+    assert await start() is good
+    assert await start() is good
+    good.close.assert_not_awaited()
+    await store.close()
+    good.close.assert_awaited_once()
 
 
 def _write_lock_free(path: Path) -> bool:

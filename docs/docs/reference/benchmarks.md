@@ -23,27 +23,27 @@ Making these better is the memory work in progress now; the fixes made so far, m
 
 ## Memory: does it find what you told it? {#memory}
 
-Dataset version 9: a private memory seeded the product's way (turns, facts, weekly summaries), then asked questions through the real `recall()`, with the meaning-search model's recorded vectors. **Hit rate**: the answer is among what Kazma shows the model. **MRR**: how high it ranks (1 = first). **Precision**: how much of what is shown is about the question.
+Dataset version 9: a private memory seeded the product's way (turns, facts, weekly summaries), then asked questions through the real `recall()`, with the meaning-search model's recorded vectors. **Hit rate**: Kazma shows the model every memory the answer needs, or a summary made from it, and shows nothing for a question it has no memory for; the total is the average of the kinds of question. **Answer shown**: of the questions that have an answer, the share where the text the model sees holds every word the answer needs; a summary can leave some out. **MRR**: how high the answer ranks (1 = first). **Precision**: how much of what is shown is about the question.
 
-| Question | Hit rate | MRR | Precision |
-|---|---|---|---|
-| A fact you told it | 100.0 % | 1.00 | 28.1 % |
-| Something said in one turn | 100.0 % | 0.82 | 52.2 % |
-| Something spread over several turns | 100.0 % | 1.00 | 73.8 % |
-| A fact that changed (the newest wins) | 100.0 % | 1.00 | 49.2 % |
-| Asked in other words | 100.0 % | 0.94 | 42.4 % |
-| Asked with the exact words | 100.0 % | 1.00 | 78.8 % |
-| Something Kazma itself said | 100.0 % | 0.57 | 56.0 % |
-| Catch-me-up questions | 90.0 % | 0.67 | 51.3 % |
-| Asked in Arabic | 100.0 % | 0.79 | 52.1 % |
-| A question with noise around it | 100.0 % | 1.00 | 47.2 % |
-| One topic over many turns | 78.6 % | 0.38 | 23.8 % |
-| A follow-up to the message before | 100.0 % | 0.69 | 63.7 % |
-| How many, or list them all | 83.3 % | 0.81 | 50.7 % |
-| A time, or what was true before | 88.9 % | 0.76 | 51.4 % |
-| A month, or a project over many weeks | 100.0 % | 0.44 | 44.2 % |
-| **All questions** | **90.0 %** | **0.75** | **48.9 %** |
-| **Second set** (see below) | **86.2 %** | **0.73** | **40.5 %** |
+| Question | Hit rate | Answer shown | MRR | Precision |
+|---|---|---|---|---|
+| A fact you told it | 100.0 % | 100.0 % | 1.00 | 28.1 % |
+| Something said in one turn | 100.0 % | 100.0 % | 0.82 | 52.2 % |
+| Something spread over several turns | 100.0 % | 100.0 % | 1.00 | 73.8 % |
+| A fact that changed (the newest wins) | 100.0 % | 100.0 % | 1.00 | 49.2 % |
+| Asked in other words | 100.0 % | 100.0 % | 0.94 | 42.4 % |
+| Asked with the exact words | 100.0 % | 100.0 % | 1.00 | 78.8 % |
+| Something Kazma itself said | 100.0 % | 100.0 % | 0.57 | 56.0 % |
+| Catch-me-up questions | 90.0 % | 90.0 % | 0.67 | 51.3 % |
+| Asked in Arabic | 100.0 % | 100.0 % | 0.79 | 52.1 % |
+| A question with noise around it | 100.0 % | 100.0 % | 1.00 | 47.2 % |
+| One topic over many turns | 78.6 % | 78.6 % | 0.38 | 23.8 % |
+| A follow-up to the message before | 100.0 % | 100.0 % | 0.69 | 63.7 % |
+| How many, or list them all | 83.3 % | 66.7 % | 0.81 | 50.7 % |
+| A time, or what was true before | 88.9 % | 88.9 % | 0.76 | 51.4 % |
+| A month, or a project over many weeks | 100.0 % | 50.0 % | 0.44 | 44.2 % |
+| **All questions** | **90.0 %** | **92.0 %** | **0.75** | **48.9 %** |
+| **Second set** (see below) | **86.2 %** | **93.2 %** | **0.73** | **40.5 %** |
 
 Questions it has no memory for are answered with nothing in 0.0 % of cases (0.0 % in the second set); the goal is 60.0 %: the weakest number on this page.
 
@@ -51,9 +51,9 @@ The second set was written after the settings were chosen, and no setting is cho
 
 **The sealed set**: 96 questions written by a session that does not build recall, never in the per-commit gate and scored only on request: 82.3 % hit rate, 0.67 MRR and 41.0 % precision at its last look (2026-12-12; 1 look so far, each logged with its reason).
 
-**In a small store** (a new install's size): each of 164 questions asked of a store holding only its own conversations and facts, five unrelated conversations and ten other facts. Every answer shown in 96.4 % of answerable questions, precision 67.7 %, and questions it has no memory for answered with nothing in 3.9 % of cases (it still shows unrelated facts there).
+**In a small store** (a new install's size): each of 164 questions asked of a store holding only its own conversations and facts, five unrelated conversations and ten other facts. Hit rate among answerable questions 96.4 %, answer shown 96.4 %, precision 67.7 %, and questions it has no memory for answered with nothing in 3.9 % of cases (it still shows unrelated facts there).
 
-**As memory grows**: the same questions on a store whose unrelated chat is 4 times as large (4,774 memories, every conversation different): hit rate 89.7 % (against 90.0 %), MRR 0.74 (0.75), precision 44.0 % (48.9 %); questions it has no memory for answered with nothing in 5.6 % of cases (0.0 %).
+**As memory grows**: the same questions on a store whose unrelated chat is 4 times as large (4,774 memories, every conversation different): hit rate 89.7 % (against 90.0 %), answer shown 91.1 % (against 92.0 %), MRR 0.74 (0.75), precision 44.0 % (48.9 %); questions it has no memory for answered with nothing in 5.6 % of cases (0.0 %). On the second set, hit rate is 84.2 % and answer shown is 90.9 %.
 
 ### Learning facts from a conversation {#memory-facts}
 
@@ -93,13 +93,14 @@ What memory adds to every turn, and what it gets right, in English and in Arabic
 
 | | English (137 questions) | Arabic (46) |
 |---|---|---|
-| Answer shown (questions with one) | 95.7 % | 90.5 % |
-| Precision of what is shown | 47.7 % | 43.0 % |
+| Hit rate (answerable questions) | 95.7 % | 90.5 % |
+| Answer shown | 93.9 % | 88.1 % |
+| Precision of what is shown | 47.7 % | 43.4 % |
 | Questions with no answer that show nothing | 0.0 % of 22 | 0.0 % of 4 |
 | Tokens the recall block adds (median / 95th / largest) | 675 / 995 / 1,270 | 557 / 790 / 1,074 |
 | The same, the store four times as large | 706 / 1,175 / 1,325 | 564 / 880 / 1,086 |
 
-Recall took 48.4 ms (median; 51.7 ms at the 95th) on the store, 115.5 ms at four times its size; the embedding model 75.6 ms a question; Kazma's own share of the time to the first token 0.115 s (0.12 s at the 95th, `tests/e2e/test_first_token_latency.py`). Times are the development PC's. A new install's small store: 96.4 % answered, precision 67.7 %, 3.9 % of the questions with no answer show nothing.
+Recall took 52.9 ms (median; 59.3 ms at the 95th) on the store, 134.2 ms at four times its size; the embedding model 75.6 ms a question; Kazma's own share of the time to the first token 0.115 s (0.12 s at the 95th, `tests/e2e/test_first_token_latency.py`). Times are the development PC's. A new install's small store: 96.4 % hit rate among answerable questions, 96.4 % answer shown, precision 67.7 %, 3.9 % of the questions with no answer show nothing.
 
 What differs from a live turn: a private store, a fixed "now", recorded vectors.
 

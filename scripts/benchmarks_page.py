@@ -257,7 +257,8 @@ def _small(data: dict) -> list[str]:
     return [
         f"**In a small store** (a new install's size): each of {small.get('questions')} questions asked of a "
         "store holding only its own conversations and facts, five unrelated conversations and ten other facts. "
-        f"Every answer shown in {_pct(sc.get('answered'))} of answerable questions, precision "
+        f"Hit rate among answerable questions {_pct(sc.get('answered'))}, "
+        f"answer shown {_pct(sc.get('answer_shown'))}, precision "
         f"{_pct(sc.get('precision'))}, and questions it has no memory for answered with nothing in "
         f"{_pct(sc.get('abstained'))} of cases (it still shows unrelated facts there).",
         "",
@@ -275,10 +276,13 @@ def _scale(data: dict) -> list[str]:
     return [
         f"**As memory grows**: the same questions on a store whose unrelated chat is {scale.get('factor')} times "
         f"as large ({int(scale.get('memories') or 0):,} memories, every conversation different): hit rate "
-        f"{_pct(sc.get('overall.hit_rate'))} (against {_pct(s.get('overall.hit_rate'))}), MRR "
+        f"{_pct(sc.get('overall.hit_rate'))} (against {_pct(s.get('overall.hit_rate'))}), "
+        f"answer shown {_pct(sc.get('overall.answer_shown'))} (against {_pct(s.get('overall.answer_shown'))}), MRR "
         f"{_num(sc.get('overall.mrr'))} ({_num(s.get('overall.mrr'))}), precision {_pct(sc.get('overall.precision'))} "
         f"({_pct(s.get('overall.precision'))}); questions it has no memory for answered with nothing in "
-        f"{_pct(sc.get('abstain.hit_rate'))} of cases ({_pct(s.get('abstain.hit_rate'))}).",
+        f"{_pct(sc.get('abstain.hit_rate'))} of cases ({_pct(s.get('abstain.hit_rate'))}). "
+        f"On the second set, hit rate is {_pct(sc.get('second.overall.hit_rate'))} and "
+        f"answer shown is {_pct(sc.get('second.overall.answer_shown'))}.",
         "",
     ]
 
@@ -290,20 +294,22 @@ def _memory(data: dict) -> list[str]:
         "",
         f"Dataset version {data['dataset_version']}: a private memory seeded the product's way (turns, facts, "
         "weekly summaries), then asked questions through the real `recall()`, with the meaning-search model's "
-        "recorded vectors. **Hit rate**: the answer is among what Kazma shows the model. **MRR**: how high it "
+        "recorded vectors. **Hit rate**: Kazma shows the model every memory the answer needs, or a summary made "
+        "from it, and shows nothing for a question it has no memory for; the total is the average of the kinds of "
+        "question. **Answer shown**: of the questions that have an answer, the share where the text the model sees "
+        "holds every word the answer needs; a summary can leave some out. **MRR**: how high the answer "
         "ranks (1 = first). **Precision**: how much of what is shown is about the question.",
         "",
-        "| Question | Hit rate | MRR | Precision |",
-        "|---|---|---|---|",
+        "| Question | Hit rate | Answer shown | MRR | Precision |",
+        "|---|---|---|---|---|",
     ]
     for key, name in _MEMORY_NAMES.items():
         if f"{key}.hit_rate" in s:
-            lines.append(f"| {name} | {_pct(s.get(f'{key}.hit_rate'))} | {_num(s.get(f'{key}.mrr'))} | "
-                         f"{_pct(s.get(f'{key}.precision'))} |")
-    lines.append(f"| **All questions** | **{_pct(s.get('overall.hit_rate'))}** | **{_num(s.get('overall.mrr'))}** | "
-                 f"**{_pct(s.get('overall.precision'))}** |")
-    lines.append(f"| **Second set** (see below) | **{_pct(s.get('second.overall.hit_rate'))}** | "
-                 f"**{_num(s.get('second.overall.mrr'))}** | **{_pct(s.get('second.overall.precision'))}** |")
+            lines.append(f"| {name} | {_pct(s.get(f'{key}.hit_rate'))} | {_pct(s.get(f'{key}.answer_shown'))} | "
+                         f"{_num(s.get(f'{key}.mrr'))} | {_pct(s.get(f'{key}.precision'))} |")
+    for key, label in (("overall", "**All questions**"), ("second.overall", "**Second set** (see below)")):
+        lines.append(f"| {label} | **{_pct(s.get(f'{key}.hit_rate'))}** | **{_pct(s.get(f'{key}.answer_shown'))}** | "
+                     f"**{_num(s.get(f'{key}.mrr'))}** | **{_pct(s.get(f'{key}.precision'))}** |")
     target = (data.get("targets") or {}).get("abstain.hit_rate")
     lines += [
         "",
@@ -1582,7 +1588,8 @@ def _ordinary_turn(path: Path) -> list[str]:
         "",
         f"| | English ({b['en']['questions']} questions) | Arabic ({b['ar']['questions']}) |",
         "|---|---|---|",
-        f"| Answer shown (questions with one) | {_pct(b['en']['answered'])} | {_pct(b['ar']['answered'])} |",
+        f"| Hit rate (answerable questions) | {_pct(b['en']['answered'])} | {_pct(b['ar']['answered'])} |",
+        f"| Answer shown | {_pct(b['en'].get('answer_shown'))} | {_pct(b['ar'].get('answer_shown'))} |",
         f"| Precision of what is shown | {_pct(b['en']['precision'])} | {_pct(b['ar']['precision'])} |",
         f"| Questions with no answer that show nothing | {_pct(b['en']['abstained'])} of "
         f"{b['en']['unanswerable']} | {_pct(b['ar']['abstained'])} of {b['ar']['unanswerable']} |",
@@ -1596,7 +1603,8 @@ def _ordinary_turn(path: Path) -> list[str]:
         + (f"; Kazma's own share of the time to the first token {first['p50_s']} s ({first['p95_s']} s at the "
            "95th, `tests/e2e/test_first_token_latency.py`)" if first else "")
         + ". Times are the development PC's. A new install's small store: "
-        f"{_pct(small.get('answered'))} answered, precision {_pct(small.get('precision'))}, "
+        f"{_pct(small.get('answered'))} hit rate among answerable questions, "
+        f"{_pct(small.get('answer_shown'))} answer shown, precision {_pct(small.get('precision'))}, "
         f"{_pct(small.get('abstained'))} of the questions with no answer show nothing.",
         "",
         "What differs from a live turn: a private store, a fixed \"now\", recorded vectors.",

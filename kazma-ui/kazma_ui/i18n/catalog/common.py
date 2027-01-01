@@ -194,6 +194,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "انتهت جلستك — سيتم توجيهك إلى صفحة تسجيل الدخول.",
         "en": "Your session expired — you'll be redirected to the login page.",
     },
+    "auth.gate_expired": {
+        "en": "The sign-in in front of Kazma has ended. Reload this page to sign in there again.",
+        "ar": "انتهى تسجيل دخولك في البوابة التي تسبق كاظمه. أعد تحميل الصفحة لتسجّل الدخول فيها من جديد.",
+    },
     "auth.session_expired": {
         "ar": "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى للمتابعة.",
         "en": "Your session has expired. Please sign in again to continue.",
@@ -2633,6 +2637,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "فشل تسجيل الدخول",
         "en": "Login failed",
     },
+    "login.reload": {"en": "Reload", "ar": "إعادة التحميل"},
     "login.network_error": {
         "ar": "خطأ في الشبكة — حاول مرة أخرى",
         "en": "Network error — try again",

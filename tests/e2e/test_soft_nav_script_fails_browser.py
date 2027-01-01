@@ -48,7 +48,7 @@ def _arrive_at_x_with_its_script_failing(*, old_nav: bool) -> tuple[list[str], b
                   if message.type in ("error", "warning") else None)
             if old_nav:
                 def serve_old_nav(route) -> None:
-                    response = route.fetch()
+                    response = route.fetch(max_retries=2)
                     text = response.text()
                     old, count = _READS_THE_LOAD.subn("if (isPageBundle(s)) await runPageBundle(s);", text)
                     assert count == 1, "control: the read of a script's load was not found in nav.js"
