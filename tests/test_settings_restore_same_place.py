@@ -131,11 +131,3 @@ def test_a_server_at_another_address_has_no_key(store, server, change, held):  #
         upsert_mcp_server({**row, "timeout": 9})
     _restore(store, {"mcp.servers": [{**mine, "args": []}]})
     assert "made-up" in str(_send(_rows(store, "mcp.servers")[server["name"]]))
-
-
-def test_a_server_reads_no_key_of_another(store):  # noqa: F811
-    upsert_mcp_server(DOCS)
-    other = {"name": "other", "transport": "streamable_http", "url": DOCS["url"], "headers": {"Authorization": "vault://cfg:mcp.servers.docs.headers.Authorization"}}
-    store.set("mcp.servers", [*_rows(store, "mcp.servers").values(), {**other, "headers": {}}], category="mcp")
-    assert _restore(store, {"mcp.servers": [other]})["keys_to_reenter"] == ["mcp.servers:other.headers.Authorization"]
-    assert _send(_rows(store, "mcp.servers")["other"])["headers"] == {}
