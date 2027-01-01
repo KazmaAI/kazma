@@ -113,8 +113,11 @@ def _parts(platform: str, target_id: str, payload: dict[str, Any], ctx: dict[str
     if len(data) > _MAX_FILE_BYTES:
         return []
     named = card_message(platform, target_id, {"card": say_key("gateway.hitl.whole_file", lang, mark=mark)}, ctx)
+    files = [Attachment("file", "text/plain", f"approval-{mark}.txt", data)]
+    if ctx.get("native_reply_id"):  # a private answer on Discord puts English words above a file that has none
+        return [replace(named, attachments=files)]
     # The file is a message of its own: what the app says of it is not said of the words above it.
-    return [named, replace(named, text="", attachments=[Attachment("file", "text/plain", f"approval-{mark}.txt", data)])]
+    return [named, replace(named, text="", attachments=files)]
 
 
 async def _arrived(manager: Any, part: OutboundMessage) -> str:

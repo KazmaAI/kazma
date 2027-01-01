@@ -228,3 +228,5 @@ def test_a_long_files_text_comes_as_one_file():
     parts = {most: whole_command._parts("telegram", "telegram:7", card, {}, most, "te-1") for most in (4, 3)}
     assert [[bool(part.attachments) for part in parts[most]] for most in (4, 3)] == [[False, True], [False] * len(parts[3])]
     assert 1 < len(parts[3]) <= 3
+    [private] = whole_command._parts("discord", "discord:7", card, {"native_reply_id": "k"}, 4, "te-1")
+    assert private.attachments and private.text, "a private answer on Discord writes words of its own above a file without"
