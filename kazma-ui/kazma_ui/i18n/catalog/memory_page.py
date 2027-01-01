@@ -582,6 +582,53 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Could not copy the task queue. There is no memory yet.",
         "ar": "تعذّر نسخ قائمة المهام. لا توجد ذاكرة بعد.",
     },
+    "memory.page.backup_index_rebuilt": {
+        "en": "Every memory is in the copy. Memory's search index was damaged, and Kazma has rebuilt it.",
+        "ar": "كل الذكريات في النسخة. كان فهرس البحث في الذاكرة تالفًا، وقد أعادت كاظمه بناءه.",
+    },
+    "memory.page.backup_index_damaged": {
+        "en": "Every memory is in the copy. Memory's search index is damaged and Kazma could not rebuild it: a search can miss "
+              "memories, and new memories may not be saved. Kazma keeps the last copy with a whole index, made {day}. To go back "
+              "to it: open Memory, Health and maintenance, Backups and upkeep, Show backups, and press Restore beside that copy.",
+        "ar": "كل الذكريات في النسخة. فهرس البحث في الذاكرة تالف وتعذّر على كاظمه إعادة بنائه، فقد يفوّت البحث بعض الذكريات، "
+              "وقد لا تُحفظ الذكريات الجديدة. تحتفظ كاظمه بآخر نسخة فهرسها سليم، وقد أُنشئت في {day}. للعودة إليها، افتح الذاكرة، "
+              "ثم الصحة والصيانة، ثم النسخ الاحتياطية والصيانة، ثم اعرض النسخ، واضغط استعادة بجانب تلك النسخة.",
+    },
+    "memory.page.backup_index_none_whole": {
+        "en": "Every memory is in the copy. Memory's search index is damaged and Kazma could not rebuild it: a search can miss "
+              "memories, and new memories may not be saved. No copy here has a whole index. An earlier full backup may have one: "
+              "see Settings, Backup.",
+        "ar": "كل الذكريات في النسخة. فهرس البحث في الذاكرة تالف وتعذّر على كاظمه إعادة بنائه، فقد يفوّت البحث بعض الذكريات، "
+              "وقد لا تُحفظ الذكريات الجديدة. لا توجد هنا نسخة فهرسها سليم. قد تجد واحدة في نسخة احتياطية كاملة سابقة: "
+              "انظر الإعدادات، ثم النسخ الاحتياطي.",
+    },
+    "memory.page.backup_file_damaged": {
+        "en": "Memory's file is damaged. Kazma keeps the last whole copy, made {day}. To go back to it: open Memory, "
+              "Health and maintenance, Backups and upkeep, Show backups, and press Restore beside that copy.",
+        "ar": "ملف الذاكرة تالف. تحتفظ كاظمه بآخر نسخة سليمة، وقد أُنشئت في {day}. للعودة إليها، افتح الذاكرة، "
+              "ثم الصحة والصيانة، ثم النسخ الاحتياطية والصيانة، ثم اعرض النسخ، واضغط استعادة بجانب تلك النسخة.",
+    },
+    "memory.page.backup_none_whole": {
+        "en": "Memory's file is damaged, and no copy here is whole. If Show backups on the Memory page lists a copy with a "
+              "Restore button, that one still brings its memories back. An earlier full backup may be whole: see Settings, Backup.",
+        "ar": "ملف الذاكرة تالف، ولا توجد هنا نسخة سليمة. إن ظهرت ضمن «اعرض النسخ» في صفحة الذاكرة نسخة بجانبها زر «استعادة»، "
+              "فهي ما زالت تعيد ذكرياتها. وقد تجد نسخة سليمة في نسخة احتياطية كاملة سابقة: انظر الإعدادات، ثم النسخ الاحتياطي.",
+    },
+    "memory.page.backup_file_untold": {
+        "en": "Memory's file is damaged. Kazma found no whole copy here, but not every copy could be read just now. "
+              "Kazma looks again within 6 hours.",
+        "ar": "ملف الذاكرة تالف. لم تجد كاظمه هنا نسخة سليمة، لكن تعذّرت الآن قراءة بعض النسخ. "
+              "ستنظر كاظمه فيها مجددًا خلال 6 ساعات.",
+    },
+    "memory.page.backup_index_untold": {
+        "en": "Every memory is in the copy. Memory's search index is damaged and Kazma could not rebuild it: a search can miss "
+              "memories, and new memories may not be saved. Kazma found no copy with a whole index here, but not every copy "
+              "could be read just now. Kazma looks again within 6 hours.",
+        "ar": "كل الذكريات في النسخة. فهرس البحث في الذاكرة تالف وتعذّر على كاظمه إعادة بنائه، فقد يفوّت البحث بعض الذكريات، "
+              "وقد لا تُحفظ الذكريات الجديدة. لم تجد كاظمه هنا نسخة فهرسها سليم، لكن تعذّرت الآن قراءة بعض النسخ. "
+              "ستنظر كاظمه فيها مجددًا خلال 6 ساعات.",
+    },
+    "memory.page.backup_damaged": {"en": "Damaged", "ar": "تالفة"},
     "memory.page.optimize_done": {"en": "Both databases were compacted.", "ar": "ضُغطت قاعدتا البيانات كلتاهما."},
     "memory.page.optimize_partial": {
         "en": "Not every database could be compacted:",
@@ -605,6 +652,23 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "That file is not a backup of memory, so nothing was restored.",
         "ar": "هذا الملف ليس نسخة احتياطية من الذاكرة، لذلك لم يُستعد شيء.",
     },
+    "memory.page.restore_damaged": {
+        "en": "This copy is damaged. Memory was not changed. Choose another copy.",
+        "ar": "هذه النسخة تالفة. لم تتغير الذاكرة. اختر نسخة أخرى.",
+    },
+    "memory.page.restore_partial": {
+        "en": "Part of this copy is damaged. Some memories may be unreadable.",
+        "ar": "جزء من هذه النسخة تالف. قد تتعذّر قراءة بعض الذكريات.",
+    },
+    "memory.page.restore_changed": {
+        "en": "The copy changed during restore. Memory was not changed. Try again.",
+        "ar": "تغيّرت النسخة أثناء الاستعادة. لم تتغير الذاكرة. أعد المحاولة.",
+    },
+    "memory.page.restore_held": {
+        "en": "Nothing was restored. Memory's file is damaged and could not be replaced. Stop Kazma, move {file} to another folder, start Kazma, and restore this copy again.",
+        "ar": "لم يُستعد شيء. ملف الذاكرة تالف وتعذّر استبداله. أوقف كاظمه، وانقل {file} إلى مجلد آخر، ثم شغّل كاظمه واستعد هذه النسخة مرة أخرى.",
+    },
+    "memory.page.restore_broken_kept": {"en": "The damaged file is kept in the backups folder as {file}.", "ar": "الملف التالف محفوظ في مجلد النسخ الاحتياطية باسم {file}."},
     "memory.page.restore_confirm": {
         "en": "Bring memory back to the copy made {when}? What Kazma learned since is replaced; the "
               "conversations since are read again, and what you asked it to forget stays forgotten.",

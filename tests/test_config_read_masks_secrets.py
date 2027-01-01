@@ -69,3 +69,16 @@ def test_the_ui_masker_is_the_core_masker() -> None:
 
     assert settings.mask_deep is config_mask.mask_deep
     assert settings.key_is_secret is config_mask.key_is_secret
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+def test_a_servers_sign_in_value_is_hidden_and_other_values_are_not(as_text) -> None:
+    from kazma_core.security.config_mask import mask_deep
+
+    servers = [{"name": "web", "auth": {"type": "bearer", "value": "demo-sign-in"}, "env": {"value": "plain"}},
+               {"name": "open", "auth": {"type": "none", "value": ""}}, {"name": "odd", "auth": None}]
+    masked = mask_deep({"mcp.servers": json.dumps(servers) if as_text else servers})["mcp.servers"]
+    first, second, odd = json.loads(masked) if as_text else masked
+    assert first["auth"] == {"type": "bearer", "value": "***"} and first["env"] == {"value": "plain"}
+    assert second["auth"]["value"] == "" and odd["auth"] is None
+    assert "demo-sign-in" not in mask_deep({"auth": json.dumps(servers[0]["auth"])})["auth"]

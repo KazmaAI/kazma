@@ -2,9 +2,9 @@
 ### 34. Mail and calendar sign-in
 
 - Store Google and Microsoft calendar tokens through `kazma_skills.native.calendar.credentials` with environment overrides. Reuse Gmail grants only with Calendar scope (`google_access_token`, `tests/test_calendar_connector.py`).
-- Refuse disconnected providers selected explicitly or through `KAZMA_CALENDAR_PROVIDER` with `CalendarNotConnectedError`. Allow automatic sandbox only without accounts (`tests/test_calendar_connector.py`).
+- Refuse disconnected providers selected explicitly or through `KAZMA_CALENDAR_PROVIDER` with `CalendarNotConnectedError`. Without accounts refuse before approval; the sandbox answers only by name (`tests/test_calendar_connector.py`).
 - Refuse unknown or disconnected email providers and aliases, including `EMAIL_DEFAULT_PROVIDER`, through `EmailNotConnectedError` with Settings guidance on every tool (`tests/test_email_fail_closed.py`).
-- Restrict email sandbox to explicit sandbox providers/accounts or unconnected auto selection (`email_manager/router.py`).
+- Restrict email sandbox to explicit sandbox providers/accounts (`email_manager/router.py`).
 - Request Gmail metadata headers separately via `gmail_api._LIST_HEADERS`. Preserve up to 150 subject and 80 sender characters (`tests/test_gmail_list_headers.py`).
 - Request Calendar optionally on Gmail connect. Dispatch dedicated `google_calendar` grants through shared `/api/email/oauth/gmail/callback` by attempt provider (`tests/test_calendar_card_providers.py`).
 - Request `Calendars.ReadWrite` with Microsoft mail, storing calendar copies when enabled. Read device-flow client IDs through `cred()` (`tests/test_calendar_connector.py`).

@@ -11,15 +11,15 @@ description: Gmail, Microsoft Graph, IMAP, and sandbox email for Kazma agents
 
 Kazma’s native **`email-manager`** skill gives the agent full mailbox tools: list, get, send, delete, categorize, and analyze. There is **no** required `/email` slash command — use **chat**.
 
-## Quick start (sandbox — zero config)
+## Quick start (practice sandbox)
 
-Restart the server and ask:
+Ask for the practice mailbox by name (`provider=sandbox`):
 
-- *List my inbox*
-- *Analyze the lottery / phishing email*
-- *Draft a reply to boss@corp.com* (HITL approve for send/draft mutators)
+- *List my practice mailbox*
+- *Analyze the lottery / phishing email in my practice mailbox*
+- *Draft a reply to boss@corp.com in my practice mailbox* (HITL approve for send/draft mutators)
 
-Without credentials, every answer about a mail starts with **`[sandbox mode]`**. Data lives in `sandbox_emails.db` in the data folder (`kazma-data/` by default).
+With nothing connected, Kazma says so at once with no approval card. Answers from the practice copy start with **`[sandbox mode]`** and live in `sandbox_emails.db` in the data folder (`kazma-data/` by default).
 
 ## Tools
 
@@ -44,14 +44,14 @@ Common args: `provider` (`auto`\|`sandbox`\|`gmail`\|`microsoft`\|`imap`\|`pop`)
 1. Explicit `provider` / `account` on the tool call  
 2. `EMAIL_DEFAULT_PROVIDER` (used when `provider` is omitted, empty or `auto`; `EMAIL_DEFAULT_PROVIDER=auto` falls through to step 3)  
 3. First configured real account (Gmail → Microsoft → generic IMAP/POP → the other accounts)  
-4. **Sandbox**
+4. Otherwise refused with a connect hint (no approval card)
 
 A provider or account named in steps 1–2 that is **not connected is refused**
 ("Gmail is not connected. Settings → Email → …"), never answered from the
 sandbox — the same rule Calendar follows. An unknown provider name or a
-mistyped account alias is refused too. The sandbox answers only `auto` with
-nothing connected, `provider=sandbox`, or an account whose `TYPE` is
-`sandbox`.
+mistyped account alias is refused too. The sandbox answers only
+`provider=sandbox`, `EMAIL_DEFAULT_PROVIDER=sandbox`, or an account whose
+`TYPE` is `sandbox`.
 
 ## Connect email (Settings UI)
 
@@ -61,7 +61,7 @@ Each of **Gmail** and **Microsoft** has a mode switcher: **OAuth | IMAP | POP**.
 
 | Card | Modes |
 |------|--------|
-| **Sandbox** | Always on — no setup |
+| **Sandbox** | Practice copy — only when asked for by name |
 | **Gmail / Workspace** | **OAuth** (recommended, Gmail API) · **IMAP** (`imap.gmail.com` + app password) · **POP** (`pop.gmail.com` + app password) |
 | **Microsoft 365** | **OAuth** (recommended, Graph) · **IMAP** (`outlook.office365.com`) · **POP** (`outlook.office365.com:995`) |
 
@@ -118,7 +118,7 @@ The calendar card has one row per calendar, each with its own state, its own
 - Disconnecting Gmail or Microsoft mail leaves the calendar on its own row
   connected; disconnect it there.
 
-Gmail-only tokens cannot list Google Calendar events. The calendar skill used to fall back silently to an empty sandbox; it now fails closed with a connect hint when `provider=google` has no calendar grant.
+Gmail-only tokens cannot list Google Calendar events. The calendar skill fails closed with a connect hint when no calendar or calendar grant is connected; the practice calendar answers only when asked for by name.
 
 Env alternative:
 

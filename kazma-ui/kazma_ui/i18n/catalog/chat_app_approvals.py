@@ -334,6 +334,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تتم الموافقة على شيء: الطلب مقطوع في هذه البطاقة. "
               "اطلب من كاظمه خطوات أصغر. افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
     },
+    "gateway.hitl.approved_on_web": {
+        "en": "✅ Approved on the web: {tool}", "ar": "✅ تمت الموافقة من الويب: {tool}"},
+    "gateway.hitl.denied_on_web": {
+        "en": "🚫 Denied on the web: {tool}", "ar": "🚫 رُفض من الويب: {tool}"},
+    "gateway.hitl.approved_not_run": {
+        "en": "⚠️ Approved, but it did not run. Ask for it again.",
+        "ar": "⚠️ تمت الموافقة، لكن الأمر لم يُنفَّذ. اطلبه مرة أخرى."},
+    "gateway.hitl.late_approved_on_web": {
+        "en": "✅ This approval was already answered on the web {when}.",
+        "ar": "✅ سبقت الإجابة عن طلب الموافقة هذا من الويب {when}."},
     "gateway.hitl.complete_decision": {
         "en": "Nothing changed. Send only the answer shown on the card or press its button.",
         "ar": "لم يتغيّر شيء. أرسل الردّ الموضّح على البطاقة وحده أو اضغط زرّها.",

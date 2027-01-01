@@ -159,7 +159,8 @@ async def _all_arrived(manager: Any, parts: list[OutboundMessage]) -> str:
 
 def _covers(payload: dict[str, Any]) -> bool:
     """Whether the texts of this card cover something its call runs. Blocking."""
-    return False
+    from kazma_core.security.approval_args import covered_notes
+    return bool(covered_notes(payload))
 
 
 def _covered(payload: dict[str, Any]) -> bool:

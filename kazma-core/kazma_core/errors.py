@@ -30,6 +30,7 @@ import os
 import re
 import sqlite3
 import uuid
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 
@@ -235,7 +236,7 @@ def is_arabic_credential_label(text: str) -> bool:
     return bare in _ARABIC_CREDENTIAL_LABELS
 
 
-def redact_prose_secrets(text: str, replacement: str) -> str:
+def redact_prose_secrets(text: str, replacement: str | Callable[[re.Match[str]], str]) -> str:
     """Phrases a free-text masker reads, in either language.
 
     The one copy of the key=value, key: value, and JSON-member rule (English

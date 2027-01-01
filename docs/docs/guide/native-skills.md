@@ -62,10 +62,10 @@ the source of truth.
   Outlook Calendar** on the calendar card for the calendar alone.
 - Each calendar's **Disconnect** on the card turns it off until it is
   connected there again, even while its mail stays signed in.
-- **Sandbox** — in-memory local calendar when **no** account is
-  connected (`provider=auto`). Explicit `provider="google"` / `"outlook"`
-  **fails closed** with a connect hint — it does not pretend to be an
-  empty real calendar.
+- **Sandbox** — in-memory practice calendar, used only when you ask for
+  it by name (`provider="sandbox"` or `KAZMA_CALENDAR_PROVIDER=sandbox`).
+  With no calendar connected, Kazma **fails closed** with a connect hint —
+  it does not pretend to be an empty real calendar.
 
 ```bash
 # Optional override only — prefer Settings → Email → the calendar card

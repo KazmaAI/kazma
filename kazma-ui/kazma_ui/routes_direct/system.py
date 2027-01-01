@@ -302,6 +302,8 @@ def register_system_routes(self: Any) -> None:
     def _list_memory_backups():
         from contextlib import suppress
 
+        from kazma_core.memory.backup import known_damaged
+
         try:
             backups: list[dict[str, Any]] = []
             for f in sorted(_memory_backup_files(), reverse=True):
@@ -312,6 +314,7 @@ def register_system_routes(self: Any) -> None:
                         "size": st.st_size,
                         "timestamp": int(st.st_mtime),
                         "path": str(f),
+                        "damaged": known_damaged(f.name),
                     })
             return {"backups": backups}
         except Exception as e:
@@ -817,7 +820,7 @@ def register_system_routes(self: Any) -> None:
                 "status": written.status,
                 "failed": written.failed,
                 "absent": written.absent,
-                "message": i18n.t(written.message_key, i18n.current_language(), files=", ".join(files)),
+                "message": i18n.t(written.message_key, i18n.current_language(), files=", ".join(files), day=written.last_whole),
                 **({"detail": "nothing_backed_up"} if written.status == "failed" and not written else {}),
                 "manifest": {
                     "files": files,
@@ -847,8 +850,12 @@ def register_system_routes(self: Any) -> None:
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="invalid backup name")
         import sqlite3
-        from kazma_core.memory.backup import ForgetsPending, NotAMemoryBackup, RestoreNeedsSpace, memory_backup_path
+        from kazma_core.memory.backup import (
+            BrokenMemoryHeld, DamagedMemoryBackup, ForgetsPending, NotAMemoryBackup, RestoreNeedsSpace, memory_backup_path,
+        )
+        from kazma_core.db.sqlite_snapshot import SnapshotChanged
         from kazma_core.paths import primary_memory_db
+        from kazma_ui import i18n
 
         # Only a backup of the memory database, never the operations
         # database's copy beside it: restored over the memory database, it
@@ -874,20 +881,37 @@ def register_system_routes(self: Any) -> None:
                 return JSONResponse({"detail": "forgets_pending", "forgets_pending": exc.pending}, status_code=409)
             except RestoreNeedsSpace as exc:
                 from fastapi import HTTPException
-
-                from kazma_ui import i18n
                 raise HTTPException(status_code=507, detail=i18n.t(
                     "memory.console.restore_space", i18n.current_language(), size=-(-exc.needed // 1024**2))) from None
             except NotAMemoryBackup:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=400, detail="not_a_memory_backup") from None
+            except BrokenMemoryHeld:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=409, detail=i18n.t("memory.page.restore_held", i18n.current_language(), file=dest.name)) from None
+            except DamagedMemoryBackup:
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"code": "damaged_memory_backup", "detail": i18n.t(
+                    "memory.page.restore_damaged", i18n.current_language())}, status_code=409)
+            except SnapshotChanged:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=409, detail=i18n.t("memory.page.restore_changed", i18n.current_language())) from None
+            damaged = caught_up.pop("copy_damaged")
+            if caught_up.pop("broken_file_kept"):
+                caught_up["note"] = i18n.t("memory.page.restore_broken_kept", i18n.current_language(), file=f"{dest.name}.broken")
+                if damaged:
+                    caught_up["note"] += " " + i18n.t("memory.page.restore_partial", i18n.current_language())
             # Count active beliefs in the restored DB for confirmation.
-            conn = sqlite3.connect(str(dest))
-            conn.row_factory = sqlite3.Row
-            active = conn.execute(
-                "SELECT COUNT(*) FROM beliefs WHERE valid_until IS NULL AND invalidated_at IS NULL"
-            ).fetchone()[0]
-            conn.close()
+            active = None
+            try:
+                with closing(sqlite3.connect(str(dest))) as conn:
+                    active = conn.execute(
+                        "SELECT COUNT(*) FROM beliefs WHERE valid_until IS NULL AND invalidated_at IS NULL"
+                    ).fetchone()[0]
+            except sqlite3.DatabaseError:
+                if not damaged:
+                    raise
+                logger.warning("[memory] could not count facts in the partly damaged copy")
             return {
                 "status": "success",
                 "restored_from": backup_name,
@@ -899,11 +923,7 @@ def register_system_routes(self: Any) -> None:
             if isinstance(e, HTTPException):
                 raise  # this route's own refusals keep their status
             raise HTTPException(status_code=500, detail=safe_error(e))
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass  # already closed / never opened
+
     @self.app.post("/api/system/memory/maintenance")
     def _run_memory_maintenance():
         """V2 maintenance — VACUUM + ANALYZE both V2 memory DBs."""

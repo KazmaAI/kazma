@@ -1263,15 +1263,17 @@ def _prepare(docker: Docker, plan: MovePlan, steps: MoveSteps) -> dict[str, str]
     return images
 
 
-def _undo(docker: Docker, journal: Journal, steps: MoveSteps, *, switched: bool) -> None:
+def _undo(docker: Docker, journal: Journal, steps: MoveSteps, *, switched: bool) -> bool:
+    """Roll back the move. Return whether the engine setting is back as it was."""
     say = steps.say
-    say("-> Putting everything back: Kazma stays on Docker Desktop")
+    say("-> Putting everything back on Docker Desktop")
+    restored = True
     if switched:
         try:
             steps.write_engine("desktop")
         except _setting_failures() as exc:  # the setting store: said, with the fix
-            say(f"   containers.engine could not be set back ({type(exc).__name__}): choose Docker Desktop in "
-                "Settings -> System -> Container engine")
+            restored = False
+            say(f"   Could not restore containers.engine ({type(exc).__name__})")
         _tell_guard(steps, "desktop")
     whole = _roll_back(docker, journal, say, keep_engine_copies=switched)
     if switched:
@@ -1280,6 +1282,11 @@ def _undo(docker: Docker, journal: Journal, steps: MoveSteps, *, switched: bool)
     if not whole:
         say("   Not everything could be put back (above). Run kazma setup engine --move-from-desktop again: "
             "it finishes the rollback first.")
+    return restored
+
+
+_RESET_FAILED = ("The move stopped. Kazma could not restore containers.engine. Please choose Docker Desktop in "
+                 "Settings -> System -> Container engine.")
 
 
 def move(docker: Docker, plan: MovePlan, journal: Journal, steps: MoveSteps) -> bool:
@@ -1322,8 +1329,10 @@ def move(docker: Docker, plan: MovePlan, journal: Journal, steps: MoveSteps) -> 
         result = hold.resume()
         if result != "up":
             say(f"   Kazma was not seen ready ({result})")
-            _undo(docker, journal, steps, switched=True)
-            say("The move stopped: Kazma uses Docker Desktop again (it follows the setting without a restart).")
+            if _undo(docker, journal, steps, switched=True):
+                say("The move stopped: Kazma uses Docker Desktop again (it follows the setting without a restart).")
+            else:
+                say(_RESET_FAILED)
             return False
         say("-> Kazma is up on its own engine.")
     journal.set_state("done")
@@ -1378,5 +1387,6 @@ def recover(docker: Docker, journal: Journal, steps: MoveSteps) -> str:
         say("An earlier move had switched Kazma to its own engine, and Kazma is ready there: it is finished.")
         return "finished"
     say("An earlier move stopped half way: putting back what it changed first.")
-    _undo(docker, journal, steps, switched=journal.state == "switched")
+    if not _undo(docker, journal, steps, switched=journal.state == "switched"):
+        say(_RESET_FAILED)
     return "rolled_back" if journal.state == "rolled_back" else "incomplete"

@@ -133,6 +133,29 @@ def _holds_kazmas_data(desk, patch) -> dict:
     return desk.add(desk.projects / "state")
 
 
+def _is_where_kazma_was_started(desk, patch) -> dict:
+    patch.chdir(_project(desk.projects / "alpha"))
+    return desk.add(desk.projects / "alpha")
+
+
+def _is_a_copy_of_kazma(desk, _patch) -> dict:
+    row = desk.add(_project(desk.projects / "alpha"))
+    (desk.projects / "alpha" / "pyproject.toml").write_text("[project]\nname = 'kazma'\n", encoding="utf-8")
+    return row
+
+
+def _is_the_home(desk, patch) -> dict:
+    patch.setenv("KAZMA_WORKSPACE_ROOT", str(desk.tmp))
+    return desk.add(desk.tmp / "home")
+
+
+def _holds_every_home(desk, patch) -> dict:
+    home = _project(desk.projects / "people" / "me")
+    for name in ("HOME", "USERPROFILE"):
+        patch.setenv(name, str(home))
+    return desk.add(desk.projects / "people")
+
+
 def _became_a_link_outside(desk, _patch) -> dict:
     """The folder was a project when it was added; a link stands there now."""
     row = desk.add(desk.projects / "alpha")
@@ -149,6 +172,10 @@ def _became_a_link_outside(desk, _patch) -> dict:
     (_holds_kazma, "Kazma's own install"),
     (_holds_kazmas_data, "Kazma's data folder"),
     (_became_a_link_outside, "outside the projects folder"),
+    (_is_where_kazma_was_started, "process cwd"),
+    (_is_a_copy_of_kazma, "name=kazma"),
+    (_is_the_home, "home directory"),
+    (_holds_every_home, "parent of home"),
 ])
 def test_a_folder_that_is_not_only_this_project_is_refused(desk, monkeypatch, make, said) -> None:
     row = make(desk, monkeypatch)

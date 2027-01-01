@@ -130,7 +130,7 @@ def show_workday(page, language):
         path = route.request.url.split("?", 1)[0].split("/api/x/")[-1]
         if route.request.method != "GET" or path not in {"status", "reply", "reply/qualification", "reply/conversations", "briefing"}:
             return route.continue_()
-        response = route.fetch(max_redirects=0)
+        response = route.fetch(max_redirects=0, max_retries=2)
         result = response.json()
         if path == "status":
             result.update(configured=True, enabled=True, can_post=True, verified_username="bay_shop",

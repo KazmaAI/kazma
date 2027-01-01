@@ -465,7 +465,8 @@ EXTERNAL_STORES: tuple[MemoryStore, ...] = (
                "the forget journal's replay after a restore) and deleting it remove all of the chat's. An "
                "unknown outcome no card answered -- started, or reported unknown by its tool -- stays as a "
                "tombstone with no words (tool, times, space, thread: effect_journal._tombstone): the same "
-               "tool still asks first",
+               "tool still asks first. So does the receipt of a file Kazma made and attached to its answer "
+               "(agent.made_files): a hash, the outcome, times, space and person, no chat, name or path",
         export="", excluded="what Kazma's actions returned, kept to never repeat one unasked",
         retention="receipts 90 days (effect_journal.COMPLETED_RETENTION_DAYS); an unanswered unknown "
                   "outcome after it as a tombstone",
@@ -554,11 +555,12 @@ EXTERNAL_SPACE_RULES: dict[str, Any] = _external_space_rules()
 
 #: Copies Forget cannot reach, said next to the Forget button and in the guide.
 ERASURE_HORIZON: tuple[tuple[str, str], ...] = (
-    ("native memory backups", "10 generations, every 6 hours"),
+    ("native memory backups", "10 generations, every 6 hours; the last whole one longer while memory is damaged"),
     ("universal backups", "7 generations"),
     ("offsite restic snapshots", "up to 12 monthly"),
     ("nightly memory exports (exports/)", "replaced every 6 hours"),
     ("the copy kept before an embedding rebuild (memory_state.db.pre_reembed)", "until the next rebuild"),
+    ("the damaged memory file a restore replaced (backups/memory_state.db.broken)", "until the next such restore or the operator removes it"),
     ("uninstall archives (volume-*.tar, volume-*.tar.partial)", "until removed, incomplete files cleared on retry"),
     ("the copies the operator's repair scripts keep before changing the database "
      "(memory_state.db.pre_entity_key, memory_state.db.pre_relabel, memory_state.db.pre_reopen); "
