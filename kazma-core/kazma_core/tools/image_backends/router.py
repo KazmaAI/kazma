@@ -64,8 +64,7 @@ def resolve_provider(provider: str | None = None) -> str:
 
 
 def provider_refusal(provider: str | None = None) -> str | None:
-    """Why the service a call names cannot draw, or None (``auto`` always can).
-    The free one drew instead, after a card that named another (live 2027-01-01)."""
+    """Why the service a call names cannot draw, or None (``auto`` always can)."""
     asked = (provider or "").strip().lower()
     if resolve_provider(asked) in RETIRED_BACKENDS:
         return (f"{RETIRED_BACKENDS[resolve_provider(asked)]}. "

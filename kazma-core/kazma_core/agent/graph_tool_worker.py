@@ -176,7 +176,6 @@ def _show_refused_steps(state: dict[str, Any], refused: list[ToolResult]) -> Non
 
 
 def _refused(tc: PendingToolCall, content: str) -> ToolResult:
-    """The answer to a call refused before its card."""
     return ToolResult(tool_call_id=str(tc.get("id") or ""), name=str(tc.get("name") or ""), content=content,
                       is_error=True, duration_ms=0, outcome="policy")
 
@@ -216,8 +215,7 @@ async def _refuse_unrunnable_calls(
         return pending, []
     kept: list[PendingToolCall] = []
     refused: list[ToolResult] = []
-    # A folder grant asked for in the same step runs first: it can open the
-    # path a file call names, so that denial is left to the tool.
+    # A folder grant asked for in this step runs first and can open a file call's path.
     asks_grant = any(tc.get("name") == "request_path_access" for tc in pending)
     for tc in pending:
         name = str(tc.get("name") or "")
@@ -1316,7 +1314,7 @@ async def tool_worker_node(
             _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked,
             choice_words=choice_words,
         )
-        pending, unstartable = _refuse_unstartable_calls(pending, tool_executor)
+        pending, unstartable = await asyncio.to_thread(_refuse_unstartable_calls, pending, tool_executor)
         semantic_blocked = [*preflight_refused, *semantic_blocked, *unstartable]
 
         # ── HITL: separate safe and danger tools ──────────────────────

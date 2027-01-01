@@ -341,15 +341,13 @@ def mail_host_refusal(host: str, port: Any) -> str | None:
     return None
 
 
-#: The start of an address that names a scheme (``file:``, ``data:text/html,``),
-#: a drive (``C:/``) or a path, never ``host:port``.
+#: An address that starts with a scheme (``file:``), a drive or a path, never ``host:port``.
 _NOT_A_HOST = re.compile(r"[a-z][a-z0-9+.\-]*:(?!\d)|[./\\]", re.IGNORECASE)
 
 
 def web_address(raw: str) -> str:
-    """The address a web tool opens for what was written: ``https://`` before
-    a bare host, else as written (``file:///G:/x.html`` was refused as
-    ``https://file:///G:/x.html``, an address nobody wrote; live 2027-01-01)."""
+    """The address a web tool opens for what was written: ``https://`` before a bare
+    host, else as written (``https://file:///G:/x.html`` was no one's; live 2027-01-01)."""
     text = str(raw or "").strip()
     return text if _NOT_A_HOST.match(text) else "https://" + text
 
@@ -367,8 +365,7 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
         allow_private: When *True*, private/loopback/local addresses are
             permitted (e.g. for LM Studio, Ollama, or other local providers
             the user explicitly configured). Defaults to *False*.
-        look_up: When *False*, only what the text says is judged and no name
-            is resolved: asked before an approval card (``call_preflight``).
+        look_up: When *False*, only the text is judged, no name resolved (before a card).
 
     Raises:
         SSRFError: If the URL scheme is not http/https, the hostname is a
@@ -393,8 +390,9 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
     host_lower = host.lower().rstrip(".")
 
     # When private addresses are explicitly permitted, skip the checks.
+    resolved_ips: list[str] = []
     if allow_private:
-        return ()
+        return tuple(resolved_ips)
 
     if parsed.username is not None or parsed.password is not None:
         raise SSRFError("Blocked URL: embedded credentials are not allowed for public acquisition.")
@@ -418,9 +416,9 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
             raise SSRFError(
                 f"Blocked URL '{url}': host IP '{ip}' is private or reserved."
             )
-        return (str(ip),)  # Literal public IP — allowed.
-    if not look_up:
-        return ()
+        resolved_ips = [str(ip)]  # Literal public IP — allowed.
+    if resolved_ips or not look_up:
+        return tuple(resolved_ips)
 
     # Resolve the hostname and check every returned address. Blocking on
     # ANY private IP mitigates DNS-rebinding where the first A record is
@@ -434,7 +432,7 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
         # Allow the request to proceed; the HTTP client will fail with a
         # normal connection error if the host is genuinely unreachable.
         logger.debug("SSRF: host '%s' did not resolve; allowing request", host)
-        return ()
+        return tuple(resolved_ips)
 
     for ip_str in resolved_ips:
         try:

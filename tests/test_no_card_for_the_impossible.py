@@ -1,9 +1,6 @@
 """A call that cannot work gets its answer, not an approval card.
 
-Found live on 1 January 2027: cards for ``file:///...`` pages, Kazma's own
-address and a picture service with no key. Each kind is asked at both doors,
-the chat graph and the tool registry (the swarm's and the IDE's). The
-controls: the same tools' calls that can work still get their card.
+Each kind is asked at both doors, the chat graph and the tool registry. A call that can work still gets its card.
 """
 
 from __future__ import annotations
@@ -121,13 +118,17 @@ def test_the_registry_answers_the_same(host, monkeypatch, tool, args, words):
     assert asked == ([] if words else [tool])
 
 
-def test_a_name_no_tool_has_gets_no_card():
+def test_only_a_name_nothing_offers_is_no_tool():
     from kazma_core.agent.graph_tool_worker import _refuse_unstartable_calls
     from kazma_core.mcp.manager import UnifiedToolExecutor
 
-    made_up, real = ({"id": n, "name": n, "arguments": {}} for n in ("draw_me_a_card", "generate_image"))
-    kept, refused = _refuse_unstartable_calls([made_up, real], UnifiedToolExecutor(local=_tools([])))
-    assert kept == [real] and "no tool named 'draw_me_a_card'" in refused[0]["content"]
+    executor = UnifiedToolExecutor(local=_tools([]))
+    executor._mcp._server_templates = {"up": {}, "away": {}}  # away: connecting again, the graph still offers its tools
+    executor._mcp._servers["up"] = SimpleNamespace(name="up", connected=True, tools=[{"name": "act"}])
+    names = ("draw_me_a_card", "mcp__up__no", "mcp__no__act", "generate_image", "mcp__up__act", "mcp__away__act")
+    calls = [{"id": name, "name": name, "arguments": {}} for name in names]
+    kept, refused = _refuse_unstartable_calls(calls, executor)
+    assert kept == calls[3:] and all(f"no tool named '{said['name']}'" in said["content"] for said in refused)
 
 
 async def test_a_grant_asked_in_the_same_step_leaves_the_file_call_its_card(host):

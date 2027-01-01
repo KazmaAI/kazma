@@ -446,7 +446,7 @@ class LocalToolRegistry:
         from kazma_core.skills.switches import switched_off_reason
 
         definitions: list[dict[str, Any]] = []
-        for tool in self._tools.values():
+        for tool in list(self._tools.values()):
             if switched_off_reason(tool.name, tool.skill_id):
                 continue  # switched off: its skill on Skills, or itself on Settings > Tools
             definitions.append(
@@ -1052,8 +1052,7 @@ class LocalToolRegistry:
         return self._tools.get(name)
 
     def cannot_start(self, name: str, arguments: Any) -> str | None:
-        """Why a call of *name* cannot start (an argument it needs is not
-        given), or None. Asked before any card, here and by the chat graph."""
+        """Why a call of *name* cannot start (an argument it needs is missing), or None (asked before any card)."""
         tool = self.get_tool(name)
         try:
             params = inspect.signature(tool.func).parameters.values() if tool else ()

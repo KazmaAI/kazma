@@ -192,9 +192,7 @@ async def generate_image(
     Returns:
         Success message with file path and description, or a friendly error.
     """
-    # ── Validate the request ────────────────────────────────────────
-    wrong = request_problem(prompt, width, height)
-    if wrong:
+    if wrong := request_problem(prompt, width, height):
         return f"Error: {wrong}"
     prompt = prompt.strip()
 

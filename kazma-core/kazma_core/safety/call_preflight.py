@@ -66,11 +66,9 @@ async def browser_refusal() -> str | None:
 
 
 def address_refusal(name: str, args: dict[str, Any]) -> str | None:
-    """Why the address this call names is never opened, or None: the tools'
-    own check, on the text alone. A name only a lookup can judge is left to
-    the tool. Live 2027-01-01: cards for ``file:///...`` and Kazma's own address."""
+    """Why the address this call names is never opened, or None: the tools' own check,
+    on the text alone (a name only a lookup can judge is left to the tool)."""
     from kazma_core.security import ssrf
-
     for field in FETCH_URL_FIELDS.get(name, ()):
         raw = str(args.get(field) or "").strip()
         a_file = name == "analyze_image" and not raw.lower().startswith(("http://", "https://"))
