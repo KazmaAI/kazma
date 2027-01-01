@@ -62,7 +62,8 @@ def test_the_last_copy_with_a_whole_index_stays_and_cures_it(nights):
     nights.run(3)
     whole, look, opened = _copies()[0], sqlite_session.connect_read_only, []
     _damage(nights.live, "index page")
-    pytest.raises(sqlite3.DatabaseError, save)
+    with pytest.raises(sqlite3.DatabaseError):
+        save()
     assert nights.run(20) == "completed" and nights.keys() == ["memory.index_damaged"]
     words = nights.told[0][1]
     assert _names_the_way(words, whole) and "new memories may not be saved" in words and "لا تُحفظ الذكريات الجديدة" in words
