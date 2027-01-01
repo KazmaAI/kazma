@@ -270,6 +270,16 @@ def test_the_tool_executor_is_wired():
     assert "@chaos_injection(InjectionTarget.TOOL_EXECUTOR)" in src
 
 
+async def test_chaos_hits_a_tool_run_and_not_the_question_before_its_card(chaos_on):
+    from kazma_core.chaos import ChaosInjectionError
+    from kazma_core.mcp.manager import UnifiedToolExecutor
+
+    await get_injector().add_injection(_always(InjectionTarget.TOOL_EXECUTOR))
+    assert "no tool named" in UnifiedToolExecutor().cannot_start("no_such_tool", {})
+    with pytest.raises(ChaosInjectionError):
+        await UnifiedToolExecutor().execute("no_such_tool", {})
+
+
 def test_wiring_did_not_turn_a_sync_writer_into_a_coroutine():
     """upsert_reply has sync callers. Returning an un-awaited coroutine
     would make every one of them a silent no-op -- reintroducing the exact

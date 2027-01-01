@@ -397,6 +397,16 @@ def _iter_command_entries(raw: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
+def pre_tool_hooks_for(tool_name: str, full_tool_name: str = "") -> tuple[list[HookFn], list[dict[str, Any]]]:
+    """The hooks asked before *tool_name* runs: in-process, then commands (blocking: settings)."""
+    cfg = load_hook_config() if tool_hooks_enabled() else {"enabled": False}
+    if not cfg.get("enabled", True):
+        return [], []
+    return ([fn for matcher, fn in _pre_hooks if matcher_hits(matcher, tool_name, full_tool_name)],
+            [entry for entry in _iter_command_entries(list(cfg.get("pre_tool") or []))
+             if matcher_hits(str(entry.get("matcher") or "*"), tool_name, full_tool_name)])
+
+
 async def apply_pre_tool_hooks(
     tool_name: str,
     arguments: dict[str, Any],
@@ -409,15 +419,8 @@ async def apply_pre_tool_hooks(
     have been rewritten. Fail-open on hook errors. Never skips HITL.
     """
     args = dict(arguments or {})
-    if not tool_hooks_enabled():
-        return None, args
-    cfg = await asyncio.to_thread(load_hook_config)  # settings (audit 2026-10-26 AUD-111)
-    if not cfg.get("enabled", True):
-        python_hooks = []
-        command_entries = []
-    else:
-        python_hooks = list(_pre_hooks)
-        command_entries = _iter_command_entries(list(cfg.get("pre_tool") or []))
+    # settings (audit 2026-10-26 AUD-111)
+    python_hooks, command_entries = await asyncio.to_thread(pre_tool_hooks_for, tool_name, full_tool_name)
     if not python_hooks and not command_entries:
         return None, args
 
@@ -443,16 +446,12 @@ async def apply_pre_tool_hooks(
             event.tool_input = dict(args)
         return None
 
-    for matcher, fn in python_hooks:
-        if not matcher_hits(matcher, tool_name, full_tool_name):
-            continue
+    for fn in python_hooks:
         denied = await _apply(await _call_python_hook(fn, event))
         if denied is not None:
             return denied, args
 
     for entry in command_entries:
-        if not matcher_hits(str(entry.get("matcher") or "*"), tool_name, full_tool_name):
-            continue
         denied = await _apply(await _call_command_hook(entry, event))
         if denied is not None:
             return denied, args
