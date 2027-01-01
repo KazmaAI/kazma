@@ -97,7 +97,7 @@ prints the same list):
 | Code structure (tree-sitter) | yes | yes | the code index reads code by pattern only |
 | Database drivers (MySQL, MongoDB, Postgres) | yes | yes | the database tools reach SQLite files only |
 | Push notifications (Web Push) | yes | yes | no push notification when a task finishes (the chat still says it) |
-| Metrics for Prometheus | yes | yes | no Prometheus metrics (the Dashboard still shows Kazma's state) |
+| Metrics for Prometheus | yes | yes | /metrics holds only the basic numbers (the Dashboard still shows Kazma's state) |
 | OCR with Arabic and English (Tesseract) | yes | yes | a scanned PDF or a photo of a page gives no text |
 | Neural OCR for Arabic (its models) | yes | yes | OCR reads with Tesseract only (weaker Arabic, no Arabic-Indic digits) |
 | Office documents (LibreOffice) | yes | yes | old .doc, .xls and .ppt files cannot be read, Office files become PDFs as plain text or not at all, and Arabic PDFs are drawn by a weaker engine (.docx, .xlsx and .pptx are still read) |
@@ -109,7 +109,7 @@ prints the same list):
 | PostgreSQL as a service |  | yes | SQLite: a restore goes back to the last backup (every 6 hours) |
 | Docker | Windows, Linux | yes | no containers (documents parse in a limited process; no private search) |
 | Locked document worker (a container per document) |  | yes | documents are read in a limited process on this machine (not qualified for hostile files) |
-| Private web search (SearXNG) | Windows, Linux | yes | web search uses public engines' pages directly (or Tavily with your key) |
+| Private web search (SearXNG) | Windows, Linux | yes | web search asks public search engines itself (or Tavily, with your key) |
 | E2B cloud sandbox |  | yes | no E2B sandbox for python_exec |
 | Temporal (durable swarm steps) |  | yes | swarm runs have no Temporal history (a crashed run is still held at the next start, never run again) |
 | Neo4j memory graph | Windows, Linux | yes | the memory graph stays in SQLite only |

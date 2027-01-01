@@ -13,19 +13,14 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.agent_evaluation import evaluate_case, fingerprint, summarize, validate_dataset
+from kazma_core.atomic_files import atomic_write_text
 
 
 def write_report(path: Path, value: Any) -> None:
     """Write privately and atomically; transcripts may contain private cases."""
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".writing")
-    try:
-        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
 
 
 def environment(root: Path, *, source: dict[str, str] | None = None) -> dict[str, str]:

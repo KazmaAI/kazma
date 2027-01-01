@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import httpx
 
+from kazma_skills.native.email_manager.backends._names import MoveRefused
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
@@ -140,6 +141,8 @@ class MicrosoftGraphBackend:
                 refused = SignInLost if r.status_code == 401 else ProviderRefused
                 raise (refused if r.status_code < 500 else RuntimeError)(
                     f"Graph {method} {path} → {r.status_code}: {r.text[:300]}")
+            if r.status_code >= 300:  # not followed: nobody took the request
+                raise RuntimeError(f"Graph {method} {path} → {r.status_code}")
             if r.status_code == 204 or not r.content:
                 return {}
             return r.json()
@@ -383,30 +386,67 @@ class MicrosoftGraphBackend:
                 json_body={"destinationId": "deleteditems"},
             )
 
-    async def categorize(self, req: CategorizeRequest) -> None:
+    async def _next_categories(self, quoted_id: str, add_labels: list[str],
+                               remove_labels: list[str]) -> tuple[list[str], list[str]]:
+        """Read current categories and return ``(updated, existing)``; any read failure refuses."""
+        try:
+            current = await self._request(
+                "GET", f"/me/messages/{quoted_id}", params={"$select": "categories"}
+            )
+            if not isinstance(current, dict) or not isinstance(current.get("categories"), list) or not all(
+                    isinstance(label, str) for label in current["categories"]):
+                raise ProviderRefused("could not read the mail's labels")
+        except ProviderRefused:
+            raise
+        except (RuntimeError, OSError, httpx.HTTPError, ValueError) as exc:
+            raise ProviderRefused(f"could not read the mail's labels: {exc}") from exc
+        existing = current["categories"]
+        drop = {lab.casefold() for lab in remove_labels}
+        updated = [c for c in existing if c.casefold() not in drop]
+        have = {c.casefold() for c in updated}
+        for lab in add_labels:
+            key = lab.casefold()
+            if key not in have:
+                updated.append(lab)
+                have.add(key)
+        return updated, existing
+
+    async def categorize(self, req: CategorizeRequest) -> list[str]:
+        """What it changed: a label the mail already has, or never had, is no change."""
+        if {lab.casefold() for lab in req.add_labels} & {lab.casefold() for lab in req.remove_labels}:
+            raise ProviderRefused("the same label is in both lists")
+        quoted_id = quote(req.message_id, safe="")
         patch: dict[str, Any] = {}
-        if req.mark_read is True:
-            patch["isRead"] = True
-        elif req.mark_read is False:
-            patch["isRead"] = False
-        if req.star is True:
-            patch["flag"] = {"flagStatus": "flagged"}
-        elif req.star is False:
-            patch["flag"] = {"flagStatus": "notFlagged"}
-        if req.add_labels:
-            patch["categories"] = list(req.add_labels)
+        done: list[str] = []
+        if req.mark_read is not None:
+            patch["isRead"] = req.mark_read
+            done.append("marked as read" if req.mark_read else "marked as unread")
+        if req.star is not None:
+            patch["flag"] = {"flagStatus": "flagged" if req.star else "notFlagged"}
+            done.append("starred" if req.star else "star removed")
+        if req.add_labels or req.remove_labels:
+            updated, existing = await self._next_categories(quoted_id, req.add_labels, req.remove_labels)
+            if updated != existing:
+                patch["categories"] = updated
+                for told, labels, others in (("added", updated, existing), ("removed", existing, updated)):
+                    if changed := [label for label in labels if label not in others]:
+                        done.append(f"labels {told}: {', '.join(changed)}")
         if patch:
-            await self._request(
-                "PATCH",
-                f"/me/messages/{quote(req.message_id, safe='')}",
-                json_body=patch,
-            )
+            await self._request("PATCH", f"/me/messages/{quoted_id}", json_body=patch)
         if req.move_to_folder:
-            await self._request(
-                "POST",
-                f"/me/messages/{quote(req.message_id, safe='')}/move",
-                json_body={"destinationId": req.move_to_folder},
-            )
+            try:
+                moved = await self._request(
+                    "POST",
+                    f"/me/messages/{quoted_id}/move",
+                    json_body={"destinationId": req.move_to_folder},
+                )
+            except ProviderRefused as exc:
+                if patch:
+                    raise MoveRefused(done, str(exc)) from exc
+                raise
+            new_id = moved.get("id") if isinstance(moved, dict) else None  # Outlook gives a moved mail a new one
+            done.append(f"moved to {req.move_to_folder}" + (f" (its id is now `{new_id}`)" if new_id else ""))
+        return done
 
 
 def graph_token_from_env() -> str:

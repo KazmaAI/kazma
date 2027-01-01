@@ -273,11 +273,20 @@ def voice_status() -> dict[str, Any]:
     Returns current STT/TTS settings, whether keys look present, and
     recommended models. Does **not** list chat/LLM model IDs.
     """
-    import os
+    from kazma_core.safety.deployment_policy import policy_read_failures
+    from kazma_ui.i18n import current_language, t
 
+    try:
+        return _voice_status()
+    except policy_read_failures() as exc:
+        raise HTTPException(status_code=503, detail=t("settings.voice_store_failed", current_language())) from exc
+
+
+def _voice_status() -> dict[str, Any]:
     from kazma_core.config_store import get_config_store
-    from kazma_core.voice.stt import list_stt_providers
-    from kazma_core.voice.tts import list_tts_providers
+    from kazma_core.safety.deployment_policy import policy_read_failures
+    from kazma_core.voice.stt import list_stt_providers, stt_key_present
+    from kazma_core.voice.tts import list_tts_providers, tts_key_present
 
     cs = get_config_store()
 
@@ -294,29 +303,14 @@ def voice_status() -> dict[str, Any]:
         "1", "true", "yes", "on",
     )
 
-    def _key_present(provider: str) -> bool:
-        env_map = {
-            "openai": ("OPENAI_API_KEY",),
-            "groq": ("GROQ_API_KEY",),
-            "cohere": ("COHERE_API_KEY",),
-            "nvidia": ("NVIDIA_API_KEY", "NGC_API_KEY"),
-        }
-        for env in env_map.get(provider, ()):
-            if os.environ.get(env):
-                return True
+    def _key_present(check, provider: str) -> bool | None:
         try:
-            from kazma_core.model_registry import ModelRegistry
+            return check(provider)
+        except policy_read_failures():
+            return None
 
-            entry = ModelRegistry(cs).get_provider(provider)
-            if entry and entry.get("api_key"):
-                return True
-        except Exception:
-            pass
-        # Free / local providers need no key
-        if provider in ("edgetts", "faster-whisper", "kokoro", "coqui"):
-            return True
-        return False
-
+    hearing = _key_present(stt_key_present, stt)
+    speaking = _key_present(tts_key_present, tts)
     return {
         "enabled": enabled,
         "note": (
@@ -328,7 +322,7 @@ def voice_status() -> dict[str, Any]:
             "provider": stt,
             "model": _g("voice.stt_model", "default"),
             "language": _g("voice.stt_language", "auto"),
-            "key_present": _key_present(stt),
+            "key_present": hearing,
             "available_providers": list_stt_providers(),
             "recommended_models": {
                 "openai": [_openai_transcriber()],
@@ -341,10 +335,10 @@ def voice_status() -> dict[str, Any]:
             "provider": tts,
             "voice": _g("voice.tts_voice", "default"),
             "output_format": _g("voice.tts_output_format", "mp3"),
-            "key_present": _key_present(tts),
+            "key_present": speaking,
             "available_providers": list_tts_providers(),
         },
-        "ready": enabled and _key_present(stt) and _key_present(tts),
+        "ready": enabled and hearing and speaking,
         "duplex": _livekit_public_status(),
     }
 
@@ -463,22 +457,9 @@ async def list_stt_models(provider: str = "openai") -> list[dict[str, str]]:
 
 async def _discover_groq_stt_models() -> list[str]:
     """Best-effort list of Groq Whisper models via /v1/models."""
-    import os
+    from kazma_core.voice.stt import _get_provider_api_key_from_db
 
-    def saved_provider_key() -> str | None:
-        from kazma_core.config_store import get_config_store
-        from kazma_core.model_registry import ModelRegistry
-
-        entry = ModelRegistry(get_config_store()).get_provider("groq")
-        return entry.get("api_key") if entry else None
-
-    key = os.environ.get("GROQ_API_KEY")
-    if not key:
-        try:
-            # The provider list and its key are settings reads (AUD-111).
-            key = await asyncio.to_thread(saved_provider_key)
-        except Exception:
-            pass
+    key = await asyncio.to_thread(_get_provider_api_key_from_db, "groq")
     if not key:
         return []
     try:

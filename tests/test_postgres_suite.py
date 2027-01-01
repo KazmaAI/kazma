@@ -670,6 +670,51 @@ def test_weighted_assignment_is_deterministic_complete_and_balances_slow_cases()
     assert parts == suite.partition(names[::-1], 2, {"heavy": 90, "other": 85, "light": 5, "tiny": 1})
 
 
+def test_the_two_lanes_run_every_part_once_and_no_part_is_empty():
+    suite = _suite()
+    lanes = [suite.lane_parts(suite.SPLIT, lane) for lane in ("documents", "stores")]
+    whole = {name: suite.LANE_SPLIT[name][0] for name in suite.SPLIT}
+    assert all(lanes) and sorted(lanes[0] + lanes[1]) == sorted(suite.lane_parts(whole, ""))
+    for name, tests in suite.load_inventory().items():
+        for of in (suite.SPLIT[name], whole[name]):
+            parts = suite.deal(tests, of)
+            assert all(parts) and sorted(test for part in parts for test in part) == sorted(tests)
+            assert suite.deal(tests[::-1], of) == parts
+        # A weight for a cell that is gone balances nothing.
+        assert set(suite.CELL_SECONDS) <= {test.rpartition("[")[2].removesuffix("]") for test in tests}
+
+
+def _arms_itself(source: str) -> set[str]:
+    """The tests of *source* that arm the second lock whatever the run does,
+    and so make the server's space role."""
+    return {node.name for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)
+            and any(isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "setenv"
+                    and getattr(call.args[0], "value", "") == "KAZMA_TEST_SECOND_LOCK" for call in ast.walk(node))}
+
+
+def test_a_test_that_makes_the_servers_role_stays_off_the_store_tests_server():
+    suite = _suite()
+    seen = set()
+    for name, (of, stores) in suite.LANE_SPLIT.items():
+        seen |= (makes := _arms_itself((REPO / name).read_text(encoding="utf-8")))
+        parts = suite.deal(suite.load_inventory()[name], of)
+        beside = {test.partition("::")[2].partition("[")[0] for i in stores for test in parts[i]}
+        assert not beside & makes, "choose another part in LANE_SPLIT"
+    assert "test_a_connection_the_pool_adds_is_no_step_of_an_operation" in seen, "the reading went blind"
+
+
+def test_a_part_of_another_deal_is_found():
+    """Each lane sees its own parts only: they must be the ones dealt to it."""
+    suite = _suite()
+    whole = ["a", "b", "c"]
+    part = {"all": whole, "mine": ["b"], "executed": ["b"]}
+    assert suite.split_problems("f", [part], whole, [["b"]]) == []
+    for dealt in ([["a"]], [["b", "c"]], [[]]):
+        assert "dealt to it" in suite.split_problems("f", [part], whole, dealt)[0], dealt
+    # With no other lane, one part is not the whole.
+    assert "exactly once" in suite.split_problems("f", [part], whole)[0]
+
+
 def test_missing_execution_is_not_covered_by_collection():
     suite = _suite()
     good = {"all": ["a", "b"], "mine": ["a", "b"], "executed": ["a", "b"]}
@@ -711,6 +756,7 @@ def test_ci_lanes_are_disjoint_and_exhaustive_and_cannot_be_filtered(monkeypatch
     names = ["tests/test_main.py", "tests/test_long.py", "tests/test_roles.py"]
     monkeypatch.setattr(suite, "marked_files", lambda marker: [suite.ROOT / n for n in names])
     monkeypatch.setattr(suite, "SPLIT", {names[1]: 3})
+    monkeypatch.setattr(suite, "LANE_SPLIT", {names[1]: (3, ())})  # no part of it beside the store tests
     monkeypatch.setattr(suite, "AFTER_SPLIT", (names[2],))
     monkeypatch.setitem(suite.MUST_RUN, "postgres", ())
     ran = []
@@ -839,6 +885,76 @@ def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monk
     assert sorted(path.name.split("-")[1] for path in tmp_path.glob("ran-*")) == [str(n) for n in range(7)]
 
 
+def test_both_lanes_together_run_every_test_of_a_split_file_once(tmp_path, monkeypatch):
+    """Real processes: the documents lane's two parts, then the stores lane's."""
+    suite = _suite()
+    monkeypatch.delenv("KAZMA_DATABASE_URL", raising=False)
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = postgres\n", encoding="utf-8")
+    file = tmp_path / "test_long.py"
+    file.write_text("import pathlib\nimport pytest\nimport uuid\n"
+                    "@pytest.mark.postgres\n@pytest.mark.parametrize('n', range(7))\n"
+                    "def test_n(n):\n"
+                    "    (pathlib.Path(__file__).parent / f'ran-{n}-{uuid.uuid4().hex}').touch()\n", encoding="utf-8")
+    ids = [f"test_long.py::test_n[{n}]" for n in range(7)]
+    monkeypatch.setattr(suite, "load_inventory", lambda: {str(file): ids})
+    monkeypatch.setattr(suite, "LANE_SPLIT", {str(file): (3, (1,))})
+
+    def ran() -> list[str]:
+        return sorted(path.name.split("-")[1] for path in tmp_path.glob("ran-*"))
+
+    assert suite.run_split({str(file): 2}, "postgres", tmp_path, "documents") == (0, [])
+    assert ran() == ["0", "2", "3", "5", "6"]
+    assert suite.run_split({str(file): 2}, "postgres", tmp_path, "stores") == (0, [])
+    assert ran() == [str(n) for n in range(7)]
+
+
+def test_the_stores_lane_prepares_the_role_and_its_role_files_wait_for_its_part(monkeypatch):
+    suite = _suite()
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    names = ["tests/test_main.py", "tests/test_long.py", "tests/test_roles.py"]
+    monkeypatch.setattr(suite, "marked_files", lambda marker: [suite.ROOT / n for n in names])
+    monkeypatch.setattr(suite, "SPLIT", {names[1]: 3})
+    monkeypatch.setattr(suite, "LANE_SPLIT", {names[1]: (4, (0,))})
+    monkeypatch.setattr(suite, "AFTER_SPLIT", (names[2],))
+    monkeypatch.setitem(suite.MUST_RUN, "postgres", ())
+    main_ran, order = threading.Event(), []
+    monkeypatch.setattr(suite, "prepare_armed_workers", lambda: order.append("role") or len(order) > 1)
+
+    def split(files, marker, tmp, lane):
+        assert main_ran.wait(30)  # the part outlasts the lane's own tests
+        order.append((lane, *files))
+        return 0, ["a missing case"]
+
+    def call(cmd, cwd):
+        order.append(next(n for n in names if n in cmd))
+        if report := next((part.split("=", 1)[1] for part in cmd if part.startswith("--junitxml=")), ""):
+            Path(report).write_text("<testsuites/>", encoding="utf-8")
+            main_ran.set()
+        return 0
+
+    monkeypatch.setattr(suite, "run_split", split)
+    monkeypatch.setattr(suite.subprocess, "call", call)
+    assert suite.main(["--lane", "stores"]) == 1 and order == ["role"]  # the role could not be made
+    assert suite.main(["--lane", "stores"]) == 1  # what the part missed fails the lane
+    assert order == ["role", "role", names[0], ("stores", names[1]), names[2]]
+
+
+def test_the_parts_run_the_postgres_programs_and_not_the_script_that_looks_for_them(tmp_path, monkeypatch):
+    suite = _suite()
+    monkeypatch.setattr(suite, "PROGRAMS", tmp_path / "versions")
+    for version, tools in (("9", 2), ("18", 2), ("19", 1)):  # 19: a server without its pg_dump
+        folder = tmp_path / "versions" / version / "bin"
+        folder.mkdir(parents=True)
+        for tool in ("pg_restore", "pg_dump")[:tools]:
+            (folder / tool).touch()
+    script = tmp_path / "pg_wrapper"
+    monkeypatch.setattr(suite.shutil, "which", lambda tool, path: path and str(script))
+    assert suite.programs_first("/usr/bin").split(suite.os.pathsep) == [str(tmp_path / "versions" / "18" / "bin"), "/usr/bin"]
+    script = tmp_path / "pg_restore"  # the program itself, as elsewhere
+    assert suite.programs_first("/usr/bin") == "/usr/bin"
+    assert suite.programs_first("") == ""
+
+
 # ── the server's roles: changed only when no split process runs ───────────
 
 _CHANGES_A_SHARED_ROLE = re.compile(r"\b(?:DROP|ALTER) ROLE (?:IF EXISTS )?(?:kazma_app|kazma_space|\{ROLE\})(?![a-z_])")
@@ -876,7 +992,7 @@ def test_the_role_files_run_once_the_split_has_ended_and_every_failure_fails(fai
     monkeypatch.setitem(suite.MUST_RUN, "postgres", ())
     main_ran, order = threading.Event(), []
 
-    def split(files, marker, tmp):
+    def split(files, marker, tmp, lane):
         assert main_ran.wait(30)  # the split outlasts the main process
         order.append(sorted(files))
         return int(failing == "split"), []

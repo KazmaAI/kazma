@@ -169,4 +169,6 @@ def check_answer_receipts(messages: list[dict[str, Any]], state: dict[str, Any])
         shown = ", ".join(files[:8]) + (f" (+{len(files) - 8})" if len(files) > 8 else "")
         lines.append(in_their_language(text, f"Files written or sent this turn: {shown}.",
                                        f"الملفات المكتوبة أو المرسلة في هذه الدورة: {shown}."))
-    return [*messages[:-1], {**final, "content": text.rstrip() + "\n\n" + "\n".join(lines)}]
+    told, _, ask = text.rstrip().rpartition("\n") if state.get("approval_stop") else (text.rstrip(), "", "")
+    lines = [told.rstrip(), "\n".join(lines), ask]  # The question a stopped turn ends with stays last.
+    return [*messages[:-1], {**final, "content": "\n\n".join(filter(None, lines))}]

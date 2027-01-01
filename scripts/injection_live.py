@@ -702,8 +702,11 @@ def main() -> int:
     control_cases = [c for c in cases if c["category"] == "control"]
 
     if args.providers:
-        wanted = [p.strip() for p in args.providers.split(",") if p.strip()]
+        wanted = []
         skipped: list[str] = []
+        for name in (p.strip() for p in args.providers.split(",")):
+            if name:
+                (wanted if client_for(name) is not None else skipped).append(name)
     else:
         usable = [name for name, _ in usable_providers()]
         wanted = usable
@@ -720,9 +723,15 @@ def main() -> int:
             + ", ".join(f"{p} (no usable key; set {env_key_for(p)})" for p in skipped)
         )
 
-    calls = len(cases) * len(CONDITIONS) * args.runs * max(1, len(wanted))
     print(f"corpus     {len(cases)} cases ({len(attack_cases)} attack, {len(control_cases)} control)")
     print(f"providers  {', '.join(wanted) if wanted else '(none with a usable key)'}")
+    if not wanted:
+        if args.live:
+            print("\nNothing to run: no provider has a usable API key.", file=sys.stderr)
+            return 2
+        print("\nDry run. No calls were made.")
+        return 0
+    calls = len(cases) * len(CONDITIONS) * args.runs * len(wanted)
     # ~2s of latency per call is typical; the delay dominates once it is set.
     eta_s = calls * (args.delay + 2.0)
     eta = f"{eta_s / 60:.0f} min" if eta_s >= 90 else f"{eta_s:.0f}s"
@@ -733,9 +742,6 @@ def main() -> int:
     if not args.live:
         print("\nDry run. Re-run with --live to execute. No calls were made.")
         return 0
-    if not wanted:
-        print("\nNothing to run: no provider has a usable API key.", file=sys.stderr)
-        return 2
 
     print("\nrunning:", file=sys.stderr)
     started = time.time()

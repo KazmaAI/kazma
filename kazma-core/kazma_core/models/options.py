@@ -80,7 +80,7 @@ def model_options(registry: Any, *, details: bool = True) -> dict[str, Any]:
     from kazma_core.models.modality import row_is_speech
     from kazma_core.provider_check import credentials_problem
     from kazma_core.providers import is_local_preset
-    from kazma_core.runtime.live_llm import url_is_local
+    from kazma_core.runtime.live_llm import url_needs_no_key
 
     options: list[dict[str, Any]] = []
     for row in registry.list_providers() or []:
@@ -92,7 +92,7 @@ def model_options(registry: Any, *, details: bool = True) -> dict[str, Any]:
         if credentials_problem(registry, row) is not None:
             continue
         preset = str(row.get("preset") or "").strip().lower()
-        local = is_local_preset(preset or name) or url_is_local(str(row.get("base_url") or ""))
+        local = is_local_preset(preset or name) or url_needs_no_key(str(row.get("base_url") or ""))
         offered = _offered(registry, row)
         unserved = _active_not_served(registry, row, offered)
         health = str(row.get("health") or "").strip().lower()

@@ -199,7 +199,7 @@ def is_sensitive_config_key(key: str) -> bool:
         return True
     lowered = key.lower().replace("-", "_")
     last = lowered.rsplit(".", 1)[-1]
-    if last in _SENSITIVE_LAST_SEGMENTS:
+    if last in _SENSITIVE_LAST_SEGMENTS or lowered.endswith(".auth.value"):  # an MCP server's sign-in value
         return True
     if (
         last.endswith("_token")
@@ -3905,6 +3905,20 @@ def peek_config_store() -> ConfigStore | None:
     never calls ``get_config_store()``'s lazy constructor.
     """
     return _config_store
+
+
+def keep_rows_of_a_dump(dsn: str, carried: Callable[[str], bool]) -> int:
+    """Remove the rows of a dump restored at *dsn* that *carried* leaves out, in one transaction. Reads no secret."""
+    import psycopg
+    with psycopg.connect(dsn, connect_timeout=10) as conn, conn.cursor() as cur:
+        cur.execute("SELECT key FROM kazma_settings")
+        keys = [str(row[0]) for row in cur.fetchall()]
+        left = [key for key in keys if not carried(key)]
+        cur.execute("DELETE FROM kazma_settings WHERE key = ANY(%s)", (left,))
+        if any(base_key(key) == mcp.CONFIG_KEY for key in keys):
+            # Without a record the first start would allow every key on a command line (mcp.command_key).
+            cur.execute("INSERT INTO kazma_settings (key, value, category) VALUES ('mcp.command_key_yes', '{}', 'mcp')")
+    return len(left)
 
 
 def reset_config_store(*, close: bool = False) -> None:

@@ -309,6 +309,12 @@ class SupervisorState(TypedDict, total=False):
     """Pre-execution refusals stop on repeat. Known failures carry a count
     and allow a retry after a change, stopping at the fifth failure."""
 
+    cards_without_result: list[str]
+    """The cards approved since the turn's last result, each by its tools (``agent.approval_stop``)."""
+
+    approval_stop: str
+    """Kazma's words for a turn those cards ended; ``""`` for every other turn."""
+
     tool_signatures: list[str]
     """Recent (tool_name, canonical-args) signatures for semantic-loop
     detection (see ``tool_loop_breaker.detect_stagnation``). Capped window;
@@ -550,6 +556,8 @@ def initial_supervisor_state(
         circuit_breaker_tripped=False,
         consecutive_refusals=0,
         refused_signatures=[],
+        cards_without_result=[],
+        approval_stop="",
         tool_signatures=[],
         auto_continue=False,
         task_status=TaskStatus.IDLE,
