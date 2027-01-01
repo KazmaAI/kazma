@@ -9,6 +9,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from kazma_ui.hitl_gate_bridge import gate_pending_from_payload
 from langgraph.checkpoint.memory import InMemorySaver
@@ -140,14 +141,31 @@ CUT = {**{tool: {"tool": tool, "args": {key: "word " * 1500 + END}} for tool, ke
 
 @pytest.mark.parametrize("arrives", [True, False])
 @pytest.mark.parametrize("what", CUT)
-def test_every_call_a_card_cuts_is_read_to_its_end_or_only_denied(chat, monkeypatch, what, arrives):  # noqa: F811
+def test_every_call_a_card_cuts_is_read_to_its_end_or_only_denied(chat, apps, monkeypatch, what, arrives):  # noqa: F811
+    files, usual = [], apps.answer
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        if b"filename=" not in (raw := await request.aread()):
+            return await usual(request)
+        files.append(raw.decode())
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    monkeypatch.setattr(apps, "answer", answer)
     if not arrives:
         monkeypatch.setattr(whole_command, "_arrived", AsyncMock(return_value=False))
     card = {**CUT[what], "card_lang": "ar"}
     bodies, ident, pressed = chat.card("telegram", {**card, "interrupt_id": "gate-1"})
     offered = [b.split(":")[1] for b in pressed]
-    assert (END in read("telegram", bodies)[0], "approve" in offered, offered == ["deny"]) == (arrives, arrives, not arrives)
+    assert (END in read("telegram", bodies)[0] + "".join(files), "approve" in offered, offered == ["deny"]) == (arrives, arrives, not arrives)
     for verb in ("approve",) if arrives else ("approve", "approve_task"):
         said = asyncio.run(chat.say("telegram", f"/hitl {verb} {ident}", card))
         assert _says("telegram", said, "command_cut_refused") is not arrives
         assert (hitl_gates.gate_for("gate-1").state == "pending") is not arrives
+
+
+def test_a_long_files_text_comes_as_one_file():
+    """Not as four messages. Where no file can go (a private answer in Slack), as messages."""
+    card = {"tool": "file_write", "args": {"path": "a.md", "content": "one line\n" * 900}}
+    parts = {most: whole_command._parts("telegram", "telegram:7", card, {}, most, "te-1") for most in (4, 3)}
+    assert [[bool(part.attachments) for part in parts[most]] for most in (4, 3)] == [[True], [False] * len(parts[3])]
+    assert 1 < len(parts[3]) <= 3

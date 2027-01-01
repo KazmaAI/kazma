@@ -106,7 +106,8 @@ def _parts(platform: str, target_id: str, payload: dict[str, Any], ctx: dict[str
     found = _cut_texts(payload, lang)
     # Neither the voice reply nor the reaction to the person's message is asked for once per part.
     ctx = {k: v for k, v in ctx.items() if k not in ("voice_transcribed", "message_id")}
-    texts = _messages(platform, found, lang, most, mark)
+    is_file = any(what.split()[-1] in hitl._CONTENT_TOOLS for what, _ in found)  # its text comes as one file
+    texts = _messages(platform, found, lang, 1 if is_file and most == _MAX_PARTS else most, mark)
     if texts or not found:
         return [card_message(platform, target_id, {"card": text}, ctx) for text in texts]
     data = "\n\n".join(f"{what}\n\n{text}" for what, text in found).encode("utf-8", "backslashreplace")

@@ -36,7 +36,7 @@
 - Keep text forgetting always-ask in both lists. Mark it and folder access `NOT_PUBLIC`. Route memory cards only to their asker via `call_preflight.OWN_MEMORY_ASKS` (`tests/test_forget_mentions_always_asks.py`).
 - Render forget forms and notes. Verify displayed forms at approval and resume using server-issued web receipts. Offer only Deny in the panel (`tests/test_forget_card_every_surface.py`).
 - Use `hitl.yolo_holds` and `standing_approval` across graph, bus, MCP and commitment so assigned approvers constrain existing grants (`tests/test_approvers_hold_on_every_gate.py`).
-- Explain truncated EXEC arguments, allow only denial in chat, refuse typed and button approvals on live cards and suppress incomplete bus cards (`tests/test_cut_command_deny_only.py`).
+- Approve truncated EXEC arguments in chat only after the complete arguments arrived there. Otherwise allow only denial. Suppress incomplete bus cards (`tests/test_cut_command_deny_only.py`).
 - Show invisible and reordering marks as `⟨U+XXXX⟩` with bilingual notes across apps, bus, web and panel via `approval_args.visible_marks` and `KazmaBidi.markHidden` (`tests/test_hidden_marks_on_cards.py`).
 - Grant only listed calls in `approved_ids`. Tool-free scheduling answers use once scope. Refuse task grants and all standing approvals on tool-free cards (`tools_to_grant`).
 
