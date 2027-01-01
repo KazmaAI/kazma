@@ -181,7 +181,7 @@ def test_a_private_copy_that_fails_on_the_way_changes_nothing(live, monkeypatch,
     before = _break(live.path) if state == "broken" else live.path.read_bytes()
     monkeypatch.setattr(sqlite3, "connect", lambda *args, **how: connect(*args, **{"factory": Fails, **how}))
     assert live.restore().status_code == (500 if CAN or state == "healthy" else 409)
-    assert live.path.read_bytes() == before and live.kept.exists() == (CAN and state == "broken")
+    assert live.path.read_bytes() == before and live.kept.exists() == (state == "broken")  # kept before the first try
     assert steps == ([(False, "SQLITE_CORRUPT")] if state == "healthy" else [(False, "SQLITE_NOTADB"), (True, "SQLITE_CORRUPT")][:1 + CAN])
 
 
