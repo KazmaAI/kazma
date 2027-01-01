@@ -307,20 +307,7 @@ class MCPReconnector:
             st.last_error = str(errors.get(name, "") or st.last_error)
             st.kind = classify_failure(st.last_error)
 
-            try:
-                await self._manager.connect_from_config([cfg])
-                ok = name in await asyncio.to_thread(self._connected_names)
-                if not ok:
-                    st.last_error = str(
-                        dict(getattr(self._manager, "connection_errors", {}) or {})
-                        .get(name, st.last_error)
-                    )
-                    st.kind = classify_failure(st.last_error)
-            except Exception as exc:  # noqa: BLE001
-                st.last_error = str(exc)
-                st.kind = classify_failure(st.last_error)
-                ok = False
-
+            ok = await self._try_start(name, cfg, st)
             if self._stopping() or before.get(name) != revisions.get(name):
                 continue
             if ok:
@@ -345,6 +332,19 @@ class MCPReconnector:
                 st.kind = "hopeless"
             await self._failed(name, st, time.monotonic())
         return recovered
+
+    async def _try_start(self, name: str, cfg: dict[str, Any], st: _ServerState) -> bool:
+        """One attempt; *st* keeps why it failed."""
+        try:
+            await self._manager.connect_from_config([cfg])
+            if name in await asyncio.to_thread(self._connected_names):
+                return True
+            errors = dict(getattr(self._manager, "connection_errors", {}) or {})
+            st.last_error = str(errors.get(name, st.last_error))
+        except Exception as exc:  # noqa: BLE001
+            st.last_error = str(exc)
+        st.kind = classify_failure(st.last_error)
+        return False
 
     async def _failed(self, name: str, st: _ServerState, since: float) -> None:
         if not self._stopping():
