@@ -331,19 +331,22 @@ def _load_checked_local_image(image_path: str) -> tuple[bytes, str] | str:
     analysis too (it checked only the raw workspace and the absolute-path
     flag once, so a granted path was refused here). A check that fails
     refuses (fail-closed). Store reads and a file read: run in a thread.
+    A picture Kazma's own tools made for this space opens with no grant.
     """
+    from kazma_core.documents.image_inputs import in_kazma_folder
     from kazma_core.workspace.binding import resolve_tool_path
     from kazma_core.workspace.path_policy import check_path_access, denied_message
 
     path = resolve_tool_path(image_path)
     try:
-        access = check_path_access(str(path), "read")
+        own = in_kazma_folder(image_path, ("images",))
+        access = None if own else check_path_access(str(path), "read")
     except Exception:
         logger.warning("[analyze_image] path check failed for %s", path, exc_info=True)
         return "Safety: the path check failed — image access denied."
-    if not access.allowed:
+    if access is not None and not access.allowed:
         return denied_message(str(path), "read", result=access)
-    return _load_local_image(path)
+    return _load_local_image(own or path)
 
 
 async def analyze_image(
