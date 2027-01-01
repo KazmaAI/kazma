@@ -628,13 +628,10 @@ divisions:
   general_trading:
     allowed_mcp_servers: [inventory-api, supplier-directory, procurement-api]
     denied_mcp_servers:  [oil-pricing-api, booking-engine]
-
-cross_division_rules:
-  require_explicit_approval: true
-  max_approval_duration_hours: 24
-  notify_admins: true
-  audit_all_access: true
 ```
+
+Kazma applies only `users` and `divisions`. It ignores any other top-level
+key, `cross_division_rules` from older examples too, and says so in its log.
 
 ### 7.2 `kazma-security.yaml` (removed)
 

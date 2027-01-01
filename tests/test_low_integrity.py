@@ -1043,7 +1043,6 @@ NOT_A_PEER: dict[tuple[str, str], str] = {
     ("kazma_ui/auth.py", "_host_is_local_name"): "the Host header's name, which the caller writes",
     ("kazma_ui/auth.py", "assert_proxy_configuration"): "the address the server binds (KAZMA_HOST)",
     ("kazma_ui/app.py", "main"): "the address the server binds (KAZMA_HOST)",
-    ("kazma_ui/health.py", "check_llm_provider"): "a model provider's base URL",
     ("kazma_ui/sse_chat/_helpers.py", "_is_cloud_url"): "a model endpoint's URL",
 }
 

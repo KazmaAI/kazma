@@ -10,7 +10,7 @@ import re
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
-__all__ = ["get_dummy_api_key", "normalize_model_name", "normalize_provider_url"]
+__all__ = ["dialled", "get_dummy_api_key", "normalize_model_name", "normalize_provider_url", "url_is_this_pc"]
 
 # Ports that already include /v1 in their path
 _OLLAMA_PORTS = {11434}
@@ -24,6 +24,37 @@ def is_openrouter_url(base_url: str) -> bool:
     except ValueError:
         return False
     return host == "openrouter.ai" or host.endswith(".openrouter.ai")
+
+
+def dialled(url: Any) -> tuple[str, int | None]:
+    """The host and port a request to *url* connects to, by the HTTP client's
+    own parser: the host in lower case and network form, with no brackets and
+    no closing dot, ``""`` for none or an unreadable one; the port None for the scheme's own."""
+    import httpx
+
+    text = str(url or "").strip()
+    if not re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", text):
+        text = f"//{text}"  # a host, or a host with its port, written alone
+    try:
+        parsed = httpx.URL(text)
+        host = parsed.raw_host.decode("ascii").lower().removesuffix(".")
+    except (httpx.InvalidURL, ValueError):
+        return "", None
+    return (host, parsed.port) if re.fullmatch(r"[a-z0-9._:-]+", host) else ("", None)
+
+
+def url_is_this_pc(url: Any) -> bool:
+    """The one answer to "is the server at this address on this PC", by the
+    host alone: ``localhost``, a loopback address, or ``0.0.0.0`` / ``::``.
+
+    Servers print the last two when they start, and people copy them: Linux
+    connects them to loopback, Windows refuses them (WinError 10049, measured
+    2026-12-31), so nothing leaves the PC. ``host.docker.internal`` is another
+    host than the container that asks (``runtime.live_llm.url_is_local``)."""
+    from kazma_core.security.peer_integrity import loopback_peer
+
+    host, _port = dialled(url)
+    return host in ("0.0.0.0", "::") or loopback_peer(host)
 
 
 def _declared_preset_urls() -> frozenset[str]:
@@ -235,7 +266,7 @@ def normalize_model_name(model: str, base_url: str = "") -> str:
             return f"openai/{model}"
 
         # Localhost with non-standard port → assume OpenAI-compatible
-        if hostname in ("localhost", "127.0.0.1", "0.0.0.0"):
+        if url_is_this_pc(base_url):
             return f"openai/{model}"
 
     return model
@@ -260,12 +291,10 @@ def get_dummy_api_key(base_url: str, configured_key: str = "") -> str:
     if not base_url:
         return "not-needed"
 
-    parsed = urlparse(base_url)
-    hostname = (parsed.hostname or "").lower()
-    port = parsed.port
+    port = urlparse(base_url).port
 
     # Local providers get dummy keys
-    if hostname in ("localhost", "127.0.0.1", "0.0.0.0"):
+    if url_is_this_pc(base_url):
         if port == 1234:  # LM Studio
             return "sk-lm-studio-dummy-key"
         if port in _OLLAMA_PORTS:  # Ollama

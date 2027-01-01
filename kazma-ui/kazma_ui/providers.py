@@ -467,17 +467,17 @@ def create_providers_router(config_store: ConfigStore) -> APIRouter:
             # `None` inside `supports` means NOT VERIFIED and the UI renders it
             # as such — it is not a quiet "no".
             entry["capabilities"] = _provider_capabilities(name)
-            # On this computer or its network: needs no key (url_is_local).
+            # On this computer or its network: needs no key (url_needs_no_key).
             # The pages decided it by name, so a keyless vLLM at 192.168.1.20
             # was hidden from the chat's model picker (providers stage 1).
-            from kazma_core.runtime.live_llm import url_is_local
+            from kazma_core.runtime.live_llm import url_needs_no_key
 
             from kazma_core.models.modality import row_is_speech
             from kazma_core.provider_check import credentials_problem
             from kazma_core.providers import PROVIDER_PRESETS, is_local_preset
 
             preset_id = str(p.get("preset") or "").strip().lower() or name.lower()
-            entry["local"] = is_local_preset(preset_id) or url_is_local(str(p.get("base_url") or ""))
+            entry["local"] = is_local_preset(preset_id) or url_needs_no_key(str(p.get("base_url") or ""))
             entry["same_address_as"] = _same_address(all_rows, name, str(p.get("base_url") or ""))
             # Providers stage 2: what it serves (speech is kept out of every
             # chat model list) and which form the dialog shows for it.
