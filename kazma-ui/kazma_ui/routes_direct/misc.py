@@ -1762,12 +1762,11 @@ def register_misc_routes(self: Any) -> None:
                 from kazma_ui.hitl_answerers import as_the_asker
 
                 with as_the_asker(_whose):
-                    _resume_task = asyncio.create_task(
-                        answer_in_chat(
-                            pre, thread_id=thread_id, resume_cmd=resume_cmd, resume_config=config,
-                            approved=approved, tool=pending_tool_name, card=_app_card,
-                            lang=str(_live_payload.get("card_lang") or ""),
-                        ) or _drive_graph_to_journal(
+                    _resumed = answer_in_chat(
+                        pre, thread_id=thread_id, resume_cmd=resume_cmd, resume_config=config, approved=approved,
+                        tool=pending_tool_name, card=_app_card, lang=str(_live_payload.get("card_lang") or ""))
+                    if _resumed is None:
+                        _resumed = _drive_graph_to_journal(
                             graph_ref,
                             resume_cmd,
                             config,
@@ -1775,7 +1774,7 @@ def register_misc_routes(self: Any) -> None:
                             session_id=_resume_session_id,
                             reply_turn_id=_resume_turn,
                         )
-                    )
+                    _resume_task = asyncio.create_task(_resumed)
                 # Register BEFORE unpausing. Unpause-then-register left a
                 # window where attach saw not-running and not-paused and
                 # closed the live tail (the 70s-tool-after-Approve class).
