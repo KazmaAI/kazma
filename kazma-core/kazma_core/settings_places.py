@@ -14,15 +14,34 @@ logger = logging.getLogger(__name__)
 _SHOWN = re.compile(r"^(?:base_url|url|(?:imap|pop|smtp)_host|endpoint|project_id|region|location|working_dir|cwd)$")
 
 
-def remembered(name: str) -> str:
-    from kazma_core.security.vault import get_vault
+class VaultUnreadable(RuntimeError):
+    """The vault can't be read now: which keys are held here, and for which address, isn't known."""
 
+    def __init__(self) -> None:
+        from kazma_core.config_store import _said
+
+        super().__init__(_said("settings.restore_vault_unreadable",
+                               "Kazma can't read its saved keys at the moment, so nothing was changed. Try again in a minute."))
+
+
+def open_vault() -> Any:
+    """This install's vault, None where it has none."""
+    from kazma_core.security.vault import get_vault, vault_opens_later
+
+    vault = get_vault()
+    if vault is None and vault_opens_later():
+        raise VaultUnreadable
+    return vault
+
+
+def remembered(name: str) -> str:
+    """The digest of the address the key *name* was typed for, "" when none is known."""
     try:
-        vault = get_vault()
+        vault = open_vault()
         return vault.place_of(name) if vault is not None else ""
-    except sqlite3.Error:
-        logger.warning("[restore] could not read the saved key destination", exc_info=True)
-        return ""
+    except sqlite3.Error as exc:
+        logger.warning("[restore] the address of a saved key could not be read", exc_info=True)
+        raise VaultUnreadable from exc
 
 
 def built_in(row: Mapping[str, Any], place: str) -> bool:

@@ -55,6 +55,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 from collections import ChainMap
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
@@ -78,8 +79,9 @@ from kazma_core.config_store import (
 from kazma_core.security.key_places import ENTRIES, GROUPS, entry_place, group_place
 from kazma_core.security.url_credentials import display_address, mask_url_credentials, same_address, url_has_credentials
 from kazma_core.settings_names import FREE, READ, WHOLE, takes_free_names
-from kazma_core.settings_places import at_its_mail_service, built_in, remembered, shown_address
+from kazma_core.settings_places import VaultUnreadable, at_its_mail_service, built_in, open_vault, remembered, shown_address
 from kazma_core.settings_validation import OFFSITE_NEW_SERVER, SettingRejected, base_key, check_offsite_server, validate_setting
+from kazma_core.url_utils import url_is_this_pc
 
 __all__ = [
     "BACKUP_MARKER",
@@ -766,10 +768,10 @@ def _list_refused(base: str, value: Any) -> str:
 
 def _setting_names() -> frozenset[str]:
     """Every setting this build reads (``settings_names``)."""
-    from kazma_core.settings_validation import _rules, shipped_values
+    from kazma_core.settings_validation import _rules
 
     return frozenset((*(rule.pattern for rule in KEY_RULES if not rule.pattern.endswith(".")), *_rules(),
-                      *shipped_values(), *READ, *FREE, *_MOVED_KEYS, *(one.key for one in RETIRED_DEFAULTS)))
+                      *READ, *FREE, *_MOVED_KEYS, *(one.key for one in RETIRED_DEFAULTS)))
 
 
 def _split(rows: dict[str, Any], names: frozenset[str]) -> Iterator[tuple[str, Any]]:
@@ -925,7 +927,9 @@ class _Planner:
                     slot = f"cfg:{self._reference(label)}.command.{index}"
                     stays |= word.partition("vault://")[2] != slot or not self.vault_has(slot) or self.remembered(slot) != place
         elif base == "providers.list" and not (same or own):
-            stays = self.remembered(f"cfg:{self._reference(label)}.api_key") != place
+            slot = f"cfg:{self._reference(label)}.api_key"
+            keyless = not self.vault_has(slot) and not self._holds_key(now.get("api_key"))
+            stays = self.remembered(slot) != place and not (keyless and url_is_this_pc(filled.get("base_url")))
         elif base == "email.accounts":
             alias = label.partition(":")[2]
             held = [name for one in ("refresh_token", "password") if self.vault_has(name := f"email.account.{alias}.{one}")]
@@ -1150,16 +1154,19 @@ class _Planner:
 
 
 def _vault_has(name: str) -> bool:
-    """Whether this install's vault holds the secret *name*."""
-    try:
-        from kazma_core.security.vault import get_vault, retrieve_scoped
+    """Whether this install's vault holds the secret *name*. Raises :class:`VaultUnreadable` where it can't say."""
+    from cryptography.exceptions import InvalidTag
 
-        vault = get_vault()
-        if vault is None:
-            return False
-        return retrieve_scoped(name, vault) is not None
-    except Exception:  # noqa: BLE001 -- a vault that cannot be read opens nothing
+    from kazma_core.security.vault import retrieve_scoped
+
+    try:
+        vault = open_vault()
+        return vault is not None and retrieve_scoped(name, vault, strict=True) is not None
+    except (sqlite3.Error, OSError) as exc:
         logger.warning("[restore] the vault could not be read for %s", name, exc_info=True)
+        raise VaultUnreadable from exc
+    except (InvalidTag, ValueError):  # a key that this install's vault key doesn't open
+        logger.warning("[restore] the vault does not open %s", name, exc_info=True)
         return False
 
 

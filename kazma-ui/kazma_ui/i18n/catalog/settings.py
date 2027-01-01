@@ -938,6 +938,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Skipped {address}. To use this destination, set it in Settings and enter its key there.",
         "ar": "تم تخطي {address}. لاستخدام هذا العنوان، اضبطه في الإعدادات وأدخل مفتاحه هناك.",
     },
+    "settings.restore_vault_unreadable": {
+        "en": "Kazma can't read its saved keys at the moment, so nothing was changed. Try again in a minute.",
+        "ar": "لا تستطيع كاظمه قراءة المفاتيح المحفوظة الآن، لذلك لم يتغير شيء. حاول مرة أخرى بعد دقيقة.",
+    },
     "settings.migrate.state_failed": {
         "ar": "تعذّر حذف جلسات التثبيت السابق وموافقاته من الإعدادات المستوردة، فتوقف الاستيراد",
         "en": "Could not take the earlier install's sessions and approvals out of the imported settings. Import stopped",

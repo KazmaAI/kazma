@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
@@ -139,3 +140,77 @@ def test_a_server_reads_no_key_of_another(store):  # noqa: F811
     store.set("mcp.servers", [*_rows(store, "mcp.servers").values(), {**other, "headers": {}}], category="mcp")
     assert _restore(store, {"mcp.servers": [other]})["keys_to_reenter"] == ["mcp.servers:other.headers.Authorization"]
     assert _send(_rows(store, "mcp.servers")["other"])["headers"] == {}
+
+
+@pytest.mark.parametrize("fails", ["retrieve", "place_of", "open"])
+def test_a_vault_that_cannot_be_read_now_changes_nothing(store, monkeypatch, fails):  # noqa: F811
+    """Neither "no key here" nor "no address known": Kazma doesn't know, so the whole restore waits."""
+    from kazma_core.security import vault as vaults
+
+    _start(store)
+    store.set("proxy.host", "proxy.here.example", category="proxy")
+    store.set("proxy.password", "made-up", category="proxy")
+    before = store._stored_raw("proxy.host")
+    locked = Mock(side_effect=sqlite3.OperationalError("database is locked"))
+    with monkeypatch.context() as patch:
+        if fails == "open":
+            patch.setattr(vaults, "_vault", None)
+            patch.setattr(vaults, "_vault_init_attempted", False)
+            patch.setattr(vaults, "_vault_retry_at", 0.0)
+            patch.setattr(vaults, "SecretVault", locked)
+        else:
+            patch.setattr(type(vaults.get_vault()), fails, locked)
+        for dry_run in (True, False):
+            with pytest.raises(sr.VaultUnreadable, match="can't read its saved keys"):
+                _restore(store, {"proxy.host": "proxy.there.example"}, dry_run=dry_run)
+    assert store._stored_raw("proxy.host") == before
+    assert "proxy.host" in _restore(store, {"proxy.host": "proxy.there.example"})["refused"]
+
+
+def test_a_server_on_this_pc_without_a_key_comes_back(store):  # noqa: F811
+    _start(store)
+    rows = [{"name": "ollama", "base_url": "http://127.0.0.1:11435/v1"}, {"name": "box", "base_url": "http://localhost:1234/v1"},
+            {"name": "far", "base_url": "https://far.example/v1"}]
+    plan = _restore(store, {"providers.list": rows})
+    assert {"ollama", "box"} <= set(_rows(store)) and "far" not in _rows(store)
+    assert list(plan["refused"]) == ["providers.list:far"]
+
+
+def test_a_server_on_this_pc_gets_no_key_held_for_another_address(store):  # noqa: F811
+    _start(store)
+    store.set("providers.list", [{"name": "box", "base_url": HERE, "api_key": "made-up-key-1"}], category="providers")
+    plan = _restore(store, {"providers.list": [{"name": "box", "base_url": "http://127.0.0.1:1234/v1"}]})
+    assert _rows(store)["box"]["base_url"] == HERE and "providers.list:box" in plan["refused"]
+
+
+def test_the_names_are_known_wherever_kazma_runs(monkeypatch, tmp_path):
+    """A setting's name is known without ``kazma.yaml``, which an install may not find."""
+    from kazma_core.settings_validation import shipped_values
+
+    shipped = set(shipped_values())
+    monkeypatch.setattr("kazma_core.settings_validation.shipped_values", dict)
+    assert len(shipped) > 80 and shipped - sr._setting_names() == set(), "add the name to kazma_core/settings_names.py"
+
+
+def test_the_page_is_told_to_try_again(tmp_path, monkeypatch):
+    from kazma_core.settings_manager import SettingsManager
+    from tests.test_mcp_servers_live import _agent, _settings_client
+
+    client = _settings_client(tmp_path, _agent(set()))
+    for name in ("restore_backup", "undo_restore"):
+        monkeypatch.setattr(SettingsManager, name, Mock(side_effect=sr.VaultUnreadable))
+    answers = [client.post("/api/settings/system/restore?dry_run=true", content="settings: {}"),
+               client.get("/api/settings/system/restore/undo"), client.post("/api/settings/system/restore/undo")]
+    assert [(one.status_code, "Try again in a minute" in one.text) for one in answers] == [(503, True)] * 3
+
+
+def test_a_key_that_no_longer_opens_does_not_stop_a_restore(store, monkeypatch):  # noqa: F811
+    from cryptography.exceptions import InvalidTag
+
+    from kazma_core.security import vault as vaults
+
+    _start(store)
+    store.set("proxy.password", "made-up", category="proxy")
+    monkeypatch.setattr(type(vaults.get_vault()), "retrieve", Mock(side_effect=InvalidTag))
+    _restore(store, {"agent.name": "Kazma at home"})
+    assert store.get("agent.name") == "Kazma at home"
