@@ -490,7 +490,7 @@ Infinite loops are prevented by two guards in `swarm/handoff_guards.py`:
 
 Mechanics:
 
-1. `_visited` is a `dict[str, int]` of per-worker visit counts (not a boolean set), keyed by **worker identity** (`SwarmEngine._handoff_identity`): a pool instance counts as its template, since a hop to a template spawns a new instance each time.
+1. `_visited` is a `dict[str, int]` of per-worker visit counts, keyed by **worker identity** (`SwarmEngine._handoff_identity`). A pool instance counts as its template whether a hop reuses an idle instance or starts a new one.
 2. `_register_handoff_visit` increments the source worker's count.
 3. `_handoff_guard_error` refuses a hop when its depth is 5 or more, or when its target has already been counted twice.
 4. `_depth` is incremented inside `worker_dispatch.dispatch_worker` when it calls `engine._handle_handoff(..., _depth=_depth + 1)`; the offer asks the same guard at the same depth before the request is raised.
@@ -779,7 +779,7 @@ The full `kazma swarm` surface (dispatch, broadcast, consult, pipeline, fanout, 
 
 When a dispatched task has `workers=["auto"]` and no registered worker can
 handle it (`NoCapableWorkersError`), the engine falls back to the **autoscaler**
-(`swarm/autoscaler.py`) which **spawns a worker on demand** from a template —
+(`swarm/autoscaler.py`) which **reuses an idle worker or starts one** from a template —
 so the swarm works with zero pre-registered workers.
 
 - **Templates** live in `swarm_templates.json` (repo root). The shipped defaults

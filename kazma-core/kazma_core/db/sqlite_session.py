@@ -90,7 +90,7 @@ def connect_read_only(path: Path | str, *, snapshot: bool = False, timeout: floa
     conn = _open("mode=ro&immutable=1")
     try:
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
-    except sqlite3.DatabaseError:
+    except (sqlite3.DatabaseError, UnicodeDecodeError):  # the second: a broken schema whose names are no text
         conn.close()
         return _open("mode=ro")
     return conn
