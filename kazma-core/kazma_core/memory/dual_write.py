@@ -338,7 +338,8 @@ class DualWriteMirror:
         eid = row["id"]
         now = row["created_at"]
         meta = row["meta"]
-        local_model = meta.pop("local_model", None) or None
+        from kazma_core.memory.local_model import running_local_model
+        local_model = meta.pop("local_model", None) or running_local_model(meta.get("turn_uid") or "") or None
         effective_tier = row["tier"]
         effective_importance = row["importance"]
         try:
@@ -388,6 +389,10 @@ class DualWriteMirror:
                         row["turn_number"], session_id)
                     return "failed", None
                 eid = row["id"] = found
+                if _held and not local_model:
+                    local_model = self._primary.execute(
+                        "SELECT local_model FROM episodes WHERE id=? AND COALESCE(NULLIF(tenant_id,''),?)=?",
+                        (eid, OWNER_SPACE_ID, tenant_id)).fetchone()[0]
                 self._primary.execute(
                     """
                     INSERT OR IGNORE INTO episodes (
@@ -423,7 +428,7 @@ class DualWriteMirror:
             # the tier guard, so a forget in between got its vector back).
             from kazma_core.memory.vector_write import encode_vector, index_remotely, write_local_vector
 
-            vec = encode_vector(row["embed_text"])
+            vec = encode_vector(row["embed_text"], local_model=local_model)
             if vec:
                 with self._lock, self._primary:
                     write_local_vector(self._primary, "episodes", eid, vec, still_sql="tier != 'forgotten'")

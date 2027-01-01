@@ -526,6 +526,7 @@ def test_site_shots(monkeypatch: pytest.MonkeyPatch) -> None:
 
     from kazma_core.mcp.manager import AsyncMCPManager
     from kazma_gateway import chat_adapters
+    from kazma_ui import routes_voice
     from playwright.sync_api import sync_playwright
 
     # Boot and live settings reload share this reader. No credentials or
@@ -534,6 +535,7 @@ def test_site_shots(monkeypatch: pytest.MonkeyPatch) -> None:
         return chat_adapters._PlatformSettings(platform=platform, enabled=False)
 
     monkeypatch.setattr(chat_adapters, "_read_platform_settings", disabled)
+    monkeypatch.setattr(routes_voice, "_edge_voices", AsyncMock(return_value=routes_voice._EDGE_FALLBACK_VOICES))
     # Do not launch npx for the workspace's optional filesystem server.
     monkeypatch.setattr(AsyncMCPManager, "connect_from_config", AsyncMock(return_value=0))
     monkeypatch.setattr(harness, "HARNESS_MODEL", MODEL)

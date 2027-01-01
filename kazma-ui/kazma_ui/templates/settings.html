@@ -4791,7 +4791,7 @@
                 <h4 style="margin:0 0 8px 0;">{{ t('settings.email_accounts_title') }}</h4>
                 <p style="font-size:0.85rem;color:var(--text-muted);margin:0 0 12px 0;">{{ t('settings.email_accounts_hint') }}</p>
                 {{ list_retry('emailAccounts', 'settings.email_accounts_load_failed', 'loadEmailAccounts') }}
-                <template x-for="a in otherEmailAccounts()" :key="a.alias">
+                <template x-for="a in otherEmailAccounts()" :key="a.source + a.alias">
                     <div class="email-account-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--border-subtle);">
                         <strong translate="no" style="min-width:7rem;" x-text="a.alias"></strong>
                         <span class="badge badge-neutral" translate="no" x-text="emailAccountKind(a.type)"></span>

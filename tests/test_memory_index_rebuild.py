@@ -54,7 +54,12 @@ def _copies(stamp="*") -> list[Path]:
 
 def _count(path, sql="SELECT COUNT(*) FROM beliefs WHERE predicate = 'likes'"):
     with closing(sqlite3.connect(path)) as conn:
-        return conn.execute(sql).fetchone()[0]
+        try:
+            return conn.execute(sql).fetchone()[0]
+        except sqlite3.DatabaseError as exc:
+            if sql != FOUND or "malformed" not in str(exc):
+                raise
+            return 0  # older versions of SQLite say that the index is damaged, newer ones find nothing
 
 
 def _damage(path, what: str, part: str = "docsize") -> None:
@@ -77,7 +82,7 @@ def _damage(path, what: str, part: str = "docsize") -> None:
 
 def test_a_damaged_index_is_rebuilt_and_the_next_copy_is_whole(nights):
     _damage(nights.live, "index")
-    assert _count(nights.live, FOUND) == 0  # search finds nothing, and no error says so
+    assert _count(nights.live, FOUND) == 0
     with nights.mp.context() as patch:
         patch.setattr(fts_health, "fts_drift_check", lambda conn: None)
         nights.run()
@@ -146,6 +151,8 @@ def test_what_sqlite_can_not_tell_is_no_damage():
         said = {"PRAGMA table_list": tables}.get
         return fts_health.condition(SimpleNamespace(execute=lambda sql: said(sql, [(answer,)] if "check" in sql else [])))
 
-    pytest.raises(sqlite3.OperationalError, look, "Tree 5 page 9: unable to get the page. error code=266")
-    pytest.raises(sqlite3.NotSupportedError, look, "malformed inverted index")  # before SQLite 3.37
+    with pytest.raises(sqlite3.OperationalError):
+        look("Tree 5 page 9: unable to get the page. error code=266")
+    with pytest.raises(sqlite3.NotSupportedError):  # before SQLite 3.37
+        look("malformed inverted index")
     assert look("unable to validate the inverted index", ("main", "beliefs_fts", "virtual")) == fts_health.WHOLE
