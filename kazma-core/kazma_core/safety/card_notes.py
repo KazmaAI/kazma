@@ -190,6 +190,13 @@ NOTE_TEXT: dict[str, dict[str, str]] = {
         "en": "Part of this request's text is missing here, so it can only be denied.",
         "ar": "جزء من نص هذا الطلب غير موجود هنا، فلا يمكن إلا رفضه.",
     },
+    # A command or code in which a mask covers more than a plain value (security.approval_args.covered_notes).
+    "hidden_with_key": {
+        "en": "Kazma cannot tell that what is hidden here is only a key or a password, so this card may not show all "
+              "that would run. Ask for it again with the key read by its name from the environment.",
+        "ar": "لا تستطيع كاظمه التأكد من أن المخفي هنا مفتاح أو كلمة سر فقط، فقد لا تعرض هذه البطاقة كل ما سيُنفَّذ. "
+              "اطلب الأمر من جديد على أن يُقرأ المفتاح باسمه من متغيرات البيئة.",
+    },
     "forget_not_shown": {
         "en": "Nothing was forgotten: this card's forms were not shown here. Answer it where every form it "
               "forgets is listed (the chat, a chat app, the terminal UI or kazma ask).",

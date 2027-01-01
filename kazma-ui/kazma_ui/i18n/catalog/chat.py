@@ -1623,6 +1623,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Part of this request's text is missing here, so it can only be denied.",
         "ar": "جزء من نص هذا الطلب غير موجود هنا، فلا يمكن إلا رفضه.",
     },
+    "chat.hitl_note_hidden_with_key": {
+        "en": "Kazma cannot tell that what is hidden here is only a key or a password, so this card may not show all that would run. Ask for it again with the key read by its name from the environment.",
+        "ar": "لا تستطيع كاظمه التأكد من أن المخفي هنا مفتاح أو كلمة سر فقط، فقد لا تعرض هذه البطاقة كل ما سيُنفَّذ. اطلب الأمر من جديد على أن يُقرأ المفتاح باسمه من متغيرات البيئة.",
+    },
     "chat.hitl_note_reason_of": {
         "ar": "{reason} ({tools})",
         "en": "{reason} ({tools})",

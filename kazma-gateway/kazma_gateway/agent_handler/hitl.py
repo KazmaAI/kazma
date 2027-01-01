@@ -660,16 +660,21 @@ def _decision_lines(request_id: str, *, approve: bool, why: str = "", lang: str 
 
 
 def _forget_card_refusal(payload: dict[str, Any], lang: str = BOTH) -> str:
-    """Why a chat app cannot take this card's approval, or "": a forget by
+    """Why a chat app cannot take this card's approval, or "": a card missing
+    any of its text (``card_notes.text_missing``) or hiding more than a secret
+    in any call or draft (``covered_notes``: judged on the calls, whatever
+    else the chat showed of them), or a forget by
     text whose chosen forms do not all fit the message (``card_notes.
     forget_card_fits``, measured in the card's language) -- a form it
     forgets is never left off its card. Said in *lang*: the card's on the
     card, the presser's to a press."""
-    from kazma_core.safety.card_notes import NOTE_TEXT, forget_card_fits
+    from kazma_core.safety.card_notes import NOTE_TEXT, forget_card_fits, text_missing
+    from kazma_core.security.approval_args import covered_notes
 
-    if forget_card_fits(payload.get("card_notes"), lang_of(payload)):
+    missing = text_missing(payload) or covered_notes(payload)
+    if not missing and forget_card_fits(payload.get("card_notes"), lang_of(payload)):
         return ""
-    words = NOTE_TEXT["forget_too_many"]
+    words = NOTE_TEXT["text_missing" if missing else "forget_too_many"]
     return say(lang, lambda each: words[each])
 
 
@@ -984,6 +989,8 @@ def _approval_prompt(
         _note_lines.extend(note_lines([{"code": "no_task_approval"}], lang))
     _always_said = _says_it_always_asks(payload)
     _forget_refused = _forget_card_refusal(payload, lang)
+    # Said once, where the card says why it offers Deny alone.
+    _note_lines = [line for line in _note_lines if line.removeprefix("⚠️ ") not in _forget_refused.splitlines()]
     proposal_lines = _proposal_lines(payload, tools, lang)
     if isinstance(tools, list) and len(tools) > 1:
         lines = [
@@ -1787,9 +1794,10 @@ async def _chat_approval_stopped(
     not all list is refused too: a form it forgets is never approved unseen.
     Said in *lang*, the presser's (``_presser_language``).
     """
-    refusal = _forget_card_refusal(pending, lang) if approved and isinstance(pending, dict) else ""
+    refusal = (await asyncio.to_thread(_forget_card_refusal, pending, lang)
+               if approved and isinstance(pending, dict) else "")
     if refusal:
-        logger.warning("[HITL] a forget by text with too many forms to show refused from chat thread=%s",
+        logger.warning("[HITL] a card not shown whole refused from chat thread=%s",
                        target_thread)
         await manager.send(OutboundMessage(
             target_id=_build_target_id(msg.platform, ctx), text=refusal,

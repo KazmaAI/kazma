@@ -32,7 +32,7 @@ CALLS = [
     ("send_message", {"text": "hi", "bot_token": SECRET}),
     ("shell_exec", {"command": "aws s3 ls", "aws_secret_access_key": SECRET}),
     ("vault_store", {"name": "my_key", "value": SECRET, "category": "general"}),
-    ("http_request", {"url": "https://api.example/x", "headers": {"X-Api": SECRET}}),
+    ("http_request", {"url": "https://api.example/x", "headers": {"X-Api-Key": SECRET}}),
     ("mcp__acme__run", {"config": {"nested": {"refresh_token": SECRET}}}),
     ("shell_exec", {"command": f"git clone https://user:{SECRET}@example.com/r.git"}),
 ]
