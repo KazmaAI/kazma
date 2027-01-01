@@ -65,7 +65,23 @@ class RetiredDefault:
     removed: bool = False
 
 
+#: The data folder as older kazma.yaml files wrote it. Compared with a stored text, never opened as a path.
+_FOLDER_IN_OLD_FILES = "kazma-data"
+
 RETIRED_DEFAULTS: tuple[RetiredDefault, ...] = (
+    RetiredDefault(
+        key="storage.engine", removed=True, old=("sqlite-vec", "sqlite"), since="2026-12-31",
+        why="the database backend determines where checkpoints go",
+    ),
+    RetiredDefault(
+        key="storage.path", removed=True, since="2026-12-31",
+        old=("data/kazma.db", "/".join((_FOLDER_IN_OLD_FILES, "checkpoints.db"))),
+        why="the agent reads storage.checkpoint_path for a custom SQLite file",
+    ),
+    RetiredDefault(
+        key="storage.vector_dim", removed=True, old=(1536, 384), since="2026-12-31",
+        why="the embedding model determines the vector size",
+    ),
     RetiredDefault(
         key="ui.title", removed=True, old=("Kazma Dashboard",), since="2026-12-28",
         why="the dashboard never used this title",
