@@ -211,8 +211,21 @@ _CONSTANT = re.compile(r"\*+|\d+|None|True|False|null|undefined|str|bytes|int|bo
 #: What a label is followed by that is surely no secret, so the card shows it: a value read from the environment by
 #: its name, and the first word of a block (``if not password:`` and ``raise`` on the next line).
 _NO_SECRET = re.compile(
-    r"""\w+\s*[=:]\s*os\.(?:getenv\(|environ\.get\(|environ\[)(['"])[A-Z][A-Z0-9_]{0,60}_(?:KEY|TOKEN|SECRET|PASS(?:WORD)?)"""
-    r"""\1(?:,|[)\]][)\]},;:]{0,8})|\w+:[^\S\n]*+\n\s*+(?:raise|return|pass|continue|break)""")
+    r"""\w+\s*[=:]\s*os\.(?:getenv\(|environ\.get\(|environ\[)(['"])(?:[A-Z][A-Z0-9_]{0,60}_(?:KEY|TOKEN|SECRET|PASS(?:WORD)?)|"""
+    r"""[A-Z]{1,20}(?:_[A-Z]{1,20}){0,5})\1(?:,|[)\]][)\]},;:]{0,8})|\w+:[^\S\n]*+\n\s*+(?:raise|return|pass|continue|break)""")
+#: The same in code, outside quotes. Names, numbers too short for a secret, nothing between quotes but a question to the
+#: person or a file's path:
+_CODE_WORDS = (r"""(?:(?:input|getpass)\(f?["'][^\W\d]*+[:?\u061F]?+(?:["']|\Z)|(?:open|Path)\((["'])(?:[\w.~-]{0,24}+/){0,12}+[\w.~-]{1,24}"""
+               r"""\.(?:txt|json|ya?ml|toml|ini|env|key|pem)\1|(?<!["'])(?:""|'')(?!["'])|\d{1,3}(?!\w)|[A-Za-z_]++(?!\d)|[][().,:;])""")
+#: a value that is a call, and a comparison;
+_CALL = re.compile(_LABEL_AND_SEPARATOR + r"""(?<==)(?:=|\s*+(?=(?:""|'')?[A-Za-z_.]++\()""" + _CODE_WORDS + "++)")
+#: and the next line after a condition, which may print a word.
+_CONDITION = re.compile(r"\b(?:if|elif|while)\b[^\n]*+\Z")
+_NEXT_LINE = re.compile(
+    _LABEL_AND_SEPARATOR + r"""(?<=:)[^\S\n]*+\n\s*+(?:print\(f?["'][^\W\d]*+[.!?\u061F]?+(?:["']\)?)?|""" + _CODE_WORDS + "++)")
+#: A hidden value in an address ends at ``&``: the parameters after it are shown.
+_PARAMETERS = re.compile(r"""[\w-]+=\*{4}((?:&[\w.-]+=[^\s&"']*+)++[])}"',;]*+)""")
+_ADDRESS = re.compile(r"""(?:(?<=["'])|(?<!\S)[^\s"'?:]*+://)[^\s"'?]*+\?[^\s"']*+\Z""")
 #: The marks after a value.
 _AFTER = re.compile(r"""(?<=\*{4})[])},;:&|\\'"]+""")
 _QUOTE_OR_COMMENT = re.compile(r"""\\.|['"\n]|(?<!\S)#""", re.DOTALL)
@@ -266,6 +279,23 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     return cut if plain else 0
 
 
+def _no_secret(text: str, start: int, end: int, opened: int, code: bool) -> str:
+    """What a card shows for a hidden ``text[start:end]`` that surely holds no secret, or none beside a mask; "" for any
+    other."""
+    from kazma_core.security.url_credentials import URL_PASSWORD_MASK, mask_urls_in_text
+
+    hit = text[start:end]
+    if _NO_SECRET.fullmatch(hit):
+        return hit
+    if code and opened < 0 and (_CALL.fullmatch(hit) or _NEXT_LINE.fullmatch(hit)
+                                and _CONDITION.search(text, max(0, start - 200), start)):
+        return hit
+    after = _PARAMETERS.fullmatch(hit)
+    if after and _ADDRESS.search(text, max(0, start - 200), start) and mask_urls_in_text(after[1]) == after[1]:
+        return URL_PASSWORD_MASK + after[1]
+    return ""
+
+
 def _shown(text: str, code: bool, covered: list[str]) -> str:
     """What a card shows of a command, code or draft. One whose mask would cover more than a plain value is shown as
     every other masked text, and is added to *covered*."""
@@ -282,8 +312,8 @@ def _shown(text: str, code: bool, covered: list[str]) -> str:
         if seen[0] is not text or seen[1] > start:
             seen = (text, 0, -1)
         seen = (text, *_quote_at(text, seen[1], start, seen[2], code))
-        if _NO_SECRET.fullmatch(text, start, end):
-            words.append(text[start:end])
+        if kept := _no_secret(text, start, end, seen[2], code):
+            words.append(kept)
             return f"{URL_PASSWORD_MASK}\ufdd0{len(words) - 1}\ufdd0"
         if cut := _plain_value(text, start, end, seen[2], code):
             return URL_PASSWORD_MASK + text[cut:end]
@@ -371,17 +401,21 @@ def _walk(node: Any, depth: int, covered: list[str], runs: str) -> Any:
 
 
 def _runs(tool: Any) -> str:
-    """``command`` for a tool that runs one, and for a tool Kazma does not know: it may run any of its arguments."""
+    """``command`` for a tool that runs one, for a tool Kazma does not know (it may run any of its arguments), and for
+    one that publishes a draft, whose words are what is approved."""
+    from kazma_core.safety.commitment.proposals import is_proposal_tool
     from kazma_core.safety.side_effects import EffectKind, get_effect_profile
 
     profile = get_effect_profile(str(tool or "").strip())
-    return "command" if profile.effect is EffectKind.EXEC or not profile.registered else ""
+    return "command" if profile.effect is EffectKind.EXEC or not profile.registered or is_proposal_tool(tool) else ""
 
 
 def covered_notes(card: Any) -> list[dict[str, Any]]:
     """The notes (``safety.card_notes``) of an approval *card* (its payload) where a mask hides more than a secret in
-    any of its calls, or in a draft it publishes: it can only be denied, however much of it was shown elsewhere.
-    [] for any other card. Blocking on a long text."""
+    any of its calls, or in a draft it publishes, or where it names a draft by its number alone: it can only be denied,
+    however much of it was shown elsewhere. [] for any other card. Blocking on a long text."""
+    from kazma_core.safety.commitment.proposals import is_proposal_tool
+
     covered: list[str] = []
     for call in (card, *(card.get("tools") or ())) if isinstance(card, dict) else ():
         call = call if isinstance(call, dict) else {}
@@ -390,6 +424,9 @@ def covered_notes(card: Any) -> list[dict[str, Any]]:
             with suppress(ValueError):
                 args = json.loads(args)
         _walk(args, 0, covered, _runs(call.get("name") or call.get("tool")))
+        if (is_proposal_tool(call.get("name") or call.get("tool")) and isinstance(args, dict) and args.get("proposal_id")
+                and not (args.get("text") or call.get("proposal") or call.get("tools"))):
+            covered.append(HIDDEN)
         proposal = call.get("proposal")
         for draft in (proposal.get("items") or ()) if isinstance(proposal, dict) else ():
             _shown(str(draft.get("text") if isinstance(draft, dict) else draft), False, covered)
