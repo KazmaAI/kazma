@@ -10,7 +10,7 @@ import sqlite3
 import time
 from typing import Any
 
-from kazma_core.agent import approval_stop
+from kazma_core.agent import approval_stop, made_files
 from kazma_core.agent.effect_journal import EffectUncertain, execute_effect
 from kazma_core.agent.raw_document_guard import raw_document_refusal
 from kazma_core.agent.graph_helpers import (
@@ -1593,6 +1593,7 @@ async def tool_worker_node(
         # The person's answers for this step's calls whose effect is unknown
         # (agent.unknown_outcome): the turn ends on them, one per call.
         _unknown_answers: list[str] = []
+        _wrote: set[str] = set()  # The files this step's calls wrote.
 
         async def _exec_one(tc: PendingToolCall, *, human: bool = False) -> ToolResult:
             start = time.monotonic()
@@ -1683,6 +1684,7 @@ async def tool_worker_node(
                 )
             except Exception:
                 _activity = None
+            _made = made_files.start_notes()
             try:
                 from kazma_core.agent.supervisor_watchdog import heartbeat_ticker
                 from kazma_core.agent.tool_registry import _graph_hitl_gate_ctx, call_authority
@@ -1857,6 +1859,10 @@ async def tool_worker_node(
                 is_error=result.get("is_error", False),
                 duration_ms=duration_ms,
             )
+            if _made:
+                _wrote.update(note["path"] for note in _made if note["how"] == "written")
+                final["made_files"] = [{**note, "turn": str(state.get("turn_uid") or "")} for note in _made]
+                final["content"] += await asyncio.to_thread(made_files.result_line, state, _made, content, len(_wrote))
             for flag in ("refused", "known_effect_error", "effect_uncertain", "not_run"):
                 if result.get(flag):
                     final[flag] = True
@@ -2169,12 +2175,14 @@ async def tool_worker_node(
             # command run and what a forget by text forgets.
             from kazma_core.safety.card_notes import card_language, reason_notes
             from kazma_core.safety.git_repo_programs import git_card_note
+            from kazma_core.security.approval_args import mask_notes
 
             _unexplained = [str(tc.get("name") or "") for tc in danger_tools if not _why.get(str(tc.get("id") or ""))]
             if _unexplained:
                 logger.error("[ToolWorker] the card holds calls with no reason to show: %s", _unexplained)
             _card_notes: list[dict[str, Any]] = reason_notes(
                 [(str(tc.get("name") or ""), _why.get(str(tc.get("id") or ""), [])) for tc in danger_tools])
+            _card_notes += await asyncio.to_thread(mask_notes, {"tools": tools_payload})
             if any(_print_notice(tc) for tc in danger_tools):
                 _card_notes.append({"code": "print_limits"})
             if any(id(tc) in _outside for tc in danger_tools):
@@ -2667,6 +2675,7 @@ async def tool_worker_node(
             "tool_calls_pending": [],  # all consumed
             "tool_calls_done": list(results),
             "tool_results": cumulative,
+            "turn_wrote": {"turn": state.get("turn_uid"), "files": made_files.written(state) + len(_wrote)},
             "task_proofs": proofs,
             "consecutive_tool_failures": consecutive_failures,
             "circuit_breaker_tripped": breaker_tripped_now,

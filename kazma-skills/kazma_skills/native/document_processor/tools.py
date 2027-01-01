@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from kazma_core.agent.made_files import note_made
 from kazma_core.agent.tool_registry import _workspace_scope_error
 from kazma_core.documents.errors import DocumentParseError
 from kazma_core.documents.payloads import Slide
@@ -98,7 +99,7 @@ def _not_produced(result: Any, label: str) -> str:
     return f"Error: no {label} was written: {result.message} ({result.code}); {then}."
 
 
-async def _artifact_output(result: Any, label: str) -> str:
+async def _artifact_output(result: Any, label: str, how: str = "written") -> str:
     if not result.ok:
         raise KnownEffectError(_not_produced(result, label))
     from kazma_core.safety.file_task import produced
@@ -106,6 +107,7 @@ async def _artifact_output(result: Any, label: str) -> str:
     artifact = result.data
     await produced(artifact, _doc_dir())
     path = artifact.export_path if artifact is not None else None
+    await asyncio.to_thread(note_made, path, how)
     warnings = (
         "\n" + "\n".join(f"  Warning: {item}" for item in result.warnings)
         if result.warnings
@@ -383,4 +385,4 @@ async def generate_pptx(title: str, slides: list[Slide]) -> str:
         )
         if not result.ok:
             result = dataclasses.replace(result, message=images.explain(result.message))
-    return await _artifact_output(result, "PowerPoint")
+    return await _artifact_output(result, "PowerPoint", "finished")

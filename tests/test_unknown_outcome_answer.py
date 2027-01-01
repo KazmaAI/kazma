@@ -320,6 +320,7 @@ DECLARED = {
     "kazma-core/kazma_core/safety/github_follow.py:_begin_sync": "a follow's receipt: the act is settled by "
     "reading the account's state (section 30 G), never sent again blind",
     "kazma-core/kazma_core/safety/github_follow.py:_finish_sync": "a follow's receipt, as above",
+    "kazma-core/kazma_core/agent/made_files.py:_put": "the answer's own line says to check the chat before asking again",
 }
 
 
