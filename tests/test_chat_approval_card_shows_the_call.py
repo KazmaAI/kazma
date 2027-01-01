@@ -72,6 +72,8 @@ CARDS = {
                       [NAMED, *SHOWN]),
     "a file with odd line ends": ({"tool": "file_write", "args": {"path": "run.sh", "content": "\n".join(ODD)}}, ODD_SHOWN),
     "a file added to": ({"tool": "file_append", "args": {"path": "run.sh", "content": "\r\n".join(ODD)}}, ODD_SHOWN),
+    "a file with both line ends": ({"tool": "file_write", "args": {"path": "run.sh", "content": "echo \\\r\necho a\necho b\r\n"}},
+                                   ["echo \\⟨U+000D⟩\necho a\necho b⟨U+000D⟩"]),
     "a changed place": ({"tool": "file_apply_patch", "args": {
         "path": "run.sh", "old_string": ODD[0], "new_string": "\n".join(ODD[1:])}},
                         ["- " + ODD_SHOWN[0], *("+ " + line for line in ODD_SHOWN[1:])]),
@@ -274,6 +276,24 @@ def test_a_workers_name_task_and_output_make_no_link_and_no_ping(apps, app):
         assert not re.findall(arrive.LIVE[app], text), f"{app} draws a worker's words as a link, a ping or hidden"
 
 
-@pytest.mark.parametrize("text", ["", "\n", "a", "a\n", "a\n\n", "\n a \n", "a\r\nb\r\n", "a\n\r\nb"])
+@pytest.mark.parametrize("text", ["", "\n", "a", "a\n", "a\n\n", "\n a \n", "a\r\nb\r\n"])
 def test_ordinary_text_has_the_lines_it_always_had(text: str) -> None:
     assert hitl._written_lines(text) == text.splitlines()
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("text, shown, windows", [
+    ("a\r\nb\r\n", "a\nb", True), ("echo \\\r\necho b\r\nc", "echo \\⟨U+000D⟩\necho b\nc", True),  # a shell reads a CR after \ as a character
+    ("a\r\n\nb\r\n", "a⟨U+000D⟩\n\nb⟨U+000D⟩", False), ("a\r\nb\n", "a⟨U+000D⟩\nb", False),
+    ("a \\\nb\r", "a \\\nb⟨U+000D⟩", False), ("a", "a", False)])
+def test_a_card_says_where_a_text_has_windows_line_ends(text: str, shown: str, windows: bool, lang: str) -> None:
+    said = hitl.say_key("gateway.hitl.windows_line_ends", lang)
+    for tool, args, sign in (("file_write", {"content": text}, ""), ("file_apply_patch", {"patch": text}, ""),
+                             ("file_apply_patch", {"old_string": "", "new_string": text}, "+ ")):
+        card = hitl._format_args_for_approval(tool, {"path": "run.sh", **args}, lang=lang)
+        assert ("\n" + "\n".join(sign + line for line in shown.split("\n")) in card, card.count(said)) == (True, int(windows)), card
+
+
+def test_a_change_of_the_line_ends_is_seen() -> None:
+    card = hitl._format_args_for_approval("file_apply_patch", {"path": "a", "old_string": "a\r\nb", "new_string": "a\nb"})
+    assert "\n- a⟨U+000D⟩\n- b\n+ a\n+ b" in card and hitl.say_key("chat.hitl_hidden_marks", "en") in card
