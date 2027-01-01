@@ -29,13 +29,15 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from kazma_core.config_store import get_config_store
-from kazma_core.security import platform_rbac, second_factor, totp
+from kazma_core.security import platform_rbac, second_factor
 from kazma_core.spaces import emails, identity, invitations, people, scope
 from kazma_core.spaces.scope import OWNER_ACCOUNT_ID
 from kazma_ui import invitation_mail, member_gate
 from kazma_ui.routes_direct import auth as login_routes
 
 from tests._secured_app import SECRET, secured_app
+from tests._totp_clock import code as _code
+from tests._totp_clock import freeze, next_step
 
 pytestmark = pytest.mark.real_sign_in
 
@@ -95,6 +97,7 @@ def told(monkeypatch):
 def app(monkeypatch):
     from kazma_ui import rate_limit
 
+    freeze(monkeypatch)
     rate_limit.clear()
     built = secured_app(monkeypatch)
     monkeypatch.setattr(scope, "_enforced", True)
@@ -130,10 +133,6 @@ def _invite(admin: TestClient, **body: Any) -> Any:
 def _accept(app: Any, token: str, name: str = "sara", address: str = "192.0.2.50") -> tuple[TestClient, Any]:
     guest = _client(app, address)
     return guest, guest.post("/api/invitations/accept", json={"token": token, "name": name, "password": PASSWORD})
-
-
-def _code(secret: str, offset: int = 0) -> str:
-    return totp._code_at(secret, int(time.time() // totp.PERIOD) + offset)
 
 
 def _set_up(client: TestClient, password: str = PASSWORD) -> str:
@@ -462,12 +461,13 @@ def test_a_chosen_name_is_never_an_address(app, admin) -> None:
     assert _accept(app, token, "huda")[1].status_code == 200, "the control: a name"
 
 
-def test_a_link_is_used_once_and_a_revoked_one_never(app, admin, mailbox) -> None:
+def test_a_link_is_used_once_and_a_revoked_one_never(app, admin, mailbox, monkeypatch) -> None:
     made = _invite(admin).json()
     assert admin.post(f"/api/people/invitations/{made['invitation']['id']}/revoke").status_code == 200
     for token in (mailbox.token(), made["path"].split("#")[1]):
         assert _accept(app, token)[1].status_code == 410
     assert EMAIL not in repr(get_config_store().get(invitations.INVITATIONS_KEY)), "a revoked one keeps the address"
+    next_step(monkeypatch)  # the list orders invitations by creation time, newest first
     _invite(admin)
     assert _accept(app, mailbox.token())[1].status_code == 200
     assert _accept(app, mailbox.token(), "someone-else")[1].status_code == 410
@@ -591,7 +591,7 @@ def closed(monkeypatch):
     stop()
 
 
-def test_a_reset_signs_the_lost_phone_out(app, admin, mailbox, closed) -> None:
+def test_a_reset_signs_the_lost_phone_out(app, admin, mailbox, closed, monkeypatch) -> None:
     """The phone that was lost is still signed in. The reset ends that, and
     its live connections, so whoever holds it is not handed the setup page."""
     phone = _joined(app, admin, mailbox)
@@ -603,6 +603,7 @@ def test_a_reset_signs_the_lost_phone_out(app, admin, mailbox, closed) -> None:
     assert phone.get("/api/account/notices").status_code == 401, "the lost phone stayed signed in"
     assert (person, False) in closed, "its live connections stayed open"
     # The person signs in with their password, and sets one up.
+    next_step(monkeypatch)  # the new sign-in must be strictly after the reset
     back = _client(app, "192.0.2.70")
     assert back.post("/api/auth/login", json={"username": "sara", "password": PASSWORD}).status_code == 200
     assert _enrols(back), "the person cannot set up a new one"
@@ -636,11 +637,12 @@ def test_turning_it_off_for_a_new_phone_ends_the_old_one(app, admin, mailbox, mo
     sets the next one up, and the old phone does not."""
     laptop = _joined(app, admin, mailbox)
     secret = _set_up(laptop)
-    phone = _signed_in(app, "192.0.2.71", _code(secret, 1))
+    code = _code(secret, 1)
+    phone = _signed_in(app, "192.0.2.71", code)
     monkeypatch.setattr(second_factor, "_last_step", lambda account_id: 0)  # the same step's code again
     with monkeypatch.context() as patch:
         _keeps_every_session(patch)
-        off = laptop.post("/api/account/second-factor/off", json={"code": _code(secret, 1)})
+        off = laptop.post("/api/account/second-factor/off", json={"code": code})
         assert off.status_code == 200, off.text
     assert not _enrols(phone), "an old session set up the next second factor"
     assert _enrols(laptop), "the device that gave the code cannot go on"
@@ -744,7 +746,7 @@ def test_one_with_no_password_of_their_own_is_told_why(app) -> None:
 
 
 @pytest.mark.real_features
-def test_a_reset_for_a_lost_phone_can_switch_their_chat_apps_off(app, admin, mailbox) -> None:
+def test_a_reset_for_a_lost_phone_can_switch_their_chat_apps_off(app, admin, mailbox, monkeypatch) -> None:
     """The lost phone may still have their chat app, linked and answering.
     Ticked, the reset switches Chat apps off, recorded as the reset's, and
     they are told; nothing switches it on again by itself."""
@@ -758,6 +760,7 @@ def test_a_reset_for_a_lost_phone_can_switch_their_chat_apps_off(app, admin, mai
     assert not features.chat_apps_on(identity.read_registry(), person), "their chat apps go on answering"
     events = [e for e in identity.read_registry()["events"] if e.get("account") == person][-3:]
     assert any(e["kind"] == "chat_apps_paused" and e.get("detail") == "second_factor_reset" for e in events)
+    next_step(monkeypatch)  # sign in after the reset
     back = _signed_in(app, "192.0.2.75", "")
     secret = _set_up(back)
     told = [n["kind"] for n in back.get("/api/account/notices").json()["notices"]]

@@ -140,6 +140,30 @@ def test_a_plan_stays_when_no_visit_has_a_day(db, monkeypatch, question):
     assert "1" in [h.id for h in ask(db, question, monkeypatch, 1).beliefs]
 
 
+@pytest.mark.parametrize(("repeat", "long"), [(True, False), (False, True), (True, True)])
+def test_visits_and_hidden_characters_count_separately(db, monkeypatch, repeat, long):
+    from kazma_core.memory.episode_text import display_parts, more_note
+
+    place = "Rome" + (" near the river" * 50 if long else "")
+    visit(db, 1, "2026-11-13", place=place)
+    if repeat:
+        visit(db, 2, "2026-08-02", place=place)
+    result = ask(db, LATEST[0][0], monkeypatch, 1)
+    [hit] = result.beliefs
+    # Supply the bounded preview a long text uses, retaining recall's actual event count.
+    shown, hidden = display_parts(hit.content, "", one_max=100)
+    assert bool(hidden) == long
+    if hidden:
+        hit.metadata.update(display=shown, more=hidden)
+    block = recall.format_recall_block(result)
+    line = next(line for line in block.splitlines() if "user visited Rome" in line)
+    assert line.count(", and 1 more") == int(repeat)
+    assert line.count(" more]") == int(repeat)
+    assert line.count("not shown") == int(long)
+    if hidden:
+        assert line.endswith(more_note(hidden, hit.id, shown))
+
+
 def test_only_dated_visits_count(db, monkeypatch):
     for i, day in enumerate(["2026-02-30", "", "2026-11-13", "2026-08-02"]):
         visit(db, i, day)
@@ -202,7 +226,7 @@ def test_limit_before_filtering_by_place(db, monkeypatch, mixed):
     seed = recall._OCCASIONS_READ
     result = ask(db, FIRST[0][1], monkeypatch, seed)
     assert result.beliefs[0].id == "1"
-    assert result.beliefs[0].metadata["more"] == seed - 1 - int(mixed)
+    assert result.beliefs[0].metadata["more_events"] == seed - 1 - int(mixed)
     assert "possibly earlier" in recall.format_recall_block(result)
     assert "possibly earlier" not in recall.format_recall_block(ask(db, LATEST[1][0], monkeypatch, seed))
 
@@ -221,7 +245,7 @@ def test_first_in_period(db, monkeypatch):
         visit(db, i, day)
     result = ask(db, "When did I first visit Rome in 2026?", monkeypatch, 2)
     assert [h.id for h in result.beliefs] == ["1"]
-    assert result.beliefs[0].metadata["more"] == 1
+    assert result.beliefs[0].metadata["more_events"] == 1
 
 
 @pytest.mark.parametrize("start,label", [

@@ -128,6 +128,71 @@ async def _undo(graph, config) -> None:
     await forget.rewind_memory(THREAD, before, after)
 
 
+@pytest.mark.parametrize(("chat", "steps"), [
+    ("one two", [(A2, 2, [A1])]),
+    ("one long two", [(A2, 3, [A1]), ("Done.", 2, [A1]), (A1, 1, [])]),
+    ("one long", [("Done.", 2, [A1])]),
+    ("one arabic", [("تم.", 2, [A1])]),
+    ("one long arabic long", [("Done.", 4, [A1]), ("تم.", 3, [A1]), ("Done.", 2, [A1])]),
+    ("long", [("Done.", 1, [])]),
+    ("arabic one", [(A1, 2, []), ("تم.", 1, [])]),
+    ("steered long", [("Done.", 3, [A1]), (A1, 1, [])]),
+    ("one steered_two", [(A2, 2, [A1])]),
+    ("one long steered_two", [(A2, 3, [A1]), ("Done.", 2, [A1])]),
+    ("one hard", [(A2, 2, [A1])]),
+    ("one arabic hard", [(A2, 3, [A1])]),
+    ("one continued", [(A2, 2, [A1])]),
+    ("one long continued", [(A2, 3, [A1])]),
+    ("one checked", [(A2, 2, [A1])]),
+    ("one long checked", [(A2, 3, [A1])]),
+    ("one tools", [(A2, 2, [A1])]),
+    ("one long tools", [(A2, 3, [A1])]),
+    ("old long old_two", [(A2, 3, [A1]), ("Done.", 2, [A1]), (A1, 1, [])]),
+    ("one edit", [("Done.", 2, [A1])]),
+])
+def test_answer_turn(mem, chat, steps):
+    from kazma_core.agent.plan_fence import AUTO_CONTINUE_PROMPT
+    from kazma_core.agent.rewind import drop_last_answer, replace_last_answer, turn_of_answer
+    from kazma_core.agent.steer import soft_steer_note
+    from kazma_core.memory.dual_write import mirror_episode
+
+    commands = {"long": ("/long on", "Done."), "edit": ("/long on", "Done."), "arabic": ("/طويل", "تم.")}
+    extra = {"steered": soft_steer_note("today"), "steered_two": "/steer today", "hard": "/steer! اليوم",
+             "continued": AUTO_CONTINUE_PROMPT, "checked": "[KAZMA_CHECK] check the result"}
+    messages = []
+    turn = 0
+    for part in chat.split():
+        turn += 1
+        if part in commands:
+            q, a = commands[part]
+            messages.append({"role": "user", "content": q})
+        else:
+            q, a = (Q1, A1) if part in ("one", "steered", "old") else (Q2, A2)
+            meta = {} if part.startswith("old") else {"turn_uid": f"question-{turn}"}
+            messages.append({"role": "user", "content": q, **meta})
+            assert mirror_episode(session_id=THREAD, turn_number=turn, user_text=q, assistant_text=a, metadata=meta)
+            if part in extra:
+                messages.append({"role": "user", "content": extra[part]})
+                turn += 1
+            if part == "tools":
+                messages.extend([{"role": "assistant", "tool_calls": [{"id": "lookup"}]},
+                                 {"role": "tool", "content": "found"}])
+        messages.append({"role": "assistant", "content": a})
+
+    for answer, expected, kept in steps:
+        edited, at = replace_last_answer(messages, "Updated")
+        assert at is not None and messages[at]["content"] == answer
+        after = edited if chat.endswith("edit") else drop_last_answer(messages)
+        assert after is not None and messages[at] not in after[at:]
+        start = turn_of_answer(messages, at)
+        assert asyncio.run(forget.rewind_memory(THREAD, messages, after, from_turn=start))["ok"]
+        live = mem.db.execute("SELECT assistant_text FROM episodes WHERE session_id=? AND tier!='forgotten' "
+                              "ORDER BY turn_number", (THREAD,))
+        assert [row[0] for row in live] == kept
+        assert start == expected
+        messages = after
+
+
 def test_undo_takes_the_answer_back_from_memory(mem):
     _remember_both_turns(mem)
     assert _recall_holds_turn_two(mem)  # before
