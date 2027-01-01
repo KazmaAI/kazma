@@ -65,6 +65,8 @@ def _damage(path, what: str, part: str = "docsize") -> None:
         if what == "shared":  # and a table of the index begins at the facts' own page
             conn.execute("PRAGMA writable_schema = ON")
             conn.execute("UPDATE sqlite_master SET rootpage = ? WHERE name = ?", (pages["beliefs"], f"beliefs_fts_{part}"))
+        if what == "version":
+            conn.execute("UPDATE beliefs_fts_config SET v = 99 WHERE k = 'version'")
         conn.commit()
         assert conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
     if page := {"facts": pages["beliefs"], "index page": pages["beliefs_fts_data"], "header": 1}.get(what):
@@ -85,6 +87,13 @@ def test_a_damaged_index_is_rebuilt_and_the_next_copy_is_whole(nights):
     nights.run()
     assert _count(nights.live, FOUND) == FACTS and nights.run() == "completed"
     assert _count(_copies()[0], FOUND) == FACTS
+
+
+@pytest.mark.parametrize("what", ["index page", "version"])
+def test_an_index_that_can_not_be_rebuilt_is_tried_again(nights, what):
+    _damage(nights.live, what)
+    nights.run()
+    assert fts_health._damaged == {"beliefs_fts"} and _count(nights.live) == FACTS
 
 
 @pytest.mark.parametrize("part", ["docsize", "data", "idx"])

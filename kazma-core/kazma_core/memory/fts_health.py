@@ -27,7 +27,8 @@ def complaints(conn: sqlite3.Connection, what: str) -> list[str]:
     try:
         said = [str(row[0]) for row in conn.execute(f"PRAGMA quick_check{what}") if row[0] != "ok"]
     except sqlite3.DatabaseError as exc:
-        if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_CORRUPT:
+        # A damaged index can also say that it has an unknown version: no error code tells that.
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_CORRUPT and "fts5 file format" not in str(exc):
             raise
         return [str(exc)]
     if any("unable to get the page" in line or "failed to get page" in line for line in said):
