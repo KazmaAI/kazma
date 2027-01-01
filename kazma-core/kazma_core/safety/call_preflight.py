@@ -131,7 +131,7 @@ def _connection_refusal(name: str, args: dict[str, Any]) -> str | None:
     except ImportError:
         return None
     try:
-        router.get_backend(str(args.get("provider") or "auto"), str(args.get("account") or "").strip() or None)
+        router.select_backend(str(args.get("provider") or "auto"), str(args.get("account") or "").strip() or None)
     except missing as exc:
         return exc.hint
     except (ValueError, TypeError, OSError, RuntimeError, sqlite3.Error):  # a setting that can't be read: the tool says which

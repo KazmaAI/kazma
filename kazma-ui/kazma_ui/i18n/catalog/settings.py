@@ -1831,8 +1831,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Always available",
     },
     "settings.email_auto_hint": {
-        "ar": "تستخدم الدردشة صندوق بريدك الافتراضي إن حدّدته، وتخبرك إن لم يكن متصلًا. ودون افتراضي تستخدم أول حساب متصل، وإن لم يتصل أي حساب فستخبرك كاظمه بذلك. تظهر بادئة الوضع في الرد.",
-        "en": "Chat uses your default mailbox if you set one, and says so if it isn't connected. Without a default it uses the first connected account; with none connected Kazma says so. Banner shows [sandbox|gmail|gmail_pop|microsoft_graph|microsoft_imap|imap|pop] mode.",
+        "ar": "إذا حدّدت صندوق بريد افتراضيًا، تستخدمه كاظمه وتخبرك إن لم يكن متصلًا. وإلا تستخدم أول حساب متصل. وإذا لم تربط أي حساب، تخبرك بذلك دون طلب موافقتك. ولا تستخدم البريد التجريبي إلا إذا طلبته بالاسم أو جعلته الافتراضي.",
+        "en": "If you set a default mailbox, Kazma uses it and tells you if it isn't connected. Otherwise, Kazma uses the first connected account. If you haven't connected one, Kazma tells you without asking for approval. Kazma uses the practice mailbox only if you ask for it by name or make it the default.",
     },
     "settings.calendar_active": {
         "ar": "المزوّد النشط",
@@ -1843,8 +1843,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Connect Google Calendar",
     },
     "settings.calendar_desc": {
-        "ar": "تستخدم مهارة التقويم (list_events / create_event) تقويمك الحقيقي عند الاتصال؛ وإن لم يتصل أي تقويم فستخبرك كاظمه بذلك.",
-        "en": "The calendar skill (list_events / create_event) uses your real calendar when connected; with none connected Kazma says so.",
+        "ar": "إذا حدّدت تقويمًا افتراضيًا، تستخدمه كاظمه وتخبرك إن لم يكن متصلًا. وإلا تستخدم أول تقويم متصل وتخبرك إن لم تربط أي تقويم. ولا تستخدم التقويم التجريبي إلا إذا طلبته بالاسم أو جعلته الافتراضي. تبقى المواعيد التجريبية في هذه النسخة من كاظمه ولا يُدعى إليها أحد.",
+        "en": "If you set a default calendar, Kazma uses it and tells you if it isn't connected. Otherwise, Kazma uses the first connected calendar and tells you if none is connected. Kazma uses the practice calendar only if you ask for it by name or make it the default. Practice events stay in this Kazma and nobody is invited.",
     },
     "settings.calendar_disconnect_confirm": {
         "ar": "فصل تقويم Google؟ تتوقف كاظمه عن قراءته وتعديله حتى تربطه من هنا مرة أخرى. يبقى Gmail مربوطًا.",
@@ -2059,8 +2059,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Sandbox",
     },
     "settings.email_sandbox_desc": {
-        "ar": "صندوق بريد تجريبي على هذا الجهاز لا يصل إلى أحد. تستخدمه كاظمه فقط عندما تطلبه بالاسم.",
-        "en": "A practice mailbox on this computer that reaches nobody. Kazma uses it only when you ask for it by name.",
+        "ar": "صندوق بريد تجريبي على هذا الجهاز. لا تصل رسائله إلى أحد.",
+        "en": "A practice mailbox on this computer. Its messages reach nobody.",
     },
     "settings.email_sandbox_try": {
         "ar": "جرّب في الدردشة: «اعرض بريدي التجريبي».",

@@ -24,7 +24,7 @@ def no_mail(tmp_path, monkeypatch):
     """Nothing connected: no EMAIL_* variables, an empty vault."""
     monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
     for key in list(os.environ):
-        if key.startswith("EMAIL_"):
+        if key.startswith("EMAIL_") or key == "MICROSOFT_GRAPH_TOKEN":
             monkeypatch.delenv(key, raising=False)
     import kazma_skills.native.email_manager.credentials as creds
     import kazma_skills.native.email_manager.router as router
@@ -32,6 +32,55 @@ def no_mail(tmp_path, monkeypatch):
     monkeypatch.setattr(creds, "vault_retrieve", lambda name: "")
     monkeypatch.setattr(router, "vault_retrieve", lambda name: "")
     return router
+
+
+@pytest.mark.parametrize("args", [{"provider": "sandbox"}, {}, {"account": "demo"}, {"provider": "demo"}])
+async def test_practice_mail_opens_only_at_execution(no_mail, monkeypatch, tmp_path, args):
+    from kazma_core.safety.call_preflight import call_refusal
+    from kazma_skills.native.email_manager.backends import sandbox
+
+    db = tmp_path / "practice.db"
+    monkeypatch.setattr(sandbox, "_default_db_path", lambda: db)
+    monkeypatch.setenv("EMAIL_ACCOUNTS", "demo")
+    monkeypatch.setenv("EMAIL_ACCOUNT_DEMO_TYPE", "sandbox")
+    if not args:
+        monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "sandbox")
+    assert await call_refusal("email_send", {**_ARGS["email_send"], **args}) is None
+    assert not db.exists()
+    assert no_mail.get_backend(**args).name == "sandbox" and db.is_file()
+
+
+async def test_pasted_text_needs_no_mailbox(no_mail, monkeypatch):
+    from unittest.mock import AsyncMock
+    from kazma_skills.native.email_manager import tools
+
+    analyze = AsyncMock(return_value={"summary": "Done"})
+    monkeypatch.setattr(tools, "analyze_email_text", analyze)
+    assert (await tools.email_analyze(raw_text="مرحبا")).startswith("[pasted text mode]")
+    assert analyze.await_args.kwargs["body"] == "مرحبا"
+    assert "Unknown email provider" in await answer(tools.email_analyze(raw_text="Hi", provider="gmial"))
+    assert no_mail.EMAIL_NOT_CONNECTED in await answer(tools.email_analyze(message_id="m1"))
+    analyze.assert_awaited_once()
+
+
+def test_graph_token_alone_selects_microsoft(no_mail, monkeypatch):
+    from kazma_skills.native.email_manager.credentials import status_summary
+
+    monkeypatch.setenv("MICROSOFT_GRAPH_TOKEN", "demo")
+    assert no_mail.detect_available_provider() == "microsoft"
+    assert no_mail.get_backend().access_token == "demo" and status_summary()["microsoft_oauth"]
+
+
+def test_auto_skips_incomplete_alias_or_explains_it(no_mail, monkeypatch):
+    monkeypatch.setenv("EMAIL_ACCOUNTS", "bad,good")
+    for key, value in (("BAD_TYPE", "gmail"), ("BAD_PASSWORD", "pw"), ("GOOD_TYPE", "imap"),
+                       ("GOOD_ADDRESS", "g@example.org"), ("GOOD_PASSWORD", "pw")):
+        monkeypatch.setenv("EMAIL_ACCOUNT_" + key, value)
+    monkeypatch.setenv("EMAIL_ACCOUNT_GOOD_IMAP_HOST", "imap.example.org")
+    assert no_mail.get_backend().name == "imap:good"
+    monkeypatch.delenv("EMAIL_ACCOUNT_GOOD_IMAP_HOST")
+    with pytest.raises(no_mail.EmailNotConnectedError, match="'bad'.*missing address\\."):
+        no_mail.get_backend()
 
 
 @pytest.mark.parametrize("provider", ["gmail", "microsoft", "outlook", "imap", "pop"])
@@ -115,8 +164,8 @@ async def test_all_six_tools_honor_default_provider_and_named_provider_wins(no_m
     async def _fake_analyze(**_kw):
         return {"summary": "s", "sentiment": "neutral", "security": {"risk_level": "low"}, "action_items": []}
 
-    monkeypatch.setattr(no_mail, "_gmail_backend", lambda: _Fake("gmail-fake"))
-    monkeypatch.setattr(no_mail, "_microsoft_backend", lambda: _Fake("ms-fake"))
+    monkeypatch.setattr(no_mail, "_gmail_backend", lambda: lambda: _Fake("gmail-fake"))
+    monkeypatch.setattr(no_mail, "_microsoft_backend", lambda: lambda: _Fake("ms-fake"))
     monkeypatch.setattr(tools, "analyze_email_text", _fake_analyze)
     monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "microsoft")
     for name in ("email_list", "email_get", "email_send", "email_delete", "email_categorize", "email_analyze"):

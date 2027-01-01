@@ -15,6 +15,23 @@ import pytest
 from tests._tool_answer import answer
 
 
+def test_practice_guidance_and_disconnected_labels():
+    from pathlib import Path
+    from kazma_skills.native.calendar import router, tools
+    from kazma_skills.native.email_manager.backends.sandbox import _seed_path
+    from kazma_ui.i18n.catalog.settings import TRANSLATIONS
+
+    template = (Path(__file__).parents[1] / "kazma-ui/kazma_ui/templates/settings.html").read_text("utf-8")
+    for status in ("emailStatus", "calendarStatus"):
+        line = next(line for line in template.splitlines() if f"{status}.active_provider" in line)
+        assert "settings.email_not_connected" in line and "!== 'none'" in line
+    for key in ("email_auto_hint", "calendar_desc"):
+        words = TRANSLATIONS["settings." + key]
+        assert "by name" in words["en"] and "بالاسم" in words["ar"]
+    assert "nobody is invited" in router.CALENDAR_NOT_CONNECTED
+    assert "falls back" not in tools.__doc__ and "sandbox first" not in _seed_path().read_text("utf-8")
+
+
 def test_router_has_no_vault_stub() -> None:
     from kazma_skills.native.calendar import router
 
@@ -465,6 +482,8 @@ async def test_calendar_mutators_refuse_before_card_when_unconnected(monkeypatch
     assert await call_refusal(name, {**args, "provider": "sandbox"}) is None
     monkeypatch.setenv("KAZMA_CALENDAR_PROVIDER", "sandbox")
     assert await call_refusal(name, args) is None
+    assert not cal_router._sandbox_instances
+    assert cal_router.get_backend() is cal_router.get_backend("sandbox")
 
 
 @pytest.mark.asyncio
