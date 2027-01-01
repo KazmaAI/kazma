@@ -178,7 +178,7 @@ Behind a reverse proxy, **peer address is not a credential**. Set `KAZMA_TRUSTED
 
 ### 2.2 Resume
 
-`POST /api/approve/{thread_id}` (`kazma_ui/routes_direct/misc.py` `approve_tool`) — not `app.py`. Claims the registry row, then starts `_drive_graph_to_journal` with the resume command. Ownership mismatch → **403**. The WebSocket takes no approvals (it refuses `approve_tool`).
+`POST /api/approve/{thread_id}` (`kazma_ui/routes_direct/misc.py` `approve_tool`) — not `app.py`. Claims the registry row, then starts `_drive_graph_to_journal` with the resume command. Ownership mismatch → **403**. A chat app's card takes an answer here from the install's owner alone, signed in, for the one call; the task goes on in that app. The WebSocket takes no approvals (it refuses `approve_tool`).
 
 Paused turns persist in the **checkpointer**. At exclusive-owner startup,
 registry `boot_sweep()` holds interrupted claimed/resuming rows as execution

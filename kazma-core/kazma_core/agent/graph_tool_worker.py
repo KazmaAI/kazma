@@ -10,7 +10,7 @@ import sqlite3
 import time
 from typing import Any
 
-from kazma_core.agent import approval_stop
+from kazma_core.agent import approval_stop, made_files
 from kazma_core.agent.effect_journal import EffectUncertain, execute_effect
 from kazma_core.agent.raw_document_guard import raw_document_refusal
 from kazma_core.agent.graph_helpers import (
@@ -1593,6 +1593,7 @@ async def tool_worker_node(
         # The person's answers for this step's calls whose effect is unknown
         # (agent.unknown_outcome): the turn ends on them, one per call.
         _unknown_answers: list[str] = []
+        _wrote: set[str] = set()  # The files this step's calls wrote.
 
         async def _exec_one(tc: PendingToolCall, *, human: bool = False) -> ToolResult:
             start = time.monotonic()
@@ -1683,6 +1684,7 @@ async def tool_worker_node(
                 )
             except Exception:
                 _activity = None
+            _made = made_files.start_notes()
             try:
                 from kazma_core.agent.supervisor_watchdog import heartbeat_ticker
                 from kazma_core.agent.tool_registry import _graph_hitl_gate_ctx, call_authority
@@ -1857,6 +1859,12 @@ async def tool_worker_node(
                 is_error=result.get("is_error", False),
                 duration_ms=duration_ms,
             )
+            if _made:
+                _wrote.update(note["path"] for note in _made if note["how"] == "written")
+                line = await asyncio.to_thread(made_files.result_line, state, _made, content, len(_wrote))
+                final["content"] += line
+                final["made_files"] = [
+                    {**note, "turn": str(state.get("turn_uid") or ""), "told": bool(line)} for note in _made]
             for flag in ("refused", "known_effect_error", "effect_uncertain", "not_run"):
                 if result.get(flag):
                     final[flag] = True
@@ -2222,6 +2230,7 @@ async def tool_worker_node(
                 # a forget by text approves.
                 **({"forget_fp": _forget_fps} if _forget_fps else {}),
                 **({"file_marks": _file_marks} if _file_marks else {}),
+                "asked_from": str((state.get("_gateway") or {}).get("platform") or ""),
                 "tool": primary_tool,
                 "args": primary_args,
                 "tools": tools_payload,
@@ -2666,6 +2675,7 @@ async def tool_worker_node(
             "tool_calls_pending": [],  # all consumed
             "tool_calls_done": list(results),
             "tool_results": cumulative,
+            "turn_wrote": {"turn": state.get("turn_uid"), "files": made_files.written(state) + len(_wrote)},
             "task_proofs": proofs,
             "consecutive_tool_failures": consecutive_failures,
             "circuit_breaker_tripped": breaker_tripped_now,

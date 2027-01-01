@@ -102,6 +102,7 @@ class ToolResult(TypedDict, total=False):
     refused: bool
     # True when nobody knows whether the call took effect (a send cut off).
     effect_uncertain: bool
+    made_files: list[dict[str, Any]]  # for the person (agent/made_files.py)
 
 
 # ── Scratchpad merge reducer (context-integrity S1-1) ───────────────────
@@ -187,6 +188,7 @@ class SupervisorState(TypedDict, total=False):
 
     tool_results: dict[str, Any]
     """Historical tool results keyed by tool_call_id (cumulative)."""
+    turn_wrote: dict[str, Any]  # How many files the turn wrote (agent/made_files.py).
 
     task_proofs: dict[str, Any]
     """What the task check still needs of this turn's calls that left the
