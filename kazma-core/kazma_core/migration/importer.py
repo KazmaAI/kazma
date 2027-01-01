@@ -761,7 +761,13 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
 
     def missing_folder(key: str, folder: str) -> None:
         report.warn(f"Skipped {key!r}. The folder {redact_secrets(folder)} belongs to another system. "
-                    "Choose a folder in Settings.")
+                    + ("Documents go to this computer's folder." if key.endswith("documents.storage_root")
+                       else "Choose a folder in Settings."))
+
+    def missing_engine(key: str, engine: str) -> None:
+        label = "Kazma's engine" if engine == "kazma" else "Docker Desktop"
+        report.warn(f"Skipped {key!r}. {label} is not set up on this computer. "
+                    "Set it up and choose it in Settings.")
 
     paired = bundle.has_file("data/vault.db")
     rows_path = staging / _SETTINGS_ROWS
@@ -790,7 +796,7 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
         if any(base_key(key) == "mcp.servers" for key, _, _ in items):
             initialize(store)
         n = store.batch_set(validate_import_rows(
-            items, refused, with_passwords=paired, missing_folder=missing_folder))
+            items, refused, with_passwords=paired, missing_folder=missing_folder, missing_engine=missing_engine))
         if left is None:
             log(f"  imported {n} config keys")
         else:
@@ -1371,15 +1377,27 @@ def _restore_document_store(
     staged_tree = staging / "document-store"
     if not staged_db.exists() and not staged_tree.exists():
         return
+    from kazma_core.config_store import get_config_store
     from kazma_core.documents.backup import UNSUPPORTED_SHAPE, installed_document_backends
     from kazma_core.documents.config import get_document_storage_root
+    from kazma_core.logging_config import _one_line
     from kazma_core.memory.backup import _backup_one
+    from kazma_core.settings_validation import _other_systems_folder
 
     # The target's catalog decides what goes where (DOC-A7): on Postgres it
     # came with data/postgres.dump and only the content files are put back.
     metadata, jobs = installed_document_backends()
     if metadata == "postgres" and jobs != "postgres":
         raise RuntimeError(UNSUPPORTED_SHAPE)
+    # A dump brings the settings whole. A folder of the other system can't hold
+    # this computer's documents (its reader takes it as one on the current
+    # drive), so that setting goes and Kazma's own folder is used from now on.
+    foreign = ""
+    if (staged_data / "postgres.dump").is_file():
+        saved_root = get_config_store().snapshot("documents").get("documents.storage_root")
+        if _other_systems_folder(saved_root):
+            get_config_store().delete("documents.storage_root")
+            foreign = redact_secrets(saved_root)
     target_root = Path(get_document_storage_root())
     recovery = report if isinstance(report, ImportReport) else ImportReport()
     _make_folder(target_root, recovery)
@@ -1455,6 +1473,12 @@ def _restore_document_store(
             recovery._rollback.callback(_undo_file, journal, saved, recovery)
         journal.unlink(missing_ok=True)
         _log(f"  restored {count} document content file(s)")
+
+    location = _one_line(redact_secrets(str(target_root)))
+    recovery.files_restored.append(f"Documents in {location}")
+    if foreign:
+        recovery.warn(f"Documents are in {location}. 'documents.storage_root' named {foreign}, "
+                      "a folder of another system, so it was removed.")
 
 
 def _merge_workspaces_into_settings(settings_db: str, workspaces_db: str) -> int:
