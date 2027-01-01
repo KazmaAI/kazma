@@ -157,9 +157,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "gateway.hitl.whole_part": {"en": "{what} · {n} of {total}{on}", "ar": "{what} · {n} من {total}{on}"},
     "gateway.hitl.whole_goes_on": {"en": "the same line goes on", "ar": "تتمة السطر نفسه"},
     "gateway.hitl.whole_file": {"en": "The whole text of the request below ({mark}):", "ar": "النص الكامل للطلب أدناه ({mark}):"},
+    "gateway.hitl.whole_file_hidden": {
+        "en": "The text of the request below ({mark}), its secrets hidden:", "ar": "نص الطلب أدناه ({mark})، وأسراره مخفية:"},
     "gateway.hitl.whole_above": {
         "en": "⬆️ Cut here. The whole text ({mark}) stands above: read it first.",
         "ar": "⬆️ مقطوع هنا. النص الكامل ({mark}) في الأعلى: اقرأه أولًا."},
+    "gateway.hitl.whole_above_hidden": {
+        "en": "⬆️ Cut here. The text ({mark}) stands above, its secrets hidden: read it first.",
+        "ar": "⬆️ مقطوع هنا. النص ({mark}) في الأعلى، وأسراره مخفية: اقرأه أولًا."},
     "gateway.hitl.whole_not_confirmed": {
         "en": "It is not certain that the whole text arrived here. Ask Kazma for smaller steps, or use the web UI.",
         "ar": "ليس مؤكدًا أن النص وصل كاملًا إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب."},

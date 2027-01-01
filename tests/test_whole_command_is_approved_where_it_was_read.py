@@ -232,3 +232,29 @@ def test_a_long_files_text_comes_as_one_file():
     assert 1 < len(parts[3]) <= 3
     [private] = whole_command._parts("discord", "discord:7", card, {"native_reply_id": "k"}, 4, "te-1")
     assert private.attachments and private.text, "a private answer on Discord writes words of its own above a file without"
+
+
+@pytest.mark.parametrize("length", [5_000, 30_000])
+def test_the_card_says_that_a_secret_is_hidden_in_the_text_above(chat, files, length):  # noqa: F811
+    args = {"command": _command(length), "password": "demo-secret"}
+    bodies, _ident, pressed = chat.card("telegram", {"tool": "shell_exec", "args": args, "card_lang": "ar"})
+    assert [_says("telegram", bodies, key) for key in ("whole_above_hidden", "whole_above")] == [True, False]
+    assert _says("telegram", bodies, "whole_file_hidden") is bool(files.sent) is (length > 20_000)
+    assert "approve" in [b.split(":")[1] for b in pressed] and b"demo-secret" not in b"".join(files.sent)
+
+
+@pytest.mark.parametrize("trouble", [KeyError("x"), AttributeError("x"), ValueError("x")])
+def test_a_cut_card_nobody_can_judge_is_only_denied(chat, monkeypatch, trouble):  # noqa: F811
+    _bodies, ident, _pressed = chat.card("telegram", LATE)
+    monkeypatch.setattr(whole_command, "_covers", Mock(side_effect=trouble))
+    assert _says("telegram", asyncio.run(chat.say("telegram", f"/hitl approve {ident}", LATE)), "command_cut_refused")
+    bodies, _ident, pressed = chat.card("telegram", LATE)
+    assert (len(bodies), _says("telegram", bodies, "command_cut"), [b.split(":")[1] for b in pressed]) == (1, True, ["deny"])
+    assert hitl_gates.gate_for("gate-1").state == "pending"
+
+
+@pytest.mark.parametrize("calls", [[{"command": "x" * (200 * 1024 + 1)}], [{"data": ["x" * 60_000, {"y": "y" * 60_000}]}] * 2])
+def test_a_call_no_file_may_hold_is_not_written_out(monkeypatch, calls):
+    monkeypatch.setattr(whole_command.hitl, "_call_text", Mock(side_effect=AssertionError("a text that is then not sent")))
+    card = {"tool": "shell_exec", "args": calls[0], "tools": [{"name": "shell_exec", "args": args} for args in calls]}
+    assert whole_command._parts("telegram", "telegram:7", card, {}, 4, "te-1") == []
