@@ -217,7 +217,7 @@ async def rebind_workspace_mcp_servers(
         for name, cfg in configs:
             try:
                 if hasattr(ex, "disconnect_server"):
-                    await ex.disconnect_server(name)
+                    await ex.disconnect_server(name, forget_config=False)
                 # The config as it is stored, and the folder beside it: a config with
                 # the folder written into it would be kept, and stay there for good.
                 if hasattr(ex, "connect_server"):

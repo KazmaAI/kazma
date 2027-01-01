@@ -231,6 +231,7 @@ STORE_INTERNAL = {
     "_mark_stale_settings_table": "a notice row in a shadowed SQLite table; holds no setting's value",
     "_swap_db_value": "the plaintext move: writes the pointer the store just made (compare-and-set)",
     "_write_db_value": "the pointer update after the store put the secret in the vault",
+    "keep_rows_of_a_dump": "after a database dump: deletes rows, and writes one fixed empty record",
 }
 
 #: Scripts that copy whole settings tables between databases, never a value from a request.

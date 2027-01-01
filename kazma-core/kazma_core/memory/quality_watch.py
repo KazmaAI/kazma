@@ -8,7 +8,7 @@ cooldown) -- up to 168 pages a week, each about one task, none saying that
 extraction as a whole had stopped. Recall that could only search by keyword
 paged nobody at all.
 
-Three conditions, each one row of ``memory_incidents`` (``memory_ops.db``)
+Five conditions, each one row of ``memory_incidents`` (``memory_ops.db``)
 while it lasts:
 
 * **extraction**: at least :data:`EXTRACTION_FAILURES` model deep passes
@@ -27,6 +27,8 @@ while it lasts:
   :data:`SLOW_P95_MS`. It ends when the same window is below
   :data:`SLOW_BACK_P95_MS` (one window for both: a longer one to open
   reopened it the moment it closed).
+* **file_damaged** (paged once a day), **index_damaged** (that could not be
+  rebuilt): what the run that copies memory found (:func:`memory_looked_at`).
 
 An incident opens by an ``INSERT OR IGNORE`` and closes by a ``DELETE``: only
 the statement that changed the row pages, so two processes, or a restart in
@@ -57,6 +59,7 @@ __all__ = [
     "INCIDENTS",
     "deep_pass_outcome",
     "incident_open",
+    "memory_looked_at",
     "open_incidents",
     "recall_seen",
 ]
@@ -85,6 +88,8 @@ INCIDENTS: dict[str, tuple[str, str]] = {
     "extraction": ("memory.extraction_failing", "memory.extraction_back"),
     "recall_degraded": ("memory.recall_degraded", "memory.recall_back"),
     "recall_slow": ("memory.recall_slow", "memory.recall_speed_back"),
+    "file_damaged": ("memory.file_damaged", "memory.file_whole"),
+    "index_damaged": ("memory.index_damaged", "memory.index_rebuilt"),
 }
 
 _TITLES: dict[str, tuple[str, str]] = {
@@ -218,6 +223,32 @@ def _check_slow(conn: sqlite3.Connection, rows: list[Any], now: float) -> None:
         if lasted:
             ops_alerts.alert("memory.recall_speed_back", _TITLES["recall_slow"][1], f"It lasted {lasted}.",
                   severity="success", cooldown_s=0.0)
+
+
+def memory_looked_at(found: str, words: str, *, rebuilt: bool = False) -> None:
+    """Page what a run of ``memory/backup.py`` *found*; *rebuilt*: it cured the index. Blocking; never raises."""
+    now = time.time()
+    try:
+        with closing(ops_conn()) as conn:
+            if found == "damaged":
+                _open(conn, "file_damaged", now, words)
+                # Whoever moves the time pages: once a day, across restarts and processes.
+                due = conn.execute("UPDATE memory_incidents SET paged = ? WHERE name = 'file_damaged' AND paged <= ?",
+                                   (int(now), int(now) - 86400)).rowcount
+                conn.commit()
+                if due:
+                    ops_alerts.alert("memory.file_damaged", "Memory's file is damaged", words, severity="error")
+                return
+            if lasted := _close(conn, "file_damaged", now):
+                ops_alerts.alert("memory.file_whole", "Memory's file is whole again", f"It lasted {lasted}.", severity="success")
+            if found == "index" and not rebuilt:
+                if _open(conn, "index_damaged", now, words):
+                    ops_alerts.alert("memory.index_damaged", "Memory's search index is damaged", words, severity="warn")
+            elif (lasted := _close(conn, "index_damaged", now)) or rebuilt:
+                ops_alerts.alert("memory.index_rebuilt", "Memory's search index is whole again",
+                                 words if rebuilt else f"It lasted {lasted}.", severity="success")
+    except (sqlite3.Error, OSError):
+        logger.warning("[memory_quality] what the copy of memory found could not be recorded", exc_info=True)
 
 
 # ── incidents ──────────────────────────────────────────────────────────────

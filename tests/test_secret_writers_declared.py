@@ -41,6 +41,7 @@ _ROOTS = ("kazma-core", "kazma-gateway", "kazma-ui", "kazma-tui", "kazma-cli", "
 WRITES: dict[tuple[str, str], tuple[str, ...]] = {
     ("kazma-cli/kazma_cli/setup.py", "_keep_superuser_password"): ("superuser_pass",),
     ("kazma-core/kazma_core/memory/backup.py", "_prepare_and_copy"): ("memory_restore",),
+    ("kazma-core/kazma_core/memory/backup.py", "_keep_broken"): ("memory_broken",),
     ("kazma-core/kazma_core/backup/restic_repo.py", "ensure_password"): ("restic_pass",),
     ("kazma-core/kazma_core/backup/restore_drill.py", "_check_vault_opens"): ("vault_drill",),
     ("kazma-core/kazma_core/backup/restore_drill.py", "run_cloud_drill"): ("cloud_drill",),
@@ -124,6 +125,7 @@ def _targets(name: str, base: Path) -> list[Path]:
     elsewhere = base / "elsewhere"
     return {
         "memory_restore": [data / ".memory_state.db.restore" / "memory_state.db"],
+        "memory_broken": [data / "backups" / "memory_state.db.broken"],
         "superuser_pass": [_superuser_pass_file()],
         "restic_pass": [home / "restic.pass"],
         "vault_drill": [temp / "kazma-vault-drill-x1" / "vault.db", temp / "kazma-vault-drill-x1" / "vault.db-wal"],

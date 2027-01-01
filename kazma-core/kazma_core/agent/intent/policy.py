@@ -97,17 +97,20 @@ def _plan_note_for(kind: str, slots: dict, entities: EntitySet, request: str = "
                 f"INTENT ENGINE: It is unclear which file to use for the {fmt.upper()}. "
                 "Ask the user which file they mean unless the chat makes it clear."
             )
+        # Only these two take a Markdown file, and only a long text needs one: a
+        # `file_write` asks the person, the text in the call itself asks nothing.
+        give = (
+            "in its `sections` (a long one, over 2000 words, first as a markdown file "
+            "via `file_write`, then `markdown_path`)" if fmt in ("pdf", "docx") else "in the call itself"
+        )
         if entities.files:
-            fn = entities.files[0].filename
             return (
-                f"INTENT ENGINE: Call `file_read` on {fn}, write structured markdown "
-                f"via `file_write`, then `generate_{fmt}` with `markdown_path`. "
-                "Do NOT write a Python PDF script."
+                f"INTENT ENGINE: Call `file_read` on {entities.files[0].filename}, then give its "
+                f"content to `generate_{fmt}` {give}. Do NOT write a Python PDF script."
             )
         return (
-            f"INTENT ENGINE: Write the content to a markdown file via `file_write`, "
-            f"then `generate_{fmt}` with `markdown_path`. Do NOT write Python code "
-            "to build the document manually."
+            f"INTENT ENGINE: Give the content to `generate_{fmt}` {give}. "
+            "Do NOT write Python code to build the document manually."
         )
     if kind == ActKind.SWARM:
         return (

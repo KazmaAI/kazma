@@ -425,6 +425,20 @@ def test_kazma_not_seen_ready_after_the_switch_puts_it_back_and_keeps_the_engine
     assert "stopped and kept" in capsys.readouterr().out
 
 
+def test_failed_engine_reset_is_said_last(engines, tmp_path, monkeypatch, capsys):
+    write = em._write_engine
+
+    def refuse_reset(value):
+        if value == "desktop":
+            raise OSError
+        write(value)
+
+    monkeypatch.setattr(em, "_write_engine", refuse_reset)
+    assert _move(engines, tmp_path, hold=_Hold(engines, resume_result="slow")) == 1
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert "containers.engine" in last and "choose Docker Desktop in Settings -> System -> Container engine" in last
+
+
 def test_a_container_that_never_answers_puts_everything_back(engines, tmp_path):
     assert _move(engines, tmp_path, answering=lambda port: port != 7687) == 1
     _back_on_desktop(engines)
