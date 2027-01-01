@@ -1,7 +1,4 @@
-"""A file a turn's tool made reaches the person who asked, in their own chat.
-
-The makers run in a real supervisor graph; its model never calls ``send_file``.
-"""
+"""A file a turn's tool made reaches the person who asked, in their own chat, without ``send_file``."""
 
 from __future__ import annotations
 
@@ -79,8 +76,7 @@ def sent(monkeypatch, tmp_path):
 async def _turn(tool: str, platform: str) -> tuple[str, str]:
     registry = LocalToolRegistry(include_builtins=False)
     registry.register_function(tool, MAKERS[tool][0], description="Make a file")
-    state = {**initial_supervisor_state(thread_id="t-1", max_iterations=5), "turn_uid": "u1",
-             "messages": [{"role": "user", "content": "Make it for me"}],
+    state = {**initial_supervisor_state(thread_id="t-1"), "turn_uid": "u1", "messages": [{"role": "user", "content": "Go"}],
              "_gateway": {"platform": platform, "delivery_target": "telegram:42"}}
     after = await _graph(_Script([[(tool, MAKERS[tool][1])]]), registry).ainvoke(
         state, {"configurable": {"thread_id": tool + platform}})
@@ -136,15 +132,18 @@ async def test_another_persons_file_stays(monkeypatch):
         for bound, owner, shown in (("space-a", "space-a", True), ("space-a", "space-b", False), ("space-c", "space-c", False)):
             path = _write(space_dir(owner) / "files" / "plan.pdf")
             with scope.bind_scope(bound, "ann"):
-                text, _ = await _answer(f"Here: {path}", _state(path, "web"))
-            assert ("/api/chat/files/" in text) == shown, (bound, owner)
+                text, state = await _answer(f"Here: {path}", _state(path, "web"))
+                text, _ = await _answer(text, state)  # A file the answer shows already stays once.
+            assert text.count("/api/chat/files/") == shown, (bound, owner)
 
 
 async def test_a_file_goes_once_and_a_failed_send_is_said(sent, monkeypatch, tmp_path):
     state = _state(_write(tmp_path / "plan.pdf"))
     _, after = await _answer("Here is plan.pdf", state)
-    await _answer("Again: plan.pdf", after)
-    assert len(sent) == 1
+    assert (await _answer("Again: plan.pdf", after))[1] and len(sent) == 1
+    notes = [_state(_write(tmp_path / f"p{n}.pdf"))["tool_results"]["c1"]["made_files"][0] for n in range(11)]
+    text, _ = await _answer(" ".join(n["path"] for n in notes), {**state, "tool_results": {"c1": {"made_files": notes}}})
+    assert len(sent) == 11 and text.endswith("Not sent to this chat: `p10.pdf`."), "ten files at most"
     for receipt, said, words in (("Error: refused", "Here", "Not sent to this chat: `plan.pdf`"),
                                  ("Error: refused", "تفضل", "لم يُرسل إلى هذه المحادثة: `plan.pdf`"),
                                  ("Error: [partial] x", "Here", "could not confirm that this arrived: `plan.pdf`")):
