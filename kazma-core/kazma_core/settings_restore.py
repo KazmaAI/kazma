@@ -925,8 +925,7 @@ class _Planner:
     def _connected(self, app: str, *, environment_only: bool = False) -> bool:
         from kazma_core.env_files import env_credential
 
-        # Slack's app token says that the app is set up, and puts no bot token out of use.
-        for field in ("bot_token", "token") if environment_only else ("bot_token", "token", "app_token"):
+        for field in ("bot_token", "token", *(() if environment_only else ("app_token",))):  # it displaces no bot token
             name = f"connectors.{app}.{field}"
             if env_credential(f"{app}_{field}".upper()) or not environment_only and self._has_secret(name):
                 return True
