@@ -1,6 +1,5 @@
-"""A chat app's approval card, answered on the web by the install's owner alone, signed in to this session themselves
-(with the second factor, once they have one). Before Spaces the card is one of their own chat; with Spaces enforced
-the card's own rule says whose it is (``hitl_answerers.refusal_for_card``). Everyone else is told where to answer."""
+"""A chat app's approval card on the web: the install's owner alone answers it, signed in to this session themselves.
+Before Spaces it is a card of their own chat; then the card's own rule says whose (``hitl_answerers``)."""
 
 from __future__ import annotations
 

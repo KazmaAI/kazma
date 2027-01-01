@@ -652,13 +652,6 @@ def _decision_lines(request_id: str, *, approve: bool, why: str = "", lang: str 
     return [*(why or say_key("gateway.hitl.login_list_cut", lang)).splitlines(), *deny]
 
 
-def _command_cut_words(lang: str) -> str:
-    """Where a cut command is approved, with the page's address when Kazma knows one."""
-    from kazma_core.swarm.approval_card import public_page
-
-    return "\n".join(filter(None, (say_key("gateway.hitl.command_cut", lang), public_page("/dashboard"))))
-
-
 def _forget_card_refusal(payload: dict[str, Any], lang: str = BOTH) -> str:
     """Why a chat app cannot take this card's approval, or "": a forget by
     text whose chosen forms do not all fit the message (``card_notes.
@@ -992,7 +985,7 @@ def _approval_prompt(
             "",
         ]
         chat_approve = not _forget_refused and not _draft_cut(proposal_lines)
-        why_multi = _forget_refused or ("" if chat_approve else _command_cut_words(lang))
+        why_multi = _forget_refused or ("" if chat_approve else say_key("gateway.hitl.command_cut", lang))
         for i, item in enumerate(tools, 1):
             if not isinstance(item, dict):
                 continue
@@ -1008,7 +1001,7 @@ def _approval_prompt(
             elif _command_card_cut(tname, tstr):
                 # A cut command is approved where it is read whole (2026-12).
                 chat_approve = False
-                why_multi = why_multi or _command_cut_words(lang)
+                why_multi = why_multi or say_key("gateway.hitl.command_cut", lang)
             if tname:
                 lines.append(f"{i}. {_tool_named(tname)}: {as_written(tstr)}")
             else:   # no name: the catalog's word, a line per language
@@ -1043,7 +1036,7 @@ def _approval_prompt(
     _command_cut = _command_card_cut(tool, args_str) or _draft_cut(proposal_lines)
     chat_approve = (not _follow_card_clipped(str(tool or ""), args_str) and not _forget_refused
                     and not _command_cut)
-    _why = _forget_refused or (_command_cut_words(lang) if _command_cut else "")
+    _why = _forget_refused or (say_key("gateway.hitl.command_cut", lang) if _command_cut else "")
     text = _single_tool_card_text(
         tool, args_str, proposal_lines, request_id, _public, always=_always_tool and not _always_said,
         notes=_note_lines, approve=chat_approve, why=_why, lang=lang,
@@ -1244,30 +1237,36 @@ async def _resume_into_chat(
     (and the card it pauses on next), with *notice* said before or after the
     resume. One rule for the approval watchdog's resume and the continue
     after a restart: a failure is logged and the chat is told to ask again;
-    a notice the platform did not take is a WARNING. A first notice takes
-    *card*'s place where it can."""
+    a notice the platform did not take is a WARNING."""
     import contextlib
 
     async def tell(text: str) -> None:
         if not await manager.send(card_message(platform, target_id, {"card": text}, {})):
             logger.warning("[%s] a notice did not reach %s (thread=%s)", label, platform, thread_id[:12])
 
-    try:
-        if notice_first and not await _write_on_card(manager, platform, card, notice):
-            await tell(notice)
+    async def done(work: Any, what: str, level: int = logging.WARNING) -> bool:
+        """Whether *work* was done. One that raises is logged, and stops nothing that comes after it."""
+        try:
+            return await work is not False
+        except Exception:
+            logger.log(level, "[%s] %s thread=%s failed", label, what, thread_id[:12], exc_info=True)
+            return False
+
+    async def resume() -> None:
         lock = await lock_getter(thread_id) if lock_getter is not None else None
         async with (lock if lock is not None else contextlib.AsyncExitStack()):
             result_state, chained = await _run_resume(graph, resume_cmd, resume_config, thread_id)
         if not notice_first:
-            await tell(notice)
+            await done(tell(notice), "a notice to")
         await _deliver_resume(
             manager, platform=platform, target_id=target_id, ctx={}, thread_id=thread_id,
             result_state=result_state, chained=chained, fallback_text=fallback_text,
         )
-    except Exception:
-        logger.exception("[%s] resuming thread=%s failed", label, thread_id[:12])
-        with contextlib.suppress(Exception):
-            await tell(failed_text)
+
+    if notice_first and not await done(_write_on_card(manager, platform, card, notice), "the card of"):
+        await done(tell(notice), "a notice to")
+    if not await done(resume(), "resuming", logging.ERROR):
+        await done(tell(failed_text), "a notice to")
 
 
 async def _write_on_card(manager: Any, platform: str, card: str, text: str) -> bool:

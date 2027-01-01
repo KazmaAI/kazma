@@ -88,7 +88,6 @@ async def _chat_app_route(graph: Any, config: dict[str, Any]) -> tuple[str, str]
 
 
 def _route_of(snapshot: Any, platforms: Any) -> tuple[str, str] | None:
-    """The chat of a turn paused at *snapshot* that came from one of *platforms*, by its own routing."""
     routing = (getattr(snapshot, "values", None) or {}).get("_gateway") or {}
     platform = str(routing.get("platform") or "").strip().lower()
     target = str(routing.get("delivery_target") or "").strip()

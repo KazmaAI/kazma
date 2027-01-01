@@ -312,7 +312,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تتم الموافقة على شيء: المنشور أو الأمر مقطوع في هذه البطاقة. "
               "افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
     },
-    # The owner's answer on the web, said on the card and to a later press.
     "gateway.hitl.approved_on_web": {
         "en": "✅ Approved on the web by Kazma's owner: {tool}", "ar": "✅ وافق مالك كاظمه من الويب: {tool}"},
     "gateway.hitl.denied_on_web": {

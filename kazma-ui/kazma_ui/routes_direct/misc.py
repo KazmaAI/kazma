@@ -1229,8 +1229,7 @@ def register_misc_routes(self: Any) -> None:
                      "code": "state_unavailable"},
                     status_code=503, headers={"Retry-After": "5"},
                 )
-            # A chat app's card (its turn's own routing says so, or the delivery
-            # cache above): the owner's alone here, and its turn goes on there.
+            # A chat app's card: the owner's alone here, and its turn goes on there.
             from kazma_ui import chat_app_answer
             from kazma_ui.hitl_timeout import answer_in_chat
 

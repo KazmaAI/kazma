@@ -50,8 +50,7 @@ class _SendReport:
 
 _CURRENT: ContextVar[_SendReport | None] = ContextVar("kazma_send_report", default=None)
 
-#: ``(target, message id)`` of the last approval cards by card id, for an answer given elsewhere. In memory only.
-CARDS: OrderedDict[str, tuple[str, str]] = OrderedDict()
+CARDS: OrderedDict[str, tuple[str, str]] = OrderedDict()  # the last approval cards' (target, message id)
 
 # The request never left: nothing can have arrived.
 _NOT_SENT = (

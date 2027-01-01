@@ -60,7 +60,6 @@ def drawn(platform: str, card: str, *, links: bool = False) -> str:
     (``as_written``) go in a code block, where no app draws a mark, a link or a hidden ``||spoiler||``, the
     rest is escaped. *links*: the rest is Kazma's own words, and an address in them can be pressed."""
     from kazma_core.security.approval_args import card_parts, fence_safe
-    from kazma_core.swarm.approval_card import public_page
     from kazma_gateway.adapters import discord_send, slack_send
     from kazma_gateway.telegram_format import tg_escape
 
@@ -78,10 +77,7 @@ def drawn(platform: str, card: str, *, links: bool = False) -> str:
         # Discord drops a lone backslash before a mark, and Windows folders are full of them.
         outside = {"telegram": tg_escape, "slack": slack_send.escape_markup,
                    "discord": lambda words: words.replace("\\", "\\\\")}.get(platform, str)
-    # The one address a card names that can be pressed: Kazma's own approvals page.
-    page = public_page("/dashboard")
-    return "".join(block(part) if i % 2 and part.strip() else
-                   page.join(map(outside, part.split(page))) if page else outside(part)
+    return "".join(block(part) if i % 2 and part.strip() else outside(part)
                    for i, part in enumerate(card_parts(card)))
 
 

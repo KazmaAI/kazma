@@ -56,7 +56,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تتم الموافقة على شيء: يجب أن تحدد الموافقة البطاقة التي تجيب عنها. وافق من البطاقة نفسها.",
         "en": "Nothing was approved: an approval must name the card it answers. Approve on the card itself.",
     },
-    # A chat app's card on a page: what an answer there does, and who gives it (chat_app_answer).
     "chat.hitl_from_chat_app": {
         "ar": "طُلب في {app}. الإجابة هنا لهذه الخطوة وحدها، وتتابع المهمة في {app}.",
         "en": "Asked in {app}. An answer here is for this one call, and the task goes on in {app}.",
