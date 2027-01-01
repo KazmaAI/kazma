@@ -25,6 +25,8 @@ cross, multi, abstain, abstain_ar) and path:
 
 * ``hit_rate`` -- every piece of the answer shown (for ``abstain``: nothing
   shown at all);
+* ``line_rate`` -- share of answerable questions with all ``required_lines``
+  visible verbatim in matching hits, defaulting to each gold section's body;
 * ``mrr`` -- reciprocal rank of the first answer shown;
 * ``precision`` -- the share of what was shown that answers the question;
 * ``order`` -- the answer ranks above the near misses named for it (another
@@ -225,8 +227,10 @@ def _seed(store: Any, index: Any, dataset: dict[str, Any]) -> tuple[dict[str, st
     return refs, chunks_total
 
 
-def _score(question: dict[str, Any], refs: dict[str, str], shown: list[str]) -> dict[str, Any]:
+def _score(question: dict[str, Any], refs: dict[str, str], hits: list[tuple[str, str]],
+           bodies: dict[str, str]) -> dict[str, Any]:
     """One question against what a path showed, in its order."""
+    shown = [key for key, _ in hits]
     pieces = [[refs[a] for a in piece.split("|")] for piece in question["gold"]]
     below = [refs[r] for r in question.get("below", [])]
     rank: dict[str, int] = {}
@@ -239,6 +243,13 @@ def _score(question: dict[str, Any], refs: dict[str, str], shown: list[str]) -> 
     answers = {a for piece in pieces for a in piece}
     ranks = [rank[a] for a in answers if a in rank]
     out["hit"] = all(any(a in rank for a in piece) for piece in pieces)
+    required = question.get("required_lines")
+    if required:
+        out["lines_shown"] = out["hit"] and all(
+            any(line in text for key, text in hits if key in answers) for line in required)
+    else:
+        out["lines_shown"] = all(
+            any(bodies[key] in text for key, text in hits if key in piece) for piece in pieces)
     out["rr"] = 1.0 / min(ranks) if ranks else 0.0
     out["precision"] = sum(1 for i in shown if i in answers) / len(shown) if shown else 0.0
     if below:
@@ -274,6 +285,7 @@ def _summarise(results: list[dict[str, Any]], latencies: list[float]) -> dict[st
         "categories": summary,
         "overall": {
             "questions": len(results),
+            "line_rate": round(statistics.fmean(r["lines_shown"] for r in answerable), 4) if answerable else None,
             "hit_rate": round(statistics.fmean([s["hit_rate"] for s in summary.values()]), 4),
             "mrr": round(statistics.fmean([r["rr"] for r in answerable]), 4) if answerable else 0.0,
             "precision": round(statistics.fmean([r["precision"] for r in answerable]), 4)
@@ -358,6 +370,8 @@ def run_benchmark(
                 stack.enter_context(patch)
             index = knowledge_index_for(store)
             refs, chunks = _seed(store, index, data)
+            bodies = {refs[s["ref"]]: s["body"] for lib in data["libraries"]
+                      for page in lib["pages"] for s in page["sections"]}
             library_ids = [lib["id"] for lib in store.list_libraries()]
 
             def ask(questions: list[dict[str, Any]]) -> dict[str, Any]:
@@ -367,11 +381,13 @@ def run_benchmark(
                     started = time.perf_counter()
                     hits = index.search_all_sync(q["text"], library_ids, top_k=EXPLICIT_TOP_K)
                     latencies["explicit"].append(time.perf_counter() - started)
-                    results["explicit"].append(_score(q, refs, [h.chunk_id for h in hits]))
+                    results["explicit"].append(_score(q, refs, [(h.chunk_id, h.content) for h in hits], bodies))
                     started = time.perf_counter()
                     inject = build_knowledge_inject(q["text"], store=store)
                     latencies["inject"].append(time.perf_counter() - started)
-                    results["inject"].append(_score(q, refs, [str(h["id"]) for h in inject.hits]))
+                    visible = [(str(h["id"]), h["content"] if h["content"] in inject.block else "")
+                               for h in inject.hits]
+                    results["inject"].append(_score(q, refs, visible, bodies))
                 part = {p: _summarise(results[p], latencies[p]) for p in _PATHS}
                 if keep_results:
                     for p in _PATHS:

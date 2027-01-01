@@ -33,6 +33,8 @@ from kazma_core.hub import SkillLoader, SkillValidator
 from kazma_core.hub.cli import hub
 from kazma_core.security.hardening import SecurityHardeningRunner
 
+from tests.test_projects_folder import _junction
+
 ROOT = "team-skills-abc123/"
 GOOD = "---\nname: coffee\ndescription: يحضّر القهوة\n---\nقهوة بالهيل\n"
 OLD = GOOD.replace("بالهيل", "سادة")
@@ -284,6 +286,21 @@ async def test_an_uninstalled_skill_is_not_called_installed(github):
     said = await uninstall_agent_skill("coffee")
     assert github.installed() == {} and "Uninstalled coffee" in said and "Installed 1" not in said
     assert "No installed skill" in await uninstall_agent_skill("coffee")
+
+
+async def test_an_uninstall_takes_only_a_skill_that_is_in_the_skills_folder(github, tmp_path):
+    """Not the owner's own folder, linked there while they write the skill, nor a folder that is no skill."""
+    mine, notes = tmp_path / "mine", github.home / "notes"
+    for folder in (mine, notes):
+        (folder / "scripts").mkdir(parents=True)
+        (folder / "scripts" / "brew.py").write_text("x", encoding="utf-8")
+    (mine / "SKILL.md").write_text(GOOD, encoding="utf-8")
+    _junction(github.home / "coffee", mine)
+    for name in ("coffee", "notes"):
+        assert "Uninstalled" not in await uninstall_agent_skill(name)
+    assert sorted(p.name for p in mine.rglob("*")) == ["SKILL.md", "brew.py", "scripts"]
+    assert sorted(p.name for p in github.home.iterdir()) == ["coffee", "notes"]
+    assert (notes / "scripts" / "brew.py").is_file()
 
 
 async def test_a_skill_that_can_not_be_removed_stays_whole(github, monkeypatch):

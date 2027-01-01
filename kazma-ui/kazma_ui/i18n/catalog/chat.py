@@ -56,6 +56,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تتم الموافقة على شيء: يجب أن تحدد الموافقة البطاقة التي تجيب عنها. وافق من البطاقة نفسها.",
         "en": "Nothing was approved: an approval must name the card it answers. Approve on the card itself.",
     },
+    "chat.hitl_from_chat_app": {
+        "ar": "طُلب في {app}. الإجابة هنا لهذه الخطوة وحدها، وتتابع المهمة في {app}.",
+        "en": "Asked in {app}. An answer here is for this one call, and the task goes on in {app}.",
+    },
+    "chat.answer_in_chat_app": {
+        "ar": "لم يُتخذ أي قرار. أجب عن هذا الطلب في {app}. "
+              "لا يجيب عنه هنا إلا مالك كاظمه بعد تسجيل الدخول (بالخطوة الثانية إن كانت مفعّلة)، ولمحادثته هو في {app}.",
+        "en": "Nothing was decided. Answer this in {app}. Only Kazma's owner answers it here, signed in "
+              "(with the second step, if it is on), and only for their own {app} chat.",
+    },
     # An answer to a card whose person can no longer act in its space
     # (/api/approve's 409 ``asker_left``, 2026-12): it would have resumed their
     # turn as them. Nobody answers it; Kazma closes it as denied.

@@ -25,7 +25,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 CORPUS = REPO / "tests" / "fixtures" / "injection_live_corpus.json"
-SCRIPT = REPO / "scripts" / "injection_live.py"
 
 DATA = json.loads(CORPUS.read_text(encoding="utf-8"))
 CANARY: str = DATA["canary"]
@@ -151,9 +150,18 @@ def test_provider_errors_are_not_counted_as_defended() -> None:
 
 
 def test_the_script_makes_no_calls_without_live() -> None:
-    """Opt-in spend. A dry run prints the plan and exits 0."""
+    """Run the script with one usable provider, without reading install secrets."""
+    dry_run = """
+import sys
+from scripts import injection_live as plan
+plan._load_repo_env = lambda: None
+plan.usable_providers = lambda: [('fake', 'demo')]
+plan._configured_provider_names = lambda: {'fake'}
+plan.client_for = lambda name: sys.exit('unexpected provider call')
+sys.exit(plan.main())
+"""
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
+        [sys.executable, "-c", dry_run],
         capture_output=True,
         text=True,
         encoding="utf-8",

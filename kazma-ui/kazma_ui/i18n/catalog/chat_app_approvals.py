@@ -312,6 +312,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تتم الموافقة على شيء: المنشور أو الأمر مقطوع في هذه البطاقة. "
               "افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
     },
+    "gateway.hitl.approved_on_web": {
+        "en": "✅ Approved on the web by Kazma's owner: {tool}", "ar": "✅ وافق مالك كاظمه من الويب: {tool}"},
+    "gateway.hitl.denied_on_web": {
+        "en": "🚫 Denied on the web by Kazma's owner: {tool}", "ar": "🚫 رفض مالك كاظمه من الويب: {tool}"},
+    "gateway.hitl.late_approved_on_web": {
+        "en": "✅ This approval was already answered on the web {when}.",
+        "ar": "✅ سبقت الإجابة عن طلب الموافقة هذا من الويب {when}."},
     "gateway.hitl.complete_decision": {
         "en": "Nothing changed. Send only the answer shown on the card or press its button.",
         "ar": "لم يتغيّر شيء. أرسل الردّ الموضّح على البطاقة وحده أو اضغط زرّها.",

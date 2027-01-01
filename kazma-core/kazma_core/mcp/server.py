@@ -33,8 +33,8 @@ seven hand-written tools — ``search_code``, ``read_file``, ``write_file``,
 ``run_tests``, ``list_files``, ``run_command``, ``git_status`` — with their own
 implementations, a ``KAZMA_SECRET`` shared-secret check, and
 ``SafetyMiddleware.check_sync()``. It is launched as
-``python -m kazma_gateway.mcp_server`` and configured under ``mcp.ide_server``
-in ``kazma.yaml``.
+``python -m kazma_gateway.mcp_server`` and configured by its own options
+(``--root``, ``--max-file-size``).
 
 This module is the general one: the *entire* tool registry, executed through
 ``LocalToolRegistry.execute()``. The difference that matters is the gate —

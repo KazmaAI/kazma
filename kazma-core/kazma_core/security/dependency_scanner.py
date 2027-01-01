@@ -61,8 +61,6 @@ OSV_VULN_URL = "https://api.osv.dev/v1/vulns/{id}"
 
 #: Queries per batch request (OSV accepts up to 1,000).
 _BATCH_SIZE = 500
-#: Advisories whose details (summary, fixed version) are fetched, at most.
-_MAX_DETAILS = 200
 _DETAIL_CONCURRENCY = 8
 _TIMEOUT_S = 30.0
 
@@ -83,6 +81,7 @@ class Vulnerability:
     aliases: tuple[str, ...] = ()
     checked_pin: str = ""
     safe: str = ""
+    details_read: bool = True
 
 
 @dataclass(frozen=True)
@@ -182,7 +181,7 @@ class DependencyReport:
 
     def upgrades(self) -> dict[str, tuple[str | None, int]]:
         """Per ``"name version"`` with an open advisory: the release that fixes
-        every one with a fix (the highest), and how many have none."""
+        every one with a known fix (the highest), and how many lack a known fix."""
         out: dict[str, tuple[str | None, int]] = {}
         for v in self.open_vulnerabilities:
             key = f"{v.package} {v.version}"
@@ -283,20 +282,28 @@ def _fixed_version(advisory: dict[str, Any], package: str) -> str | None:
 
 async def _details(client: httpx.AsyncClient, vuln_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Each advisory's record; one that cannot be fetched is left out (its id still counts)."""
-    gate = asyncio.Semaphore(_DETAIL_CONCURRENCY)
+    pending = iter(vuln_ids)
+    records = {}
 
-    async def fetch(vuln_id: str) -> tuple[str, dict[str, Any] | None]:
-        async with gate:
+    async def fetch() -> None:
+        for vuln_id in pending:
             try:
                 resp = await client.get(OSV_VULN_URL.format(id=vuln_id))
                 resp.raise_for_status()
-                return vuln_id, resp.json()
+                record = resp.json()
+                if not isinstance(record, dict) or not record:
+                    raise ValueError("empty advisory")
+                records[vuln_id] = record
             except (httpx.HTTPError, ValueError):
                 logger.info("[security] OSV advisory %s could not be read; reported by id", vuln_id)
-                return vuln_id, None
 
-    pairs = await asyncio.gather(*(fetch(v) for v in vuln_ids[:_MAX_DETAILS]))
-    return {vuln_id: record for vuln_id, record in pairs if record}
+    try:
+        # The other maintenance sweeps wait for this one. Allow two request windows.
+        async with asyncio.timeout(2 * _TIMEOUT_S):
+            await asyncio.gather(*(fetch() for _ in range(_DETAIL_CONCURRENCY)))
+    except TimeoutError:
+        logger.info("[security] OSV detail deadline reached after %d records", len(records))
+    return records
 
 
 @functools.lru_cache(maxsize=2)
@@ -344,7 +351,7 @@ async def _audit_packages(
         candidates = [(n, pins[n]) for n, v in packages if n in pins and pins[n] != v]
         answers = await _advisory_ids(http, packages + candidates)
         ids = {pkg: answers[pkg] for pkg in packages}
-        unique = sorted({i for found in ids.values() for i in found})
+        unique = list(dict.fromkeys(i for found in ids.values() for i in found))
         records = await _details(http, unique) if unique else {}
     finally:
         if own:
@@ -357,9 +364,10 @@ async def _audit_packages(
             fixes = [f for f in (_fixed_version(records.get(i) or {}, name) for i in group) if f]
             pin = pins.get(name, "")
             aliases = {alias for i in group for alias in records.get(i, {}).get("aliases") or ()}
-            clear = pin and not (set(group) | aliases).intersection(answers[name, pin])
+            clear = record and pin and not (set(group) | aliases).intersection(answers[name, pin])
             vulns.append(Vulnerability(
                 checked_pin=pin, safe=pin if clear else "",
+                details_read=bool(record),
                 package=name,
                 version=version,
                 vuln_id=vuln_id,
@@ -485,7 +493,7 @@ def _default_skills_dir() -> Path:
 
 def _scan_folder(folder: Path, result: SkillScanResult, native: bool) -> list[tuple[str, str]]:
     from kazma_core.agent_skills import discovery, parser
-    from kazma_core.config_availability import ConfigStoreUnavailableError
+    from kazma_core.db.pg_helpers import store_errors
     from kazma_core.skills import switches
 
     files = {p.name for p in folder.iterdir()}
@@ -529,7 +537,7 @@ def _scan_folder(folder: Path, result: SkillScanResult, native: bool) -> list[tu
             result.enabled = switches.is_skill_enabled(f"native:{folder.name}")
         elif parsed:
             result.enabled = discovery.read_skill_switch(parsed.name)
-    except ConfigStoreUnavailableError:
+    except store_errors():
         result.not_checked.append("cannot read skill switch")
     return packages
 

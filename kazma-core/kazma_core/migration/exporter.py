@@ -23,9 +23,8 @@ Strategy (v1, "SQLite-portable"):
     copied verbatim, never path-rewritten (they are the operator's files).
     Machine-only entries (the install id, backups, logs) and rebuilt ones
     (vectors, code indexes) stay behind.
-  * **meta.env**: the source's ``KAZMA_VAULT_KEY`` + ``KAZMA_PUBLIC_URL``
-    (the key is what makes vault.db decrypt on the target; public url is
-    OAuth-relevant).
+  * **meta.env**: the source's ``KAZMA_VAULT_KEY`` to decrypt vault.db on
+    the target and ``KAZMA_DB_BACKEND_SOURCE`` to identify the backend.
 
 The manifest records per-file sha256, the vault-key fingerprint, table row
 counts, the source workspace root + data dir (for path translation), and
@@ -324,10 +323,11 @@ def export_bundle(
         manifest.table_counts["_document_store"] = {"error": (detail + titles)[:600]}
         _log(f"  ⚠ document store incomplete: {detail}")
 
-    # 7. meta.env — vault key (so vault.db decrypts) + public url.
+    # 7. The target has its own public address.
+    if (os.environ.get("KAZMA_PUBLIC_URL") or "").strip():
+        _log("The public address stays on this machine. Set KAZMA_PUBLIC_URL separately on the target.")
     meta = {
         "KAZMA_VAULT_KEY": (os.environ.get("KAZMA_VAULT_KEY") or "").strip(),
-        "KAZMA_PUBLIC_URL": (os.environ.get("KAZMA_PUBLIC_URL") or "").strip(),
         "KAZMA_DB_BACKEND_SOURCE": source_backend,
     }
     # From here to the end the staging folder holds the vault key in clear:

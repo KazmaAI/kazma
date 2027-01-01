@@ -45,13 +45,14 @@ import re
 import subprocess
 import sys
 import time
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from kazma_core import shutdown
 from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import redact_secrets
 from kazma_core.http_tls import shared_ssl_context
@@ -777,6 +778,12 @@ async def _division_refusal(server: str, tool: str, *, ask: bool = True) -> dict
     return None
 
 
+class _StartLock(asyncio.Lock):
+    """Stop replaces this lock, so even a queued start knows to give up."""
+    pending: MCPServerHandle | None = None
+    retired = False
+
+
 class AsyncMCPManager:
     """Manages multiple MCP server connections with pure asyncio I/O.
 
@@ -811,7 +818,11 @@ class AsyncMCPManager:
         # LRU of (server_name, resolved_root) → handle. Not listed in
         # list_servers(); execute_mcp_tool routes to them internally.
         self._scoped: OrderedDict[tuple[str, str], MCPServerHandle] = OrderedDict()
-        self._scoped_lock = asyncio.Lock()
+        self._locks: defaultdict[str, _StartLock] = defaultdict(_StartLock)
+        self._spawning = 0
+        self.stopped: set[str] = set()
+        self.closed = False
+        self.revisions: dict[str, int] = {}
 
     def oauth_challenge(self, name: str) -> str | None:
         """Return the captured OAuth challenge header for *name*, if any."""
@@ -825,8 +836,7 @@ class AsyncMCPManager:
 
         Kept per server -- a server's entry goes when it connects or is
         stopped -- because callers connect one server at a time: boot, Start,
-        Settings' switch and the reconnect sweeper, which retries exactly the
-        servers named here.
+        Settings' switch and the reconnect sweeper.
         """
         return dict(self._connection_errors)
 
@@ -846,12 +856,6 @@ class AsyncMCPManager:
         filesystem server retried that way started on the literal
         ``${KAZMA_ACTIVE_WORKSPACE}`` (2026-10-02).
 
-        Each call used to clear every server's recorded failure. Boot makes
-        one call per server, so only the LAST server's failure survived, and
-        the reconnect sweeper never retried the others (it retries what
-        :attr:`connection_errors` names). Only this call's servers change
-        now; the summary, the alert and *raise_on_error* judge this call's.
-
         Args:
             servers: List of dicts, each with at least ``name`` and ``transport``.
             quiet: a probe (Settings' and the MCP page's Test): a failure is
@@ -863,6 +867,7 @@ class AsyncMCPManager:
         Returns:
             Total number of tools discovered across all servers.
         """
+        revisions = self.revisions.copy()
         total_tools = 0
         failed: dict[str, str] = {}
         for cfg in servers:
@@ -874,11 +879,16 @@ class AsyncMCPManager:
                 continue
 
             name = str(cfg.get("name") or "unnamed")
-            if "__scoped_" not in name:
-                self._server_templates[name] = dict(cfg)
             transport = cfg.get("transport", "stdio")
-            self.command_key_requests.pop(name, None)
+            lock = self._locks[name]
+            await lock.acquire()
             try:
+                if self.closed or shutdown.is_shutting_down() or lock.retired or revisions.get(name) != self.revisions.get(name):
+                    continue
+                self.stopped.discard(name)
+                self._oauth_challenges.pop(name, None)
+                template = dict(cfg)
+                self.command_key_requests.pop(name, None)
                 if _needs_workspace_pin(cfg):
                     if root is None:
                         from kazma_core.workspace import binding
@@ -891,14 +901,17 @@ class AsyncMCPManager:
                 # A repeated startup/start request must not orphan the prior
                 # child process or HTTP client.  A healthy handle is already
                 # serving the configured tools, so report it idempotently.
-                existing = self._servers.get(name)
+                existing = None if lock.retired else self._servers.get(name)
                 if existing is not None:
                     self.list_servers()
                     if existing.connected:
                         total_tools += len(existing.tools)
                         continue
-                    await self.disconnect_server(name)
+                    await self._disconnect_locked(name, clones=False)
 
+                if lock.retired or self.closed or shutdown.is_shutting_down():
+                    continue
+                self._server_templates[name] = template
                 if transport == "stdio":
                     count = await self._connect_stdio(name, cfg)
                 elif transport == "sse":
@@ -912,21 +925,28 @@ class AsyncMCPManager:
                 total_tools += count
                 handle = self._servers.get(name)
                 if handle is not None and handle.connected and cfg.get("_resolved_workspace"):
-                    handle.workspace_root = Path(cfg["_resolved_workspace"]).resolve()
+                    handle.workspace_root = Path(cfg["_resolved_workspace"])
                 self._connection_errors.pop(name, None)
             except CommandKeyRequired as exc:
-                self.command_key_requests[name] = exc.fingerprint
+                if not lock.retired:
+                    self.command_key_requests[name] = exc.fingerprint
                 failed[name] = exc.message
                 logger.info("[MCP] %s", exc.message)
             except Exception as exc:
                 # Shown on the MCP pages, logged and alerted: an HTTP failure
                 # quotes its URL, and a server may repeat the key it refused.
                 message = await asyncio.to_thread(self._without_secrets, ReplyMask(cfg), _why(exc))
+                if lock.retired or self.closed or shutdown.is_shutting_down():
+                    continue
                 failed[name] = message
                 if quiet:
                     logger.info("[MCP] test of server '%s' failed: %s", name, message)
                 else:
                     logger.error("[MCP] Failed to connect server '%s': %s", name, message)
+            finally:
+                lock.pending = None
+                lock.release()
+        failed = {n: e for n, e in failed.items() if revisions.get(n) == self.revisions.get(n) and not self.closed}
         if quiet:
             if raise_on_error and failed:
                 details = "; ".join(f"{name}: {message}" for name, message in failed.items())
@@ -949,7 +969,7 @@ class AsyncMCPManager:
             try:
                 from kazma_core.observability.ops_alerts import alert
 
-                alert(
+                await asyncio.to_thread(alert,
                     "mcp.servers_unavailable",
                     f"{len(self._connection_errors)} MCP server(s) unavailable "
                     f"— their tools are gone until fixed.",
@@ -972,62 +992,47 @@ class AsyncMCPManager:
     async def shutdown(self) -> None:
         """Disconnect all servers and clean up processes, concurrently.
 
-        Each handle gets its own ``terminate()`` + 5s grace in
-        :meth:`_close_handle`. Doing that in a sequential ``for`` loop made
-        the grace multiply: N servers cost N x 5s of shutdown, every time,
-        because a process that ignores SIGTERM costs the full five seconds
-        before the ``kill()``.
-
-        Measured on the reference install, this was 5.03s of a 15.05s app
-        teardown — and teardown runs once per test that builds an app, which
-        is how a per-lifespan tax turns into a test file that exceeds its cap
-        and gets reported as a hang.
-
-        Concurrent, so the grace is paid once rather than once per server.
-        ``return_exceptions=True``: one server that fails to close must not
-        abandon the rest, and the per-handle paths already log their own
-        failures.
+        Each process gets two seconds of grace before kill.
         """
-        names = list(self._servers)
+        self.closed = True
+        names = set(self._servers) | self._locks.keys() | {key[0] for key in self._scoped}
         if names:
             await asyncio.gather(
                 *(self.disconnect_server(n) for n in names),
                 return_exceptions=True,
             )
 
-        scoped = list(self._scoped.items())
-        if scoped:
-            results = await asyncio.gather(
-                *(self._close_handle(h) for _k, h in scoped),
-                return_exceptions=True,
-            )
-            for (key, _h), res in zip(scoped, results, strict=False):
-                if isinstance(res, BaseException):
-                    logger.debug(
-                        "[MCP] scoped shutdown %s failed: %s", key, _h.mask.text(str(res))
-                    )
-        self._scoped.clear()
-
-    async def disconnect_server(self, name: str) -> bool:
+    async def disconnect_server(self, name: str, *, edited: bool = False, clones: bool = True) -> bool:
         """Disconnect one server, safely handling an already-dead transport.
 
         Its recorded failure goes too: a server someone stopped is not down,
         and the reconnect sweeper must not start it again.
         """
-        self._connection_errors.pop(name, None)
-        self.command_key_requests.pop(name, None)
+        self.revisions[name] = self.revisions.get(name, 0) + 1
+        if not edited:  # otherwise why it is down stays said until the next start
+            self.stopped.add(name)
+            self._connection_errors.pop(name, None)
+            self.command_key_requests.pop(name, None)
+        lock = self._locks.pop(name, _StartLock())
+        lock.retired = True
+        return await self._disconnect_locked(name, lock.pending, clones)
+
+    async def _disconnect_locked(self, name: str, pending: MCPServerHandle | None = None, clones: bool = True) -> bool:
+        """Without *clones*, its processes in other folders and their calls go on."""
+        self._server_templates.pop(name, None)
+        self._oauth_challenges.pop(name, None)
         handle = self._servers.pop(name, None)
         from kazma_core.workspace.mcp_rebind import record_verified_mcp_binding
 
         record_verified_mcp_binding(self)
-        if handle is None:
-            return False
-        await self._close_handle(handle)
-        return True
+        handles = [self._scoped.pop(k) for k in list(self._scoped) if clones and k[0] == name]
+        handles.extend(h for h in (handle, pending) if h is not None)
+        await asyncio.shield(asyncio.gather(*(self._close_handle(h) for h in handles)))  # a cancelled Stop ends them too
+        return bool(handles)
 
     async def _close_handle(self, handle: MCPServerHandle) -> None:
         """Release a subprocess/HTTP client exactly once, without masking cleanup."""
-        process = handle.process
+        process, handle.process = handle.process, None
         if process is not None:
             try:
                 if process.returncode is None:
@@ -1047,18 +1052,14 @@ class AsyncMCPManager:
                 pass
             except Exception as exc:
                 logger.warning("[MCP] Error closing stdio server '%s': %s", handle.name, await self._failure(handle, exc))
-            finally:
-                handle.process = None
 
-        http = handle.http
+        http, handle.http = handle.http, None
         if http is not None:
             try:
                 await http.aclose()
                 logger.info("[MCP] Closed HTTP client '%s'", handle.name)
             except Exception as exc:
                 logger.warning("[MCP] Error closing HTTP client '%s': %s", handle.name, await self._failure(handle, exc))
-            finally:
-                handle.http = None
 
         handle.connected = False
 
@@ -1080,7 +1081,7 @@ class AsyncMCPManager:
             }
         """
         schemas: list[dict[str, Any]] = []
-        for handle in self._servers.values():
+        for handle in list(self._servers.values()):
             if not handle.connected:
                 continue
             for tool in handle.tools:
@@ -1419,26 +1420,27 @@ class AsyncMCPManager:
         scoped_root: Path,
     ) -> MCPServerHandle | None:
         """Serialize clone creation and eviction; concurrent callers share it."""
-        async with self._scoped_lock:
-            return await self._spawn_scoped_locked(server_name, scoped_root)
+        lock = self._locks[server_name]
+        async with lock:
+            return await self._spawn_scoped_locked(server_name, scoped_root, lock)
 
-    async def _spawn_scoped_locked(self, server_name: str, scoped_root: Path) -> MCPServerHandle | None:
-        """Spawn an LRU-capped clone while holding the scoped lifecycle lock."""
+    async def _spawn_scoped_locked(self, server_name: str, scoped_root: Path, lock: _StartLock) -> MCPServerHandle | None:
         try:
-            root_key = str(Path(scoped_root).resolve())
+            root_key = str(await asyncio.to_thread(Path(scoped_root).resolve))
         except Exception:
             root_key = str(scoped_root)
+        if lock.retired or self.closed or shutdown.is_shutting_down() or server_name in self.stopped:
+            return None
         cache_key = (server_name, root_key)
         existing = self._scoped.get(cache_key)
-        if existing is not None and existing.connected:
+        if existing is not None and existing.connected and (not existing.process or existing.process.returncode is None):
             self._scoped.move_to_end(cache_key)
             return existing
         if existing is not None:
             try:
-                await self._close_handle(existing)
+                await self._close_handle(self._scoped.pop(cache_key))
             except Exception as exc:
                 logger.debug("[MCP] close stale scoped handle failed: %s", await self._failure(existing, exc))
-            self._scoped.pop(cache_key, None)
 
         template = self._server_templates.get(server_name)
         if not template:
@@ -1452,7 +1454,10 @@ class AsyncMCPManager:
             return None
         if not is_workspace_bound_server(template):
             return None
-        while len(self._scoped) >= self._MAX_SCOPED:
+        cfg = await asyncio.to_thread(  # the root's path is resolved on disk (audit 2026-10-26 AUD-111)
+            apply_workspace_to_server_config, dict(template), root=Path(scoped_root)
+        )
+        while not lock.retired and len(self._scoped) + self._spawning >= self._MAX_SCOPED:
             idle = next((key for key, h in self._scoped.items() if not h.in_flight), None)
             if idle is None:
                 logger.warning("[MCP] scoped capacity busy; refusing a new instance")
@@ -1461,11 +1466,10 @@ class AsyncMCPManager:
 
         digest = hashlib.sha256(root_key.encode("utf-8", errors="replace")).hexdigest()[:8]
         alias = f"{server_name}__scoped_{digest}"
-        cfg = await asyncio.to_thread(  # the root's path is resolved on disk (audit 2026-10-26 AUD-111)
-            apply_workspace_to_server_config, dict(template), root=Path(scoped_root)
-        )
-        cfg["name"] = alias
+        if lock.retired or self.closed or shutdown.is_shutting_down():
+            return None
         transport = cfg.get("transport", "stdio")
+        self._spawning += 1
         try:
             if transport == "stdio":
                 await self._connect_stdio(alias, dict(cfg, name=server_name))
@@ -1481,10 +1485,13 @@ class AsyncMCPManager:
             reason = await asyncio.to_thread(self._without_secrets, ReplyMask(cfg), _why(exc))
             logger.warning("[MCP] scoped spawn failed server=%s root=%s: %s", server_name, root_key, reason)
             return None
+        finally:
+            self._spawning -= 1
+            lock.pending = None
         spawned = self._servers.pop(alias, None)
         if spawned is None or not spawned.connected:
             return None
-        spawned.workspace_root = Path(scoped_root).resolve()
+        spawned.workspace_root = Path(cfg["_resolved_workspace"])
         self._scoped[cache_key] = spawned
         logger.info(
             "[MCP] scoped instance server=%s root=%s alias=%s",
@@ -1689,7 +1696,7 @@ class AsyncMCPManager:
         says connected but the server is dead.
         """
         result = []
-        for h in self._servers.values():
+        for h in self._servers.copy().values():
             # Health check: stdio transport - verify process is still alive
             if h.transport == "stdio" and h.process is not None:
                 if h.process.returncode is not None:
@@ -1749,7 +1756,7 @@ class AsyncMCPManager:
         return mcp_child_env(name, cfg)
 
     @staticmethod
-    def _with_secrets(name: str, cfg: dict[str, Any]) -> dict[str, Any]:
+    def _with_secrets(name: str, cfg: dict[str, Any], lock: _StartLock | None = None) -> dict[str, Any]:
         """*cfg* with its vault pointers replaced by the secrets (kazma_core.mcp.secrets).
 
         Every transport starts here, so a server never receives a pointer
@@ -1757,7 +1764,8 @@ class AsyncMCPManager:
         the field named.
         """
         try:
-            return resolve(cfg)
+            resolved = resolve(cfg)
+            return dict(resolved, _start_lock=lock) if lock else resolved
         except MCPSecretUnavailable as exc:
             raise MCPBridgeError(str(exc)) from exc
 
@@ -1770,9 +1778,16 @@ class AsyncMCPManager:
         its URL, and a server may repeat the key it was sent."""
         return await asyncio.to_thread(self._without_secrets, handle.mask, _why(exc))
 
+    async def _track(self, lock: _StartLock, handle: MCPServerHandle) -> None:
+        if lock.retired or self.closed or shutdown.is_shutting_down():
+            await self._close_handle(handle)
+            raise MCPBridgeError("Start interrupted")
+        lock.pending = None if handle.connected else handle
+
     async def _connect_stdio(self, name: str, cfg: dict[str, Any]) -> int:
         """Spawn an MCP server as a subprocess and perform the handshake."""
-        cfg = await asyncio.to_thread(self._with_secrets, name, cfg)  # vault reads (audit 2026-10-26 AUD-111)
+        cfg = await asyncio.to_thread(self._with_secrets, name, cfg, self._locks[str(cfg.get("name") or name)])
+        lock = cfg.pop("_start_lock")
         command = cfg.get("command", [])
         if not command:
             raise MCPBridgeError(f"stdio server '{name}' requires a 'command' list")
@@ -1843,6 +1858,8 @@ class AsyncMCPManager:
             # H1), with its home in the tool home.
             command = await asyncio.to_thread(low_command, command, tool="mcp", cwd=working_dir, env=env,
                                               home=True, only_from_low_folders=True)
+            if lock.retired or self.closed or shutdown.is_shutting_down():
+                raise MCPBridgeError("Start interrupted")
             # One contained launch on every loop policy. MCP servers are
             # long-lived: per-request deadlines remain on the bridge, while
             # memory and pipe limits hold for their complete lifetime.
@@ -1880,6 +1897,7 @@ class AsyncMCPManager:
             command=command,
             timeout=request_timeout,
         )
+        await self._track(lock, handle)
 
         try:
             # MCP handshake.  The readline wait in ``_send`` defaults to 60s,
@@ -1928,6 +1946,7 @@ class AsyncMCPManager:
             handle.connected = True
             handle.trust = cfg.get("trust", "approval_required")
 
+            await self._track(lock, handle)
             self._servers[name] = handle
             logger.info("[MCP] Connected to '%s' (stdio, pid=%d, tools=%d)", name, process.pid, len(tools))
             return len(tools)
@@ -1944,7 +1963,8 @@ class AsyncMCPManager:
 
     async def _connect_sse(self, name: str, cfg: dict[str, Any]) -> int:
         """Connect to an MCP server over HTTP SSE."""
-        cfg = await asyncio.to_thread(self._with_secrets, name, cfg)  # vault reads (audit 2026-10-26 AUD-111)
+        cfg = await asyncio.to_thread(self._with_secrets, name, cfg, self._locks[str(cfg.get("name") or name)])
+        lock = cfg.pop("_start_lock")
         url = cfg.get("url", "")
         if not url:
             raise MCPBridgeError(f"SSE server '{name}' requires a 'url'")
@@ -1973,6 +1993,7 @@ class AsyncMCPManager:
             http=http,
             url=url,
         )
+        await self._track(lock, handle)
 
         # MCP handshake
         try:
@@ -1982,7 +2003,7 @@ class AsyncMCPManager:
                 await self._send(handle, "initialize", client_initialize_params("2024-11-05"))
                 await self._notify(handle, "notifications/initialized", {})
         except Exception as exc:
-            await http.aclose()
+            await self._close_handle(handle)
             raise MCPBridgeError(f"Handshake failed for '{name}': {handle.mask.text(_why(exc))}") from None
 
         try:
@@ -1997,6 +2018,7 @@ class AsyncMCPManager:
             handle.connected = True
             handle.trust = cfg.get("trust", "approval_required")
 
+            await self._track(lock, handle)
             self._servers[name] = handle
             logger.info("[MCP] Connected to '%s' (sse, url=%s, tools=%d)", name, redacted_url(url), len(tools))
             return len(tools)
@@ -2288,7 +2310,8 @@ class AsyncMCPManager:
 
     async def _connect_streamable_http(self, name: str, cfg: dict[str, Any]) -> int:
         """Connect to an MCP server over the Streamable HTTP transport."""
-        cfg = await asyncio.to_thread(self._with_secrets, name, cfg)  # vault reads (audit 2026-10-26 AUD-111)
+        cfg = await asyncio.to_thread(self._with_secrets, name, cfg, self._locks[str(cfg.get("name") or name)])
+        lock = cfg.pop("_start_lock")
         url = cfg.get("url", "")
         if not url:
             raise MCPBridgeError(f"Streamable HTTP server '{name}' requires a 'url'")
@@ -2334,6 +2357,7 @@ class AsyncMCPManager:
             url=url,
             timeout=timeout,
         )
+        await self._track(lock, handle)
 
         # MCP handshake — initialize captures the session id from the response.
         try:
@@ -2349,12 +2373,12 @@ class AsyncMCPManager:
             resp = getattr(exc, "response", None)
             if resp is not None and getattr(resp, "status_code", None) == 401:
                 www_auth = resp.headers.get("www-authenticate", "")
-                if "bearer" in www_auth.lower():
+                if not lock.retired and "bearer" in www_auth.lower():
                     self._oauth_challenges[name] = handle.mask.text(www_auth)
                 if sign_in_again:
-                    await http.aclose()
+                    await self._close_handle(handle)
                     raise MCPBridgeError(sign_in_again) from None
-            await http.aclose()
+            await self._close_handle(handle)
             raise MCPBridgeError(f"Handshake failed for '{name}': {handle.mask.text(_why(exc))}") from None
 
         try:
@@ -2367,6 +2391,7 @@ class AsyncMCPManager:
             handle.connected = True
             handle.trust = cfg.get("trust", "approval_required")
 
+            await self._track(lock, handle)
             self._servers[name] = handle
             logger.info(
                 "[MCP] Connected to '%s' (streamable_http, url=%s, session=%s, tools=%d)",
@@ -2487,7 +2512,7 @@ class UnifiedToolExecutor:
         self._mcp = mcp
         set_active_mcp_manager(mcp)
         # Original configs (pre-rebind templates) for workspace rebind
-        self._server_configs: dict[str, dict[str, Any]] = {}
+        self._server_configs: dict[str, dict[str, Any]] = getattr(mcp, "_server_templates", {})
 
         # Accepted for callers that still pass one; execute() asks it nothing
         # (see execute: the principal never came from a trusted source).
@@ -2519,8 +2544,8 @@ class UnifiedToolExecutor:
             return 0
 
         name = str(server_config.get("name") or "unnamed")
-        # Kept without a resolved absolute path, for the rebind.
-        self._server_configs[name] = dict(server_config)
+        revisions = getattr(self._mcp, "revisions", {})
+        revision = revisions.get(name)
         try:
             from kazma_core.workspace.mcp_rebind import install_mcp_workspace_rebind
 
@@ -2531,6 +2556,8 @@ class UnifiedToolExecutor:
             logger.debug("[Unified] workspace MCP rebind not installed: %s", exc)
 
         pinned = {"root": root} if root is not None else {}
+        if revision != revisions.get(name):
+            return 0
         return await self._mcp.connect_from_config([dict(server_config)], **pinned)
 
     def list_servers(self) -> list[dict[str, Any]]:
@@ -2560,6 +2587,19 @@ class UnifiedToolExecutor:
         return defs
 
     # ── Unified execution ───────────────────────────────────────────
+
+    def cannot_start(self, name: str, arguments: Any) -> str | None:
+        """Why a call of *name* cannot start, or None (the chat graph asks before its card).
+        A tool of a set-up server that is down is left to :meth:`execute`: the graph still offers it."""
+        if self._local is not None and self._local.get_tool(name) is not None:
+            return self._local.cannot_start(name, arguments)
+        if not isinstance(self._mcp, AsyncMCPManager) or self._mcp.is_mcp_tool(name):
+            return None
+        up = {server for server, handle in self._mcp._servers.copy().items() if handle.connected}
+        if any(name.startswith(f"mcp__{server}__") for server in {*self._mcp._server_templates} - up) or any(
+                tool["function"]["name"] == name for tool in self.get_tool_definitions()):
+            return None
+        return f"Error: There is no tool named '{name[:80]}'."
 
     @chaos_injection(InjectionTarget.TOOL_EXECUTOR)
     async def execute(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -2905,8 +2945,8 @@ class UnifiedToolExecutor:
         """
         if self._mcp is None:
             return False
-        disconnected = await self._mcp.disconnect_server(name)
-        if forget_config:
+        disconnected = await self._mcp.disconnect_server(name, edited=not forget_config, clones=forget_config)
+        if forget_config and self._server_configs is not getattr(self._mcp, "_server_templates", None):
             # A manually stopped/deleted workspace-bound server must not be
             # resurrected by the next workspace-switch rebind event.
             self._server_configs.pop(name, None)

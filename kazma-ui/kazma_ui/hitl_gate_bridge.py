@@ -546,6 +546,16 @@ def worker_tip(row: Any) -> str:
 WORKER_CARD_MECHANISMS = ("swarm_bus", "bus_bridge")
 
 
+def chat_app_card(card: dict[str, Any]) -> dict[str, Any]:
+    """What the pages show of a chat app's card ({} for another): its app, and that an answer is for the one call."""
+    from kazma_core.spaces.chat_links import PLATFORM_LABELS
+    from kazma_ui.i18n import current_language, t
+
+    app = PLATFORM_LABELS.get(str(card.get("asked_from") or ""))
+    return {"chat_app": app, "always_ask": True, "yolo_allowed": False,
+            "worker_tip": t("chat.hitl_from_chat_app", current_language(), app=app)} if app else {}
+
+
 def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     """Dashboard / timeout card shape from a pending registry row."""
     from kazma_core.safety.card_notes import card_fields
@@ -589,6 +599,7 @@ def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
         "card_notes": [],
         "card_lang": "",
         **card_fields(payload),
+        **chat_app_card(payload),
         # No forget fingerprint: a client could copy it and approve forms it
         # never saw. The pending list issues a receipt where it delivers them
         # (kazma_ui.forget_receipt; the high review's M1).
