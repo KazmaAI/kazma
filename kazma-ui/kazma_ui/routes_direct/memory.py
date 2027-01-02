@@ -1508,6 +1508,12 @@ def register_memory_routes(self: Any) -> None:
                 logger.debug("[memory] user hub heal failed", exc_info=True)
             return brows, self_ids, hub_name, obj_texts, obj_belief_count
 
+        def _graph_counters(conn, scope):
+            """How often each space's graph changed; *scope* None is every space."""
+            where, args = ("name GLOB 'graph:*'", ()) if scope is None else ("name=?", ("graph:" + scope,))
+            return [tuple(row) for row in conn.execute(
+                f"SELECT name, seq FROM memory_change_seq WHERE {where} ORDER BY name", args)]
+
         def _graph_nodes(conn, _gtid, brows, self_ids, hub_name, obj_texts, obj_belief_count):
             ref_ids: set[str] = set()
             for b in brows:
@@ -1638,9 +1644,7 @@ def register_memory_routes(self: Any) -> None:
             _gtid = _mem_tid()
             # Read before building. A concurrent change will invalidate this answer on the next poll.
             scope = narrowed_to(_gtid)
-            where, args = ("name GLOB 'graph:*'", ()) if scope is None else ("name=?", ("graph:" + scope,))
-            stamps = [tuple(row) for row in conn.execute(
-                f"SELECT name, seq FROM memory_change_seq WHERE {where} ORDER BY name", args)]
+            stamps = _graph_counters(conn, scope)
             meta = _graph_backend_meta()
             view = (_gtid, scope, stamps, at, type, entity_type, limit, source, meta)
             current = hashlib.sha256(repr(view).encode()).hexdigest()
