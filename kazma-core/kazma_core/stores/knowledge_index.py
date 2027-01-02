@@ -173,7 +173,9 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
     evidence: it compares chunks of different libraries on one scale, where
     the fusion ranked each library's best chunk alike.
     """
-    from kazma_core.memory.query_terms import content_terms, coverage, without_prefix
+    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory import name_alphabets
+    from kazma_core.memory.query_terms import content_terms, coverage, prefix_forms, text_words, without_prefix
 
     if not candidates:
         return []
@@ -187,12 +189,21 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
     # coverage already accepts the conjunction on a passage word. A question
     # can carry it instead. Keep the original denominator and exact matches.
     bare_terms = [without_prefix(term, "وف") or term for term in terms]
+    alternatives = {t: prefix_forms(t) for t in terms if not t.isascii()}
+    # Keep the guard below for an ambiguous lone conjunction: وسادة is
+    # not evidence for سادة alone. A name or an article disambiguates it.
+    if len(terms) == 1 and bare_terms != terms and not name_alphabets.is_a_name(bare_terms[0]):
+        alternatives[terms[0]].discard(bare_terms[0])
     scored: list[tuple[KnowledgeHit, float]] = []
     for hit in candidates:
         sim = sims.get(hit.chunk_id)
         lift = sim - background if sim is not None else 0.0
         passage = f"{hit.document_title}\n{hit.content}"
         cov = coverage(terms, passage, asked=query)
+        if alternatives and cov < 1:
+            words = set(text_words(fold_for_search(passage)))
+            held = sum(t in words or not words.isdisjoint(alternatives.get(t, ())) for t in terms)
+            cov = max(cov, held / len(terms))
         if bare_terms != terms and cov < 1:
             # A possible conjunction may add evidence, never supply all of it.
             # For a lone payroll term require separate employment context.

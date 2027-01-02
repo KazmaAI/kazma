@@ -916,8 +916,8 @@
     if (!L.loaded) {
       return '<div class="saved scroll" id="cn-saved">' + head + '<p class="notice' + (L.failed ? ' notice-danger' : '') + '" role="status">' + esc(W(L.failed ? 'council.load_failed' : 'council.loading')) + '</p></div>';
     }
-    var q = S.find.trim().toLowerCase();
-    var rows = L.councils.filter(function (r) { return !q || String(r.subject || '').toLowerCase().indexOf(q) >= 0; });
+    var q = window.kazmaSearchFold(S.find);
+    var rows = L.councils.filter(function (r) { return !q || window.kazmaSearchFold(r.subject).indexOf(q) >= 0; });
     var list = rows.length ? '<ul class="saved-list">' + rows.map(function (r) {
       var letters = (r.seats || []).map(function (s) { return s.letter; });
       var labels = (r.seats || []).map(function (s) { return s.label; }).join(', ');

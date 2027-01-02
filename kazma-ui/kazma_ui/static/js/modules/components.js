@@ -655,7 +655,7 @@ export function sidebarComponent() {
         },
         filterSettings(text) {
             this.settingQuery = text;
-            const normalize = words => words.toLowerCase().normalize('NFKD').replace(/\u0640|\p{M}/gu, '').trim();
+            const normalize = window.kazmaSearchFold;
             const query = normalize(text);
             const terms = key => Object.values(window.KAZMA_I18N?.[key] || {}).join(' ');
             let any = false;
@@ -699,14 +699,14 @@ export function sidebarComponent() {
             this.filterPages('');
         },
         filterPages(text) {
-            const query = text.trim().toLowerCase();
+            const query = window.kazmaSearchFold(text);
             let found = false;
             // Keep hidden for the saved arrangement alone. Filtering never
             // changes what Arrange reads or what the person can access.
             for (const group of this._menuGroups()) {
                 let any = false;
                 for (const item of this._menuItemsOf(group)) {
-                    const label = item.querySelector('.nav-label').textContent.toLowerCase();
+                    const label = window.kazmaSearchFold(item.querySelector('.nav-label').textContent);
                     const matches = label.includes(query);
                     item.classList.toggle('nav-filtered', !matches);
                     if (matches && !item.hidden) any = true;

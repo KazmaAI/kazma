@@ -233,6 +233,64 @@ def test_existing_hashes_map():
 # ── FTS5 lexical search ─────────────────────────────────────────────────────
 
 
+
+def test_arabic_search_and_english_order(monkeypatch):
+    from kazma_core.stores.knowledge_index import knowledge_index_for
+
+    texts = [
+        "المدرسة بجوار الحديقة", "هذي هدية لسلمى", "أحمد وصل أمس", "وين مفتاح الديوانية؟",
+        "وبالمتحف معرض", "للجامعة بوابة", "فالميزانية محدودة", "كالمكتبة الهادئة",
+        "سافر بلال وحده", "وليد وصل", "كمال يقرأ", "فهد يكتب",
+        "موعد بالعيادة", "هلا بنورة", "تسليم الرسالة", "السفينة في الميناء",
+        "بكرة نروح البر", "بلاليل بعيدة", "طيف من الألوان", "رقم الطلب ١٢٣",
+        "السوق زحمة حيل", "توه راجع من الجمعية", "الجو اليوم غبار", "الدكان مسكر",
+        "سعر التذكرة", "هذي سيارتي", "مصابيح الشارع", "مسار الحافلة",
+        "The school", "School bus timetable", "Bus route to school and museum", "Museum opening hours",
+        "The harbour ferry", "Ferry tickets", "Library opening hours", "Local bus route",
+        "Water at the harbour", "The summer market", "Winter market dates", "Tickets for the festival",
+    ]
+    first = {
+        "مدرسة": 0, "والمدرسة": 0, "بالمدرسة": 0, "للمدرسة": 0, "كالمدرسة": 0, "فالمدرسة": 0,
+        "ومدرسه": 0, "فمدرسة": 0, "بمدرسة": 0, "كمدرسة": 0, "لمدرسة": 0, "فبالمدرسة": 0,
+        "سلمى": 1, "لأحمد": 2, "ديوانيه": 3, "متحف": 4, "جامعة": 5, "ميزانيه": 6, "مكتبة": 7,
+        "بلال": 8, "وليد": 9, "كمال": 10, "فهد": 11, "عياده": 12, "نوره": 13, "123": 19,
+        "school": 28, "bus": 29, "ferry": 33, "market": 37,
+    }
+    assert len(texts) == 40 and len(first) == 30
+    store = _fresh_store()
+    store.create_library("lib", "Library")
+    index = knowledge_index_for(store)
+    monkeypatch.setattr(index, "_vector_store_for", lambda _: types.SimpleNamespace(available=False))
+
+    def add(i, text, doc):
+        chunk = _chunk_dict("lib", "https://example.org/book", i, text)
+        assert store.upsert_chunk(dict(chunk, id=str(i), document_id=doc))
+
+    for i, text in enumerate(texts):
+        add(i, text, "one")
+
+    def rows(q, **options):
+        return [int(cid) for cid, _ in store.fts_search(q, "lib", **options)]
+
+    # All rows, in the order returned by the original two-column BM25 search.
+    english = {q: rows(q) for q in ("school", "bus", "ferry", "market", "bus school", "opening hours")}
+    assert english == {"school": [28, 29, 30], "bus": [29, 35, 30], "ferry": [33, 32],
+                       "market": [37, 38], "bus school": [29, 30, 28, 35], "opening hours": [31, 34]}
+    top = {q: rows(q, limit=1) for q in first}
+    judged = {q: [int(h.chunk_id) for h in index.search_sync(q, "lib", top_k=1)] for q in first}
+    expected = {q: [i] for q, i in first.items()}
+    assert top == expected
+    assert judged == expected
+    assert not rows("كرة") and not rows("لطيف")
+    add(40, "سلمى تسلم على الجيران", "two")
+    add(41, "مدرسة جديدة في قلب المدينة قرب شاطئ البحر", "two")
+    assert rows("مدرسة") == [41, 0] and rows("مدرسة", limit=1) == [41]
+    assert rows("المدرسة") == [0, 41]
+    assert rows("سلمى") == [40, 1] and rows("لسلمى") == [1, 40]
+    assert rows("سلمى", document_id="one") == [1] and rows("لسلمى", document_id="two") == [40]
+    store.close()
+
+
 def test_fts_search_finds_keyword():
     s = _fresh_store()
     s.create_library("lib", "L")
