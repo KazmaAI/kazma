@@ -480,3 +480,103 @@ def test_reserved_reply_is_still_pending_after_a_crash(tmp_path):
     assert claimed[0][1].text == "keep this"
     assert restarted.start_attempt(row)
     assert not restarted.start_attempt(row)
+
+
+async def test_locked_start_releases_the_whole_chat(tmp_path, monkeypatch):
+    import sqlite3
+
+    adapter = _Fake()
+    manager, box = _manager(tmp_path, adapter)
+    for text in ("one", "two", "three"):
+        box.begin(_reply(text), pending=True)
+
+    def locked(row):
+        raise sqlite3.OperationalError("locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box, "start_attempt", locked)
+        await manager._drain_outbox_once()
+    assert box.counts() == {"pending": 3}
+    await manager._drain_outbox_once()
+    assert adapter.delivered == ["one", "two", "three"]
+
+
+def test_expired_lease_releases_only_unstarted_sends(tmp_path):
+    import time
+
+    box = ChatOutbox(tmp_path / "lease.db")
+    first, second = [box.begin(_reply(text), pending=True) for text in ("one", "two")]
+    box.claim_due()
+    assert box.start_attempt(first)
+    assert not box.claim_due()[0]
+    rows, _ = box.claim_due(now=time.time() + chat_outbox.LEASE_S + 1)
+    assert [row for row, _, _ in rows] == [second]
+    assert not box.start_attempt(first)
+
+
+async def test_other_chats_pass_a_slow_chat_in_order(tmp_path):
+    release = asyncio.Event()
+
+    class Slow(_Fake):
+        async def send(self, outbound):
+            if outbound.text == "one":
+                await asyncio.wait_for(release.wait(), 5)
+            if outbound.text == "other":
+                release.set()
+            return await super().send(outbound)
+
+    adapter = Slow()
+    manager, box = _manager(tmp_path, adapter)
+    for msg in (_reply("one"), _reply("two"), OutboundMessage("telegram:43", "other")):
+        box.begin(msg, pending=True)
+    await manager._drain_outbox_once()
+    assert adapter.delivered == ["other", "one", "two"]
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+async def test_only_the_open_card_is_retried(tmp_path, lang):
+    from kazma_core.safety import hitl_gates as gates
+    from kazma_gateway.agent_handler.whole_command import send_card
+
+    adapter = _Fake(["refused", "refused"])
+    manager, box = _manager(tmp_path, adapter)
+    gates.set_db_path_for_tests(str(tmp_path / "gates.db"))
+    try:
+        for gate in ("closed", "open"):
+            gates.register_gate(gates.GateRow(gate, gate, "file_write"))
+            payload = {"tool": "file_write", "args": {"path": gate}, "interrupt_id": gate, "card_lang": lang}
+            await send_card(manager, "telegram", "telegram:42", payload, gate, {"chat_id": 42})
+        gates.timeout_gate("closed")
+        _due(box, 360)
+        await manager._drain_outbox_once()
+        assert box.counts() == {"sent": 1, "dropped": 1}
+        assert len(adapter.delivered) == 1 and "open" in adapter.delivered[0]
+        reason, payload = box._tx(lambda c: c.execute(
+            "SELECT last_error, payload FROM outbox WHERE state = 'dropped'").fetchone())
+        assert reason and payload is None
+    finally:
+        gates.set_db_path_for_tests(None)
+
+
+@pytest.mark.parametrize("answer", ["The result is seven.", "النتيجة سبعة."])
+async def test_only_the_recovered_answer_loses_its_warning(tmp_path, monkeypatch, answer):
+    from uuid import uuid4
+
+    from kazma_gateway.agent_handler.graph import create_graph_handler
+    from kazma_gateway.agent_handler.store import _InMemoryStore
+
+    from tests._no_models import keep_models_out
+    from tests.test_gateway_terminal_answer import CompletedGraph, IncomingMessage
+
+    keep_models_out(monkeypatch)
+    adapter = _Fake(["refused", "refused", "read_timeout", "refused"])
+    manager, box = _manager(tmp_path, adapter)
+    for _ in range(2):
+        msg = IncomingMessage("telegram", "telegram:42", answer,
+                              context_metadata={"thread_id": uuid4().hex, "chat_id": 42, "user_id": "42"})
+        await create_graph_handler(graph=CompletedGraph(answer), manager=manager, store=_InMemoryStore())(msg)
+    _due(box, 31)
+    await manager._drain_outbox_once()
+    assert adapter.delivered[0] == answer
+    assert len(adapter.delivered) == 2 and "/sessions" in adapter.delivered[1]
+    assert box.counts() == {"unknown": 1, "sent": 2, "dropped": 1}
