@@ -43,11 +43,11 @@ def trust_env(url: str) -> bool:
     return use_env_proxy(url if url.startswith("::") else dialled(url)[0])
 
 
-def server_client(url: str, *, timeout: Any, verify: Any = None, relative: bool = False):
+def server_client(url: str, *, timeout: Any, verify: Any = None):
     import httpx
 
-    return httpx.AsyncClient(timeout=timeout, trust_env=trust_env(url), base_url=url if relative else "",
-                             verify=shared_ssl_context() if verify is None else verify, follow_redirects=False)
+    return httpx.AsyncClient(timeout=timeout, trust_env=trust_env(url), follow_redirects=False,
+                             verify=shared_ssl_context() if verify is None else verify)
 
 
 def shared_ssl_context() -> Any:
