@@ -2865,7 +2865,8 @@ class KazmaAppBuilder:
             logger.info("[Memory] Skipped embedder pre-warm — KAZMA_EMBEDDER_PREWARM=0")
         else:
             # A daemon: a stop during the load doesn't wait for it.
-            threading.Thread(target=_warm_memory_model, name="memory-model", daemon=True).start()
+            self._memory_model = threading.Thread(target=_warm_memory_model, name="memory-model", daemon=True)
+            self._memory_model.start()
 
     async def _on_shutdown(self) -> None:
         """Release only after teardown finishes; process death fences failures."""
