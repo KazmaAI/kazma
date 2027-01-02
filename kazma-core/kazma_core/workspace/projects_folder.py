@@ -361,7 +361,7 @@ def output_stem(text: str, fallback: str, limit: int = 60, *, project: bool = Fa
     parts = []
     for ch in unicodedata.normalize("NFC", text or ""):
         mark = parts and parts[-1] != "-" and unicodedata.category(ch).startswith("M")
-        if ch.isalnum() or (project and ch in "._-") or mark:
+        if ch.isalnum() or ch in ("._-" if project else "_") or mark:
             parts.append(ch)
         elif parts and parts[-1] != "-":
             parts.append("-")

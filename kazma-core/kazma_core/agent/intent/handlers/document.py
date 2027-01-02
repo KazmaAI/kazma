@@ -405,13 +405,17 @@ async def _write_document(execute, text):
 
 
 def _derive_title(content: str) -> str:
+    """The first heading, or the first line of words when no heading comes before the text."""
+    short = ""
     for line in content.split("\n"):
         s = line.strip()
         if s.startswith("#"):
             return s.lstrip("#").strip()[:80]
-        if s:
-            return s[:60]
-    return "Generated Document"
+        if len(s) > 10:
+            return short or s[:60]
+        if not short and any(ch.isalpha() for ch in s) and not s.startswith(("```", "~~~")):
+            short = s
+    return short or "Generated Document"
 
 
 def _resolve_delivery_target(platform: str) -> str:

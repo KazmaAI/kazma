@@ -57,6 +57,7 @@ def test_pictures(monkeypatch, tmp_path, prompts):
 def test_names():
     assert image_gen._slugify("قَمر\u202e/\x00星. ") == "قَمر-星"
     assert image_gen._slugify("🌊") == "image"
+    assert image_download._file_stem("my_banner.png", "") == "my_banner"
     assert 0 < len(image_gen._slugify("星" * 500).encode()) <= 60
     for name in ("CON", "aux", "LPT9", "COM¹", "nul"):
         assert image_download._file_stem(name, "").lower() != name.lower()
@@ -64,6 +65,7 @@ def test_names():
 def test_titles():
     for name in ("ملخص شهري", "Monthly summary", "Plan"):
         assert document._derive_title(name + "\nSecond longer line") == name
+    assert document._derive_title("---\nDraft\n# خطة المشروع\n") == "خطة المشروع"
 
 @pytest.mark.parametrize("kind", ["download", "report", "research"])
 def test_other_outputs(kind, tmp_path, monkeypatch):

@@ -167,16 +167,19 @@ async def file_write(path: str, content: str, *, encoding: str = "utf-8") -> str
             raise RefusedBeforeEffect(words.get(approved[1], words["ar"] + "\n" + words["en"]))
         if (wanted := still_wanted.get()) and not wanted():
             raise RefusedBeforeEffect(f"Error: {path} changed while this waited, so it was not written.")
+        p.parent.mkdir(parents=True, exist_ok=True)
         if new_document.get() == path:
             try:
-                stream = p.open("x", encoding=encoding, newline="" if "\r\n" in content else None)
+                p.open("x").close()  # the name is ours from here on
             except FileExistsError as exc:
                 raise RefusedBeforeEffect(NAME_TAKEN) from exc
-            with stream:
-                stream.write(content)
+            try:
+                write_new_text(p, content, encoding)
+            except OSError:
+                p.unlink(missing_ok=True)
+                raise
             note_made(p, "written")
             return
-        p.parent.mkdir(parents=True, exist_ok=True)
         # TOCTOU guard part 1 (audit L-33): ``p`` was already ``resolve()``d
         # above, so any symlink present NOW was swapped in after the access
         # check — writing would follow it outside the vetted target.

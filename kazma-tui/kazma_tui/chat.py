@@ -938,6 +938,8 @@ class ChatPanel(Vertical):
         prefix = write_output(exports_dir() / f"chat_{stamp}.md", companion=".json").with_suffix("")
         for ext, content in ((".md", "\n".join(lines)), (".json", json.dumps(payload, indent=2, ensure_ascii=False))):
             if not write_private(prefix.with_suffix(ext), content):
+                for made in (".md", ".json"):
+                    prefix.with_suffix(made).unlink(missing_ok=True)
                 raise OSError("Could not confirm export permissions")
         return str(prefix)
 
