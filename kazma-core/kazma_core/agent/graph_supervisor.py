@@ -50,7 +50,7 @@ from kazma_core.agent.task_ledger import (
 )
 from kazma_core.llm_provider import LLMProvider
 from kazma_core.llm_stream import invoke_llm_chat
-from kazma_core.memory.local_model import saw_turn, turn_route
+from kazma_core.memory.local_model import mark_used, saw_turn, turn_route
 from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.spaces.scope import bound_asker, space_of_state
 from kazma_core.summarizer import _normalize_msg
@@ -1989,6 +1989,8 @@ async def supervisor_node(
     start = time.monotonic()
 
     memory_route = intent_patch["memory_route"] = turn_route(state)
+    if not iteration and not state.get("turn_uid"):
+        memory_route.pop("local_model", None)  # A legacy caller can reuse the empty id across turns.
     if getattr(_decision, "source", "") == "mixed":
         saw_turn(memory_route, llm)
 
@@ -2083,6 +2085,7 @@ async def supervisor_node(
                 try:
                     with failover.primary_call():
                         saw_turn(memory_route, turn_llm, routed_model)
+                        mark_used(memory_route, {**state, **sharing}.get("local_memory_used", False))
                         return await invoke_llm_chat(
                             turn_llm, messages=with_source_grounding(_llm_messages),
                             tools=effective_tool_definitions or None,
@@ -2200,6 +2203,7 @@ async def supervisor_node(
                     )
                     asked = backup_name(client, fb_model)
                     saw_turn(memory_route, client, asked)
+                    mark_used(memory_route, {**state, **sharing}.get("local_memory_used", False))
                     response = await invoke_llm_chat(
                         client,
                         messages=with_source_grounding(_llm_messages),

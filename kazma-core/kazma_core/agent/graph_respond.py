@@ -25,7 +25,7 @@ from kazma_core.agent.source_grounding import with_source_grounding
 from kazma_core.agent.state import SupervisorState
 from kazma_core.agent.task_ledger import asks_at_the_end
 from kazma_core.llm_stream import invoke_llm_chat
-from kazma_core.memory.local_model import saw_turn, turn_route
+from kazma_core.memory.local_model import mark_used, saw_turn, turn_route
 from kazma_core.observability.log_words import error_for_log
 from kazma_core.retry import failure_words, retry_hint
 from kazma_core.summarizer import _normalize_msg
@@ -672,6 +672,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
     # question asked twice in one thread collide into one memory.
     from kazma_core.memory.consolidator import user_turn_index
 
+    mark_used(route, state.get("local_memory_used", False))
     return {
         "messages": messages,
         **({"error_message": messages[-1]["content"]} if state.get("turn_failed") else {}),

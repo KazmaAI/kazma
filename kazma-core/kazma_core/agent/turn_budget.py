@@ -277,7 +277,14 @@ def _reply_update(values: dict[str, Any], input_state: Any, text: str, *,
     daily-limit refusal at iteration 0 is -- ``turn_failed`` False, so
     ``close_turn`` logs ``failed=no`` and the digest and the weekly report
     never count it as a turn that failed."""
+    from kazma_core.memory.local_model import PENDING_ROUTE, mark_used, turn_route
+
+    pending = PENDING_ROUTE.get()
+    route = pending if pending and pending["uid"] == values.get("turn_uid") else None
+    if not route and values.get("local_memory_used"):
+        route = mark_used(turn_route(values), True)
     return {
+        **({"memory_route": route, "local_memory_used": True} if route else {}),
         "messages": _reply_messages(values, input_state, text),
         "checked_answer": "",
         "turn_failed": failed,
@@ -302,7 +309,11 @@ async def _write_reply(graph: Any, config: dict[str, Any], thread_id: str,
         lock = contextlib.nullcontext()
     async with lock:
         nodes = getattr(graph, "nodes", None) or {}
-        if "respond" in nodes:
+        if "messages" not in update:  # Stop during generation. Leave the normal abort/timeout handling in charge.
+            values = await _stored_values(graph, config)
+            if values.get("turn_uid") == update["memory_route"]["uid"] and not values.get("local_memory_used"):
+                await graph.aupdate_state(config, update)
+        elif "respond" in nodes:
             await graph.aupdate_state(config, update, as_node="respond")
         else:
             await graph.aupdate_state(config, update)
@@ -447,7 +458,11 @@ async def turn_segment_budget(
     segment = TurnSegment(budget=budget)
     release = await _take_turn_slot(graph, cfg, tid, turn_scope, input_state, segment) if enforce else None
     from kazma_core.spaces import fairness
+    from kazma_core.memory.local_model import PENDING_ROUTE
 
+    # A partial answer can survive Stop before the supervisor returns its first patch.
+    pending = {}
+    token = PENDING_ROUTE.set(pending)
     try:
         # A turn run inside this one (a sub-agent's) is part of it.
         with fairness.held() if release is not None else contextlib.nullcontext():
@@ -457,7 +472,17 @@ async def turn_segment_budget(
                 return
             async with _budget_window(graph, cfg, tid, budget, input_state, segment, turn_scope):
                 yield segment
+    except asyncio.CancelledError:
+        if pending and getattr(graph, "checkpointer", None):
+            from kazma_core.db.pg_helpers import store_errors
+            from langgraph.errors import InvalidUpdateError
+            try:
+                await _write_reply(graph, cfg, tid, {"memory_route": pending, "local_memory_used": True})
+            except (*store_errors(), LookupError, AttributeError, InvalidUpdateError):
+                logger.warning("Could not save the interrupted turn's memory mark")
+        raise
     finally:
+        PENDING_ROUTE.reset(token)
         if release is not None:
             release()
 

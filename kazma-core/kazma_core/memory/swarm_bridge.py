@@ -32,7 +32,7 @@ from typing import Any
 
 from kazma_core.background import spawn_background
 from kazma_core.memory.limits import episode_text
-from kazma_core.memory.local_model import fact_model
+from kazma_core.memory.local_model import UPGRADE_MARK, fact_model, strongest
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -173,7 +173,7 @@ def _insert_episode(
     from kazma_core.memory.forget import FORGOTTEN_TIER, chat_keys, refuses_write, turn_uid_of
 
     uid = turn_uid_of(metadata) if chat else ""
-    mark = metadata.get("local_model") or fact_model(conn, tenant_id, chat, metadata.get("chat_turn"), uid) or None
+    mark = strongest(metadata.get("local_model"), fact_model(conn, tenant_id, chat, metadata.get("chat_turn"), uid)) or None
     worker_keys = chat_keys(session_id, tenant_id=tenant_id)
     origin_keys = chat_keys(chat, tenant_id=tenant_id) if chat else []
     # The `source` param is the authoritative V2 categorization — it must
@@ -218,7 +218,7 @@ def _insert_episode(
                 return ""
             eid = existing or eid
         conn.execute(
-            """
+            f"""
             INSERT OR IGNORE INTO episodes (
                 id, tenant_id, session_id, turn_number,
                 user_text, assistant_text, summary_text,
@@ -226,7 +226,7 @@ def _insert_episode(
                 embedding_model_version, local_model
             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'episodic', ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET local_model=excluded.local_model
-            WHERE episodes.local_model IS NULL AND excluded.local_model IS NOT NULL
+            WHERE {UPGRADE_MARK}
               AND episodes.tenant_id=excluded.tenant_id AND episodes.tier!='forgotten'
             """,
             (

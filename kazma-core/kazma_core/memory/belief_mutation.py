@@ -48,7 +48,7 @@ from typing import Any
 
 # The one id rule (Memory audit M02): a copy here kept a-z0-9 only.
 from kazma_core.memory.entity_resolution import slug as _slug
-from kazma_core.memory.local_model import _FACT_MODEL, fact_model
+from kazma_core.memory.local_model import SHARED, _FACT_MODEL, fact_model, needs_local, strongest
 from kazma_core.observability.log_words import words_for_log
 from kazma_core.spaces.scope import space_named_or_bound
 
@@ -1096,7 +1096,8 @@ def _add_named_start(conn: sqlite3.Connection, belief_id: str, tenant_id: str, *
     from kazma_core.memory.hygiene import beliefs_write
 
     day = _written_day(gained=True)
-    if not day:
+    incoming = _FACT_MODEL.get()
+    if not day and not needs_local(incoming):
         return None
     row = conn.execute("SELECT metadata_json FROM beliefs WHERE id = ? AND tenant_id = ?",
                        (belief_id, tenant_id)).fetchone()
@@ -1109,9 +1110,14 @@ def _add_named_start(conn: sqlite3.Connection, belief_id: str, tenant_id: str, *
         # it happened.
         came = bool(day.get("happened") and not held.get("happened") and fact_days.compatible(told, kept))
         if not told or told == kept and not came or not (came or correct or fact_days.vaguer(kept, told)):
-            return None
-        if came and fact_days.vaguer(told, kept):
+            day = {}
+        elif came and fact_days.vaguer(told, kept):
             day["started"] = kept
+    if not day and not (held.get("local_model") == SHARED and needs_local(incoming)):
+        return None
+    if mark := strongest(held.get("local_model"), incoming):
+        held["local_model"] = mark
+    merged = fact_days.with_day(held, day) if day else held
     open_before = conn.in_transaction
     # An event is a list entry: told first without its day, it may be a row
     # the model labelled single-valued (the user's own never: its write would
@@ -1119,7 +1125,7 @@ def _add_named_start(conn: sqlite3.Connection, belief_id: str, tenant_id: str, *
     cur = beliefs_write(
         conn, "UPDATE beliefs SET metadata_json = ?, predicate_type = CASE WHEN ? THEN 'set' ELSE predicate_type END "
         "WHERE id = ? AND tenant_id = ? AND metadata_json IS ?",
-        (json.dumps(fact_days.with_day(held, day), ensure_ascii=False), 1 if told else 0, belief_id, tenant_id,
+        (json.dumps(merged, ensure_ascii=False), 1 if day and told else 0, belief_id, tenant_id,
          _col(row, "metadata_json", 0)))
     if not getattr(cur, "rowcount", 0):
         # The UPDATE opened a transaction on a default-mode connection even
@@ -1130,7 +1136,7 @@ def _add_named_start(conn: sqlite3.Connection, belief_id: str, tenant_id: str, *
         return None
     if began:
         conn.commit()
-    return {"action": "noop", "belief_id": belief_id, "superseded_id": None, "started_recorded": True}
+    return {"action": "noop", "belief_id": belief_id, "superseded_id": None, **({"started_recorded": True} if day else {})}
 
 
 def _bind_write_context(said_by: str | None, started: str | None, happened: bool = False,

@@ -9,7 +9,7 @@ import sqlite3
 import time
 from typing import Any
 
-from kazma_core.memory.local_model import _FACT_MODEL, embedding_filter
+from kazma_core.memory.local_model import LOCAL_MARK, SHARED, _FACT_MODEL, embedding_filter, needs_local, strongest
 from kazma_core.spaces.scope import space_named_or_bound, space_of_record
 
 logger = logging.getLogger(__name__)
@@ -165,7 +165,7 @@ def resolve_entity(
     # ── Tier 1: exact alias-hash or canonical-slug match ──
     try:
         existing = conn.execute(
-            """SELECT id FROM entities
+            f"""SELECT id, {LOCAL_MARK} FROM entities
                WHERE tenant_id = ? AND (
                    id = ? OR aliases_json LIKE ?
                ) LIMIT 1""",
@@ -173,6 +173,12 @@ def resolve_entity(
         ).fetchone()
         if existing:
             eid = existing["id"] if isinstance(existing, sqlite3.Row) else existing[0]
+            if existing[1] == SHARED and needs_local(mark := _FACT_MODEL.get()):
+                began = not conn.in_transaction
+                conn.execute("UPDATE entities SET metadata_json=json_set(metadata_json,'$.local_model',?) "
+                             f"WHERE id=? AND tenant_id=? AND ({LOCAL_MARK})=?", (mark, eid, tenant_id, SHARED))
+                if began:
+                    conn.commit()
             _store_name_vector(conn, eid, tenant_id, query_vector)
             return {"canonical_id": eid, "action": "exact_match"}
     except Exception:
@@ -376,11 +382,12 @@ def join_entities(conn: sqlite3.Connection, src: sqlite3.Row, tgt: sqlite3.Row, 
     from kazma_core.memory.self_hub import parse_aliases
 
     source, target, name = src["id"], tgt["id"], src["name"]
-    others = conn.execute(
-        "SELECT id FROM entities WHERE tenant_id=? AND id NOT IN (?,?) AND (name=? OR id=? OR aliases_json LIKE ?)",
-        (tenant, source, target, name, name, f"%{alias_hash(name)}%")).fetchall()
+    others = dict(conn.execute(
+        f"SELECT id,{LOCAL_MARK} FROM entities WHERE tenant_id=? AND (id IN (?,?,?) OR name=? OR aliases_json LIKE ?)",
+        (tenant, source, target, name, name, f"%{alias_hash(name)}%")))
+    mark = strongest(others.pop(target, None), others.pop(source, None))
     shared = name and name != source and any(
-        canonical_entity_id(conn, r[0], tenant_id=tenant) not in (source, target) for r in others)
+        canonical_entity_id(conn, eid, tenant_id=tenant) not in (source, target) for eid in others)
     skipped, aliases = 0, parse_aliases(src["aliases_json"]) + [name, source]
     if shared:
         skipped = conn.execute(
@@ -389,8 +396,9 @@ def join_entities(conn: sqlite3.Connection, src: sqlite3.Row, tgt: sqlite3.Row, 
         aliases = [a for a in aliases if a not in (name, alias_hash(name))]
     kept = parse_aliases(tgt["aliases_json"])
     kept.extend(a for a in aliases if a and a not in kept)
-    conn.execute("UPDATE entities SET aliases_json=? WHERE tenant_id=? AND id=?",
-                 (json.dumps(kept, ensure_ascii=False), tenant, target))
+    conn.execute("UPDATE entities SET aliases_json=?, metadata_json=CASE WHEN ?='' THEN metadata_json ELSE "
+                 "json_set(COALESCE(NULLIF(metadata_json,''),'{}'),'$.local_model',?) END WHERE tenant_id=? AND id=?",
+                 (json.dumps(kept, ensure_ascii=False), mark, mark, tenant, target))
     conn.execute("UPDATE entities SET metadata_json=json_set(COALESCE(NULLIF(metadata_json,''),'{}'),"
                  " '$.merged_into', ?) WHERE tenant_id=? AND id=?", (target, tenant, source))
     moved = conn.execute(

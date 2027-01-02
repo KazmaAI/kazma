@@ -271,10 +271,12 @@ async def test_share_for_one_turn(tools, sharing, monkeypatch):
     c.plan([c.search])
     sharing.on = True
     with monkeypatch.context() as patch:
-        for name in ("_marked", "_differs", "_tool_differs"):
-            patch.setattr(consent, name, lambda *_: pytest.fail("unexpected comparison"))
+        for name in ("_marked", "_differs"):
+            patch.setattr(consent, name, Mock(wraps=getattr(consent, name)))
+        patch.setattr(consent, "_tool_differs", lambda *_: pytest.fail("already marked"))
         done = await c.go()
         assert consent.may_retry_open(c.client, c.state, done)
+        assert consent._marked.call_count == consent._differs.call_count == 1 and done["local_memory_used"]
     assert sharing.reads == 1 and not done.get("local_memory_answers")
     first, last = c.client.chat.await_args_list
     assert c.secret in str(first.kwargs["messages"])

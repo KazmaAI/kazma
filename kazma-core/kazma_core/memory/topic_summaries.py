@@ -72,7 +72,9 @@ from typing import Any
 from kazma_core.memory.episode_text import BARE_SOURCES, read_metadata, speakers
 from kazma_core.memory.legacy_tables import LEGACY_SESSION_PREFIX, LEGACY_TURN
 from kazma_core.memory.limits import turn_key
-from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, _local_ref, embedding_filter, may_embed, read_turn
+from kazma_core.memory.local_model import (
+    WAIT_REASON, WaitForLocal, _local_ref, embedding_filter, may_embed, needs_local, read_turn, strongest,
+)
 
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
 from kazma_core.observability.log_words import error_for_log
@@ -379,7 +381,7 @@ def _load_turns(
             kept.outside |= outside
             kept.sources.append(str(row["id"]))
             # Keep the marked source even when its unmarked copy sorted first.
-            if row["local_model"] and not kept.local_model:
+            if strongest(kept.local_model, row["local_model"]) != kept.local_model:
                 kept.id, kept.local_model = str(row["id"]), row["local_model"]
             continue
         vector = None
@@ -735,7 +737,7 @@ def _default_chat(client: Any = None) -> tuple[ChatFn | None, str]:
 
 
 def _mark(turns: list[_Turn]) -> str:
-    return next((t.local_model for t in turns if t.local_model), "")
+    return strongest(*(t.local_model for t in turns))
 
 
 async def _ask(messages: list[dict[str, str]], mark: str, chat: ChatFn | None, model: str) -> tuple[Any, str]:
@@ -746,7 +748,7 @@ async def _ask(messages: list[dict[str, str]], mark: str, chat: ChatFn | None, m
             raise WaitForLocal(WAIT_REASON)
         return await local_chat(messages), actual
 
-    if mark:
+    if needs_local(mark):
         return await read_turn(mark, send)
     if chat is None:
         from kazma_core.llm_provider import LLMError
@@ -1056,7 +1058,7 @@ async def summarize_period(
                 continue
             try:
                 mark = _mark(group)
-                if not mark and chat is None:
+                if not needs_local(mark) and chat is None:
                     chat, model = await asyncio.to_thread(_default_chat)
                 # The prompt's days are in the operator's zone, a settings
                 # read: built off the loop.
@@ -1072,7 +1074,7 @@ async def summarize_period(
                 if not await asyncio.to_thread(_summaries_enabled):
                     return await asyncio.to_thread(_pause_week, tenant_id, period_key)
                 logger.warning("[summaries] the model call for %s failed: %s -- retried later", period_key, error_for_log(exc))
-                if not mark:
+                if not needs_local(mark):
                     return False
                 failed = True  # its local model is there and fails: the other topics do not wait for it
                 continue
@@ -1157,7 +1159,7 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
             return True
         turns.sort(key=lambda t: t.at)
         mark = _mark(turns)
-        if not mark and chat is None:
+        if not needs_local(mark) and chat is None:
             chat, model = await asyncio.to_thread(_default_chat)
         try:
             messages = await asyncio.to_thread(_messages, turns, row["period_key"], row["period_start"])

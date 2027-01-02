@@ -156,6 +156,23 @@ def _share_enabled():
         return False
 
 
+async def _used(state, *preview, executor=None, calls=None, compare=True):
+    """Permission is already settled. A failed comparison affects only what we store.
+    Without *compare*, any marked memory of the space counts as read."""
+    try:
+        if not await asyncio.to_thread(_marked, space_of_state(state)):
+            return False
+        if calls is None:
+            return not compare or await asyncio.to_thread(_differs, state, *preview)
+        for call in calls:
+            if await _tool_differs(executor, [call]):
+                return True
+        return False
+    except (*store_errors(), LookupError, AttributeError, ImportError, ArithmeticError, LLMError):
+        logger.warning("Local memory comparison unavailable. Marking the turn.")
+        return True
+
+
 async def prepare(state, client, model, allow, messages, text, mode, query):
     from kazma_core.agent.graph_tool_worker import _card_answer
 
@@ -163,7 +180,7 @@ async def prepare(state, client, model, allow, messages, text, mode, query):
     answers = state.get("local_memory_answers") or {}
     patch = {"local_memory_mode": "closed", "local_memory_shared": False}
     if not state.get("iteration"):
-        patch["local_memory_notice"] = False
+        patch.update(local_memory_notice=False, local_memory_used=False)
     try:
         interactive = _interactive(state, allow, who)
         # A pending question already started with sharing off. Consume its answer on replay.
@@ -173,16 +190,22 @@ async def prepare(state, client, model, allow, messages, text, mode, query):
         else:
             shared = not resuming and await asyncio.to_thread(_share_enabled)
         patch["local_memory_shared"] = shared
-        local = not shared and await asyncio.to_thread(_local_ref, client, model or "", next_call=True)
+        permitted = shared or (interactive and answers.get(who) == "yes")
+        local = await asyncio.to_thread(_local_ref, client, model or "", next_call=True)
         # With nothing marked there is nothing to leave out: the turn reads as before, other replicas' rows too.
-        if not resuming and (shared or local or (interactive and answers.get(who) == "yes")
-                             or not await asyncio.to_thread(_marked, space_of_state(state))):
+        if not resuming and (permitted or local or not await asyncio.to_thread(_marked, space_of_state(state))):
             patch["local_memory_mode"] = "open"
+            if (permitted or local) and not state.get("iteration"):
+                # A local model's own mark wins. This one is for a cloud backup that goes on with its prompt.
+                patch["local_memory_used"] = await _used(
+                    state, messages, text, mode, query, model, compare=not local)
         elif not state.get("iteration") and who not in answers and (
                 resuming or await asyncio.to_thread(_differs, state, messages, text, mode, query, model)):
             patch.update(await _ask(text, who, answers, [0], interactive))
             if local:
                 patch.update(local_memory_mode="open", local_memory_notice=False)
+            elif patch["local_memory_mode"] == "open":
+                patch["local_memory_used"] = True
     except (*store_errors(), AttributeError, LookupError, ImportError, LLMError):
         logger.warning("Local memory consent unavailable. Keeping local memories out.")
 
@@ -228,13 +251,18 @@ async def _tool_differs(executor, calls):
 async def prepare_tools(state, pending, executor, allow, asked, stack):
     from kazma_core.agent.graph_tool_worker import _card_answer, _last_user_text
 
-    if state.get("local_memory_mode") != "closed":
-        return {}, {}
     calls = [tc for tc in pending if tc["name"] in MEMORY_READERS]
     if not calls:
         return {}, {}
     who = bound_asker() or ""
     answers = state.get("local_memory_answers") or {}
+    if state.get("local_memory_mode") != "closed":
+        if (state.get("local_memory_mode") == "open" and not state.get("local_memory_used")
+                and (state.get("local_memory_shared") or answers.get(who) == "yes")
+                and (state.get("memory_route") or {}).get("local_model") == ""
+                and await _used(state, executor=executor, calls=calls)):
+            return {"local_memory_used": True}, {}
+        return {}, {}
     patch = {}
     if answers.get(who) != "no" and not state.get("local_memory_notice"):
         try:
@@ -251,6 +279,7 @@ async def prepare_tools(state, pending, executor, allow, asked, stack):
             return {}, {}
         if patch.get("local_memory_mode") == "open":
             stack.enter_context(local_sharing("open"))
+            patch["local_memory_used"] = True
             return patch, {}
     reason = "hasn't allowed them here" if patch.get("local_memory_notice") or state.get("local_memory_notice") else "said no"
     note = (f"\nMemories from chats with a local model are left out of this result, because the person {reason}."

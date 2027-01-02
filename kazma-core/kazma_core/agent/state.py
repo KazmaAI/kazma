@@ -439,7 +439,8 @@ class SupervisorState(TypedDict, total=False):
     local_memory_mode: str
     local_memory_shared: bool  # install choice at the start of this turn, including its tool rounds
     local_memory_notice: bool
-    memory_route: dict[str, str]  # turn id and local model, empty once a cloud client sees it
+    local_memory_used: bool  # an open cloud prompt or tool result included marked memory
+    memory_route: dict[str, str]  # turn id and memory mark (local model, shared or empty)
     _post_turn_memory: dict[str, Any]
     """Signal that post-turn memory work is pending for this thread.
 
