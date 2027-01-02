@@ -685,5 +685,15 @@ def _ensure_core_schema(pool: PostgresPool) -> None:
                 *split_statements(ddl),
                 "ALTER TABLE kazma_chat_sessions ADD COLUMN IF NOT EXISTS pinned BOOLEAN DEFAULT FALSE",
             ])
+            # A savepoint keeps a failed optional index from undoing required migrations.
+            try:
+                with conn.transaction():
+                    ensure_schema(cur, """
+                        CREATE INDEX IF NOT EXISTS idx_chat_sessions_thread_tenant
+                            ON kazma_chat_sessions(thread_id, tenant_id);
+                        CREATE INDEX IF NOT EXISTS idx_chat_sessions_session ON kazma_chat_sessions(session_id);
+                    """)
+            except pool._driver_errors:
+                logger.warning("[PostgresPool] Chat indexes unavailable. Lookups may be slower.")
         conn.commit()
     logger.info("[PostgresPool] core schema ensured")

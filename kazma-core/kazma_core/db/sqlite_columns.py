@@ -26,9 +26,25 @@ import logging
 import re
 import sqlite3
 from collections.abc import Iterable
+from functools import cache
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+@cache
+def _warn_index(table: str) -> None:
+    logger.warning("[sqlite] Could not build indexes for %s. Lookups may be slower.", table)
+
+
+def optional_indexes(conn: sqlite3.Connection, table: str, statements: Iterable[str]) -> None:
+    """A failed optimization must not keep an otherwise readable store closed."""
+    for sql in statements:
+        try:
+            conn.execute(sql)
+        except sqlite3.Error:
+            _warn_index(table)
+
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 

@@ -369,7 +369,7 @@ class SessionManager:
                 )
             """)
             # ── In-place migrations for existing DBs ──
-            from kazma_core.db.sqlite_columns import add_missing_columns
+            from kazma_core.db.sqlite_columns import add_missing_columns, optional_indexes
 
             add_missing_columns(
                 self._conn,
@@ -381,6 +381,10 @@ class SessionManager:
                     ("pinned", "INTEGER DEFAULT 0"),
                 ),
             )
+            optional_indexes(self._conn, "sessions", (
+                "CREATE INDEX IF NOT EXISTS idx_sessions_thread_tenant ON sessions(thread_id, tenant_id)",
+                "CREATE INDEX IF NOT EXISTS idx_sessions_session ON sessions(session_id)",
+            ))
 
     def _session_from_row(
         self,
@@ -1038,7 +1042,8 @@ class SessionManager:
                     row = self._conn.execute(
                         "SELECT tenant_id, session_id, messages, created_at, total_cost, "
                         "total_tokens, thread_id, updated_at, title, archived, pinned "
-                        "FROM sessions WHERE tenant_id = ? AND thread_id = ?",
+                        # The old tenant-key scan found the first session id on a shared thread.
+                        "FROM sessions WHERE tenant_id = ? AND thread_id = ? ORDER BY +session_id LIMIT 1",
                         (tenant_id, thread_id),
                     ).fetchone()
                     if not row:
