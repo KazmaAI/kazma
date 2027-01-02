@@ -188,6 +188,9 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
     terms = content_terms(query)
     # coverage already accepts the conjunction on a passage word. A question
     # can carry it instead. Keep the original denominator and exact matches.
+    # Nor does a word said twice («حسابي في حساب») or the article alone («الـ API») add evidence.
+    terms = [t for i, t in enumerate(terms) if t != "ال" and not any(
+        coverage([a], b, asked=query) == 1 for said in terms[:i] for a, b in ((t, said), (said, t)))]
     bare_terms = [without_prefix(term, "وف") or term for term in terms]
     alternatives = {t: prefix_forms(t) for t in terms if not t.isascii()}
     # Keep the guard below for an ambiguous lone conjunction: وسادة is
