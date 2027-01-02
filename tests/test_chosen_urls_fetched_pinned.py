@@ -637,7 +637,6 @@ _AMBIENT = {
     "agent_handler/swarm_output": 1, "routers/github": 1, "routers/github_client": 2,
     **{f"adapters/{app}_{kind}": 1 for app in ("discord", "telegram", "slack") for kind in ("bus", "diagnose")},
     "proxy/client": 2,  # _client_common_kwargs forces trust_env=False
-    "memory/backends": 6, "memory/embedder": 1, "mcp/manager": 2,  # separate memory and MCP work
 }
 
 

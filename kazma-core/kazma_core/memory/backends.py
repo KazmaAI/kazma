@@ -22,6 +22,7 @@ from contextlib import nullcontext
 from typing import Any, Protocol, runtime_checkable
 
 from kazma_core.db import availability
+from kazma_core.http_tls import trust_env
 from kazma_core.spaces.row_work import door_hides, install_statements, row_statements
 from kazma_core.spaces.scope import space_named_or_bound, space_of_record, spaces_enforced
 
@@ -465,7 +466,7 @@ class QdrantVectorBackend:
             return hit[1]
         state = "unreachable"
         try:
-            with httpx.Client(timeout=self._timeout) as client:
+            with httpx.Client(timeout=self._timeout, trust_env=trust_env(self._url)) as client:
                 r = client.get(
                     f"{self._url}/collections/{self._collection}",
                     headers=self._headers(),
@@ -516,7 +517,7 @@ class QdrantVectorBackend:
         try:
             import httpx
 
-            with httpx.Client(timeout=self._timeout) as client:
+            with httpx.Client(timeout=self._timeout, trust_env=trust_env(self._url)) as client:
                 body: dict[str, Any] = {
                     "vector": list(query_vec),
                     "limit": max(1, int(limit)),
@@ -576,7 +577,7 @@ class QdrantVectorBackend:
             ]
             if kind:
                 must.append({"key": "kind", "match": {"value": str(kind)}})
-            with httpx.Client(timeout=self._timeout) as client:
+            with httpx.Client(timeout=self._timeout, trust_env=trust_env(self._url)) as client:
                 r = client.post(
                     f"{self._url}/collections/{self._collection}/points/search",
                     headers=self._headers(),
@@ -625,7 +626,7 @@ class QdrantVectorBackend:
                 f"{point_id[:8]}-{point_id[8:12]}-{point_id[12:16]}-"
                 f"{point_id[16:20]}-{point_id[20:32]}"
             )
-            with httpx.Client(timeout=self._timeout) as client:
+            with httpx.Client(timeout=self._timeout, trust_env=trust_env(self._url)) as client:
                 self._ensure_collection(client)
                 r = client.put(
                     f"{self._url}/collections/{self._collection}/points"
@@ -659,7 +660,7 @@ class QdrantVectorBackend:
         query = "?wait=true" if op == "delete" else ""
         tenant = {"must": [{"key": "tenant_id", "match": {"value": str(tenant_id)}}]}
         try:
-            with httpx.Client(timeout=self._timeout) as client:
+            with httpx.Client(timeout=self._timeout, trust_env=trust_env(self._url)) as client:
                 r = client.post(f"{self._url}/collections/{self._collection}/points/{op}{query}",
                                 headers=self._headers(), json={**body, "filter": tenant})
         except httpx.HTTPError as exc:
@@ -698,7 +699,7 @@ class QdrantVectorBackend:
                 f"{point_id[:8]}-{point_id[8:12]}-{point_id[12:16]}-"
                 f"{point_id[16:20]}-{point_id[20:32]}"
             )
-            with httpx.Client(timeout=self._timeout) as client:
+            with httpx.Client(timeout=self._timeout, trust_env=trust_env(self._url)) as client:
                 r = client.post(
                     f"{self._url}/collections/{self._collection}/points/delete"
                     "?wait=true",
