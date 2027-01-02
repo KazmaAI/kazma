@@ -81,6 +81,7 @@ def _parse(owner, html, url, profile, login_only):
 
 def _decode(result, *, sitemap=False):
     from kazma_core.web_acquire.document import PAGE_TEXT_MAX
+    from kazma_core.web_acquire.quality import TITLE_MAX
     from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
 
     try:
@@ -99,11 +100,13 @@ def _decode(result, *, sitemap=False):
                     or data['kind'] == 'sitemapindex' and len(data['urls']) > 64):
                 raise ValueError('Invalid sitemap output')
             return data
-        keys = {'status', 'page_data', 'text', 'truncated', 'dynamic_tabs', 'links', 'links_complete', 'login'}
+        keys = {'status', 'title', 'page_data', 'text', 'truncated', 'dynamic_tabs', 'links', 'links_complete', 'login'}
         if set(data) != keys or data['status'] != 'ok' or not isinstance(data['text'], str) or len(data['text']) > PAGE_TEXT_MAX:
             raise ValueError('Invalid parser output')
         if not isinstance(data['page_data'], str) or len(data['page_data']) > 16_000:
             raise ValueError('Invalid page data')
+        if not isinstance(data['title'], str) or len(data['title']) > TITLE_MAX:
+            raise ValueError('Invalid page title')
         if any(type(data[key]) is not bool for key in ('truncated', 'dynamic_tabs', 'links_complete', 'login')):
             raise ValueError('Invalid parser metadata')
         if not isinstance(data['links'], list) or len(data['links']) > 2000:
@@ -187,8 +190,10 @@ def _worker():
     if profile == 'sitemap':
         print(json.dumps(_sitemap(html), ensure_ascii=False))
         return
-    data = {'status': 'ok', 'page_data': '', 'text': '', 'truncated': False, 'dynamic_tabs': False,
-        'links': [], 'links_complete': True, 'login': _load('quality').is_login_document(html)}
+    quality = _load('quality')
+    data = {'status': 'ok', 'title': quality.page_title(html), 'page_data': '', 'text': '',
+        'truncated': False, 'dynamic_tabs': False,
+        'links': [], 'links_complete': True, 'login': quality.is_login_document(html)}
     if not request['login_only'] and not data['login']:
         with contextlib.redirect_stdout(sys.stderr):
             reader = _load('document')
