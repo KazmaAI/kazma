@@ -280,7 +280,9 @@ def _check_pair(authorize, days, en_day, ar_day, due, en, ar):
     ("remind me tomorrow at 8.30 to call Dana", "08:30"), ("ذكرني باجر 3.30 العصر أتصل بدانة", "15:30"),
     ("remind me to pay 20.00 tomorrow at 9am", "09:00"), ("ذكرني أحول 20.00 باجر الساعة 9 الصبح", "09:00"),
     ("remind me tomorrow around 3pm to call Dana", "15:00"), ("remind me tomorrow around 3 to call Dana", None),
-    ("remind me to call Dana at 5 tomorrow at 9am", None), ("ذكرني باجر حوالي 3 أتصل بدانة", None),
+    ("remind me to call Dana at 5 tomorrow at 9am", None), ("remind me between 9am and 11 tomorrow", None),
+    ("ذكرني بين 3 العصر و 5 باجر", None), ("ذكرني من 9 الصبح إلى 11 باجر", None),
+    ("remind me around 3 tomorrow at 9am", None), ("remind me on 3/5 tomorrow at 9am", None), ("ذكرني باجر حوالي 3 أتصل بدانة", None),
     ("remind me tomorrow between 3pm and 5pm to call Dana", None), ("ذكرني باجر بين 3 م و5 م أتصل بدانة", None),
 ])
 def test_an_amount_is_no_clock(text, due):
