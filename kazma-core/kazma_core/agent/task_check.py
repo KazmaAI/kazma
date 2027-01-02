@@ -21,9 +21,11 @@ from kazma_core.agent.task_ledger import (
     MAX_STEPS,
     LedgerStep,
     TaskLedger,
+    asks_at_the_end,
     format_ledger_block,
     get_ledger_store,
 )
+from kazma_core.memory.own_words import message_words
 from kazma_core.turn_notes import note_kind
 
 logger = logging.getLogger(__name__)
@@ -74,7 +76,7 @@ def _task_under_step_budget(ledger: TaskLedger | None) -> bool:
 
 
 def _is_arabic_text(text: str) -> bool:
-    return any("\u0600" <= ch <= "\u06FF" for ch in str(text or ""))
+    return _said(text, lambda lang: lang).startswith("ar")
 
 
 def _latest_user_message(messages: list[dict[str, Any]]) -> str:
@@ -330,9 +332,49 @@ def _promote_next(ledger: TaskLedger, state: dict[str, Any]) -> None:
         ledger.declare_next(nxt.title)
 
 
+def read_attachment(step: LedgerStep, messages: list[dict[str, Any]]) -> str:
+    """Name of the whole file this step read in the person's latest message."""
+    from kazma_core.agent.outside_request import words
+    from kazma_core.agent.plan_fence import latest_person_text
+    from kazma_core.agent.step_proof import _COMMANDS, _named_by_title
+    from kazma_core.safety.prompt_fence import outside_fences, whole_fences
+
+    if step.kind != "read":
+        return ""
+    text = latest_person_text(messages)
+    spans = whole_fences(text, source="document_attachment")
+    if not spans:
+        return ""
+    title = step.title.casefold()
+    if _COMMANDS.intersection(re.findall(r"\w+", title)) or re.search(
+        r"\b(?:run|execute|command|shell|bash|powershell|cmd|شغل|شغّل|تشغيل|تنفيذ|نفذ|نفّذ|الأمر|الامر)\b", title
+    ):
+        return ""
+    named = _named_by_title(title)
+    if named["address"] or named["page"]:
+        return ""
+    single = outside_fences(text).count("[Attached") == 1
+    # Treat even unknown extensions and explicit paths as named targets.
+    targets = {word for word in words(title) if any(c in word for c in "./\\")}
+    targets.update(named["file"])
+    phrase = " " + " ".join(words(title)) + " "
+    for start, _ in spans:
+        header = text[text.rfind("\n", 0, start - 1) + 1:start - 1]
+        web = re.fullmatch(r"\[Attached file: ([^\[\]]+)\]", header)
+        app = re.fullmatch(r"\[Attached: ([^\[\]]+) — the whole file, [\d,]+ characters?(?: \(UTF-16\))?\.\]", header)
+        if match := web or app:
+            name = match[1].strip()
+            if not name:
+                continue
+            if (single and not targets) or (f" {name.casefold()} " in phrase and targets <= set(words(name.casefold()))):
+                return name
+    return ""
+
+
 def _verify_pending_claims(
     ledger: TaskLedger,
     state: dict[str, Any],
+    answering: LedgerStep | None = None,
 ) -> tuple[bool, list[str]]:
     """Verify every ``pending_claim`` on *ledger*'s steps (Spec section 4.3).
 
@@ -349,6 +391,12 @@ def _verify_pending_claims(
     refusals: list[str] = []
 
     for step in ledger.steps:
+        if step.status in ("running", "pending") and (step.pending_claim or step is answering):
+            if name := read_attachment(step, state.get("messages") or []):
+                step.status, step.pending_claim = "done", {}
+                step.evidence = {"tool": "attachment", "summary": name, "call_id": ""}
+                any_accepted = True
+                continue
         if step.status == "done" or not step.pending_claim:
             continue
         claim = dict(step.pending_claim)
@@ -557,7 +605,7 @@ def _said(user_text: str, say: Any) -> str:
     languages (UI 1)."""
     from kazma_core.language_lock import in_their_language
 
-    return in_their_language(user_text, say("en"), say("ar"))
+    return in_their_language(message_words(user_text), say("en"), say("ar"))
 
 
 def _read_only_question(user_text: str, write_steps: list[LedgerStep]) -> str:
@@ -784,6 +832,22 @@ def _is_task_confirmation(text: str, after_tool: bool) -> bool:
                        "تمتالإجابةعلىجميعالأجزاءأعلاه", "تمتالإجابةعنجميعالأجزاءأعلاه"}
 
 
+def _without_repeat(reply: str, answer: str) -> str:
+    """Keep the first spelling of a repeated answer and any new sentence."""
+    marks = ".!?؟،,؛;:…。！"
+    tokens = list(re.finditer(r"\S+", reply))
+    folded = [word[0].casefold() for word in tokens]
+    for previous in (answer, *answer.split("\n\n")):
+        old = previous.casefold().rstrip(marks).split()
+        if not old or len(tokens) < len(old):
+            continue
+        head = folded[:len(old)]
+        head[-1] = head[-1].rstrip(marks)
+        if head == old:
+            return reply[tokens[len(old) - 1].end():].lstrip()
+    return reply
+
+
 def answer_addition(reply: str, answer: str, *, after_tool: bool = False) -> str:
     """What the check's *reply* adds to *answer*: nothing for an acknowledgement,
     a repeat, leaked tool markup or a stub (respond would drop the whole answer)."""
@@ -795,7 +859,7 @@ def answer_addition(reply: str, answer: str, *, after_tool: bool = False) -> str
     # "DONE. More" and "DONE" on its own line; "تم إرسال ..." is a sentence.
     if _is_task_confirmation(word, after_tool) and (word[-1:] in ".!*" or rest.lstrip(" \t").startswith("\n")):
         extra = rest.strip()
-    extra = extra.removeprefix(answer.strip() + "\n").strip()
+    extra = _without_repeat(extra, answer.strip())
     repeated = "\n" + extra + "\n" in "\n" + answer.strip() + "\n"
     if _is_task_confirmation(extra, after_tool) or repeated or is_unusable_assistant_content(extra):
         return ""
@@ -827,7 +891,8 @@ async def append_effect_question(ledger: TaskLedger, messages: list[dict[str, An
     if effect_asked(wait):
         return
     draft = list(messages)
-    _add_line(draft, _format_effect_uncertain_question(ledger, tool_name=wait.get("tool", "")))
+    _add_line(draft, _format_effect_uncertain_question(ledger, tool_name=wait.get("tool", ""),
+                                                       user_text=_latest_user_message(messages)))
     if await asyncio.to_thread(mark_effect_asked, ledger):
         messages[:] = draft
 
@@ -891,6 +956,13 @@ async def task_check_node(state: SupervisorState) -> dict[str, Any]:
     return {**(await _check_live_task(ledger, state, thread_id, messages, exit_cause)), **seen}
 
 
+def _answered_read(step: LedgerStep | None, cause: str, answer: str, state: SupervisorState) -> LedgerStep | None:
+    if cause == "model_done" and answer and step and step.status == "running" and step.kind == "read":
+        if not _declined_calls(state):
+            return step
+    return None
+
+
 async def _check_live_task(
     ledger: TaskLedger,
     state: SupervisorState,
@@ -915,7 +987,9 @@ async def _check_live_task(
     # may read the workspace's repository config (step_proof).
     # Only settle the step the answer was for, never one promoted by verification.
     answering = ledger.continuation_step()
-    any_accepted, refusal_notes = await asyncio.to_thread(_verify_pending_claims, ledger, state)
+    any_accepted, refusal_notes = await asyncio.to_thread(
+        _verify_pending_claims, ledger, state, _answered_read(answering, exit_cause, assistant_text, state),
+    )
     if exit_cause == "model_done":
         _accepted, _notes = await asyncio.to_thread(_close_summary_with_answer, ledger, state, assistant_text)
         any_accepted = any_accepted or _accepted
@@ -944,14 +1018,8 @@ async def _check_live_task(
         # task's inbox, read by nothing, after "Added to the running task"
         # (2026-12). One that comes after this is told as not read
         # (graph_respond), and once the task is done none is taken.
-        came = await _steers_that_came(ledger)
-        if came is None:
-            return _gone_meanwhile(ledger)
-        if came:
-            from kazma_core.agent.steer import soft_steer_note
-
-            notes = [{"role": "user", "content": soft_steer_note(text)} for text in came]
-            return _back_to_supervisor([*messages, *notes], task_check_nudge=False, exit_cause="")
+        if route := await _before_ending(ledger, messages):
+            return route
         unanswered = ledger.continuation_step()
         if unanswered is not None:
             # Blocked by the model, not by the person: work is left, and only
@@ -1053,7 +1121,51 @@ async def _check_live_task(
                 "task_check_nudge": False,
             }
 
-    # No-progress counter.
+    return await _progress(ledger, state, messages, exit_cause, any_accepted, refusal_notes)
+
+
+async def _before_ending(ledger: TaskLedger, messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    from kazma_core.agent.steer import soft_steer_note
+
+    came = await _steers_that_came(ledger)
+    if came is None:
+        return _gone_meanwhile(ledger)
+    if came:
+        notes = [{"role": "user", "content": soft_steer_note(text)} for text in came]
+        return _back_to_supervisor([*messages, *notes], task_check_nudge=False, exit_cause="", checked_answer="")
+    return None
+
+
+def _needs_answer(reply: str) -> bool:
+    """Example lists and a courtesy sign-off do not block work."""
+    lines = [line for line in reply.splitlines() if not re.match(r"\s*(?:[-*•]|\d+[.)])\s", line)]
+    prose = "\n".join(lines).strip()
+    return asks_at_the_end(re.sub(
+        r"(?:^|(?<=[.!؟?\n]))\s*(?:anything else|(?:هل )?(?:هناك )?شيء آخر|شي ثاني)[?؟]$",
+        "", prose, flags=re.IGNORECASE,
+    ))
+
+
+async def _progress(ledger: TaskLedger, state: SupervisorState, messages: list[dict[str, Any]],
+                    cause: str, any_accepted: bool, refusal_notes: list[str]) -> dict[str, Any]:
+    answer = _latest_assistant_message(messages) if cause == "model_done" else ""
+    asked = not any_accepted and not state.get("scheduled_occurrence") and _needs_answer(answer)
+    if asked and (step := ledger.continuation_step()):
+        if route := await _before_ending(ledger, messages):
+            return route
+        step.status, step.blocked_reason = "blocked", "the person was asked how to go on"
+        ledger.wait_for_the_person(step)
+        if not await _save_ledger(ledger):
+            return _gone_meanwhile(ledger)
+        return {"next_node": NodeName.RESPOND, "task_check_nudge": False}
+
+    # A further check uses the same quiet stream and final merge as a no-plan check.
+    checked = state.get("checked_answer") or ""
+    if answer and checked:
+        from kazma_core.agent.graph_respond import _finish_checked_answer
+
+        _finish_checked_answer(messages, checked, ledger.thread_id)
+        answer = messages[-1]["content"]
     no_prog = 0 if any_accepted else int(ledger.counters.get("no_progress", 0) or 0) + 1
     ledger.counters["no_progress"] = no_prog
     if no_prog >= _MAX_NO_PROGRESS:
@@ -1063,11 +1175,18 @@ async def _check_live_task(
         ledger.touch()
         if not await _save_ledger(ledger):
             return _gone_meanwhile(ledger)
-        return {"next_node": NodeName.RESPOND, "task_check_nudge": False}
+        # An unsupported declaration of completion still yields to the stop notice.
+        kept = answer or checked
+        if all(re.fullmatch(r"(?:(?:all |everything (?:is )?)?(?:done|finished|complete)|تم(?: كل شيء)?|اكتمل العمل)",
+                            line.strip(), re.IGNORECASE) for line in re.split(r"[.!\n]+", kept) if line.strip()):
+            kept = ""
+        return {"next_node": NodeName.RESPOND, "task_check_nudge": False,
+                "messages": messages, "checked_answer": kept}
 
+    # A finished step's update is narration. The next step starts its own answer.
     if not await _save_ledger(ledger):
         return _gone_meanwhile(ledger)
-    return _nudge_open_step(ledger, messages, refusal_notes)
+    return _nudge_open_step(ledger, messages, refusal_notes, "" if any_accepted else answer or checked)
 
 
 async def _route_without_task(
@@ -1120,7 +1239,7 @@ def _close_summary_with_answer(
 
 
 def _nudge_open_step(
-    ledger: TaskLedger, messages: list[dict[str, Any]], refusal_notes: list[str],
+    ledger: TaskLedger, messages: list[dict[str, Any]], refusal_notes: list[str], checked: str,
 ) -> dict[str, Any]:
     """Back to the supervisor, naming the open step (never stacking notes)."""
     open_step = next((s for s in ledger.steps if s.status == "running"), None) or next(
@@ -1138,6 +1257,7 @@ def _nudge_open_step(
     note_text = (block + "\n" + "\n".join(extra)).strip() if block else ("[KAZMA:TASK-LEDGER]\n" + "\n".join(extra))
     return _back_to_supervisor(
         _replace_task_ledger_note(messages, note_text),
+        checked_answer=checked,
         task_check_nudge=True,
         exit_cause="",
     )
