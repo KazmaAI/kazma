@@ -234,3 +234,19 @@ async def test_bad_failover_lookup_preserves_the_primary_error(monkeypatch, brok
     with pytest.raises(LLMError) as raised:
         await rc.resilient_chat(SimpleNamespace(chat=limited), messages=[], max_attempts=1)
     assert raised.value is primary and llm_provider._rate_backup.get() is None
+
+
+async def test_a_client_of_before_a_settings_change_is_not_kept():
+    from kazma_core.agent.resilient_chat import Failover
+
+    registry = SimpleNamespace(generation=1)
+
+    def get_client(name):
+        registry.generation += registry.changes
+        return SimpleNamespace(provider_name=name, config=SimpleNamespace(model=name, base_url="http://127.0.0.1"))
+
+    registry.get_client = get_client
+    for registry.changes, kept in ((1, False), (0, True)):
+        failover = Failover(SimpleNamespace(), "first", {}, {}, lambda _registry: None)
+        assert await failover.candidate(registry, "backup") is not None
+        assert ("backup" in failover.clients) is kept

@@ -266,8 +266,10 @@ class Failover:
     async def candidate(self, registry: Any, name: str) -> Any:
         backup = dict(self.frozen.clients)[name] if self.frozen is not None else self.clients.get(name)
         if backup is None:
+            built_for = getattr(registry, "generation", None)
             backup = await asyncio.to_thread(registry.get_client, name)
-            self.clients[name] = backup
+            if getattr(registry, "generation", None) == built_for:  # else Settings changed meanwhile
+                self.clients[name] = backup
         if _is_the_primary(self.client, _primary_name(self.client, self.model), backup, name):
             return None
         return backup
