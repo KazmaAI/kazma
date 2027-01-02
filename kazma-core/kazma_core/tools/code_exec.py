@@ -964,15 +964,14 @@ def _docker_result(status: int | None, stdout: bytes, stderr: bytes) -> str:
         stderr = stderr.replace(_DOCKER_STARTED, b"", 1)
     elif status:
         message = stderr.decode(errors="replace").strip().lower()
-        pulled = "downloaded newer image" in message
-        if message.startswith("unable to find image ") and not (pulled or stdout):
-            raise _DockerNotStarted("Docker image unavailable")
+        if message.startswith("unable to find image "):
+            pull, refused, message = message.rpartition("\ndocker: ")
+            if refused and not stdout and "\nstatus: " not in pull:
+                raise _DockerNotStarted("Docker image unavailable")
         reason = message.removeprefix("docker: ").removeprefix("error response from daemon: ")
         if not stdout and (reason.startswith(_DOCKER_REFUSALS) or (
                 reason.startswith("error during connect: ") and ("/_ping" in reason or "/containers/create" in reason))):
             raise _DockerNotStarted("Docker did not take the code")
-        if status != 125 and not message.startswith("docker:"):
-            return _format_output(status, stdout, stderr)
         raise OSError("Docker run failed without a confirmed result")
     return _format_output(status, stdout, stderr)
 

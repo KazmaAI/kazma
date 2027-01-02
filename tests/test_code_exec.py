@@ -464,7 +464,11 @@ async def test_a_script_that_takes_too_long_is_stopped_and_says_so(monkeypatch, 
           b"not found in $PATH\n\nRun 'docker run --help' for more information", False),
     (125, b"Unable to find image 'a' locally\nStatus: Downloaded newer image for a\ndocker: error waiting for "
           b"container: EOF", True),
+    (125, b"Unable to find image 'a' locally\nStatus: Downloaded newer image for a\ndocker: Error response from "
+          b"daemon: failed to create task for container: no", False),
     (125, b'docker: error during connect: Post "http://x/v1/containers/abc/start": EOF', True),
+    (137, b"Unable to find image 'a' locally\n1: Pulling from library/a\nDigest: sha256:1", True),
+    (137, b"", True), (1, b"Killed", True), (1, b"write /dev/stdout: broken pipe", True),
 ])
 def test_what_docker_says_before_the_code_can_start(status, error, began):
     with pytest.raises(OSError if began else code_exec._DockerNotStarted):
