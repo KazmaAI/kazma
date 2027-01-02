@@ -631,6 +631,12 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
             await asyncio.to_thread(judge_used, recall_turn_key(state.get("thread_id"), messages),
                                     answer=_answer, question=extract_latest_user_text(messages))
 
+    if state.get("local_memory_notice"):
+        from kazma_core.safety.card_notes import LOCAL_WORDS, card_language
+
+        words = LOCAL_WORDS["chat.local_omitted"]
+        _add_line(messages, words.get(card_language(str(messages[-1].get("content"))), words["en"]))
+
     # Post-turn memory: mark this turn as finished so the turn's closer
     # (kazma_ui.turn_runtime.close_turn, which every transport runs) hands
     # it to memory AFTER the graph is terminal -- memory writes never run

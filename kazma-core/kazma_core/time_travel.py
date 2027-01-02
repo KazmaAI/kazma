@@ -1453,6 +1453,8 @@ def checkpoint_payload_from_snapshot(
     if not dest:
         raise ValueError("thread_id is required")
     payload = dict(state)
+    if dest != state.get("thread_id") or "local_memory_answers" not in state:
+        payload["local_memory_answers"] = {}
     messages = payload.get("messages")
     if isinstance(messages, list):
         payload["messages"] = list(messages)

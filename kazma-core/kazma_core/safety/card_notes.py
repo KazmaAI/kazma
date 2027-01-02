@@ -320,6 +320,20 @@ def reason_notes(calls: list[tuple[str, list[dict[str, Any]]]]) -> list[dict[str
     return out
 
 
+LOCAL_WORDS = {
+    "chat.local_memory": {
+        "en": "I know something about this from a chat with a local model. May I use it here?",
+        "ar": "أعرف شيئًا عن هذا من محادثة مع نموذج محلي. هل تسمح لي باستخدامه هنا؟",
+    },
+    "chat.local_yes": {"en": "Yes", "ar": "نعم"},
+    "chat.local_no": {"en": "No", "ar": "لا"},
+    "chat.local_omitted": {
+        "en": "I left out something from a chat with a local model, because I couldn't ask here.",
+        "ar": "تركتُ شيئًا من محادثة مع نموذج محلي لأني لم أتمكن من السؤال هنا.",
+    },
+}
+
+
 def card_language(user_text: str | None) -> str:
     """``"ar"``, ``"en"``, or ``""`` (both) for the message a card answers."""
     from kazma_core.language_lock import detect_user_language

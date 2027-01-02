@@ -26,6 +26,13 @@ def sharing_closed() -> bool:
     return _sharing.get() == "closed"
 
 
+def marked_tables() -> dict[str, str]:
+    from kazma_core.memory.local_model import LOCAL_MARK
+
+    return {"episodes": "local_model!=''",
+            **{t: f"({LOCAL_MARK})!=''" for t in ("beliefs", "entities", "memory_summaries")}}
+
+
 def _filters() -> dict[str, str]:
     from kazma_core.memory.local_model import LOCAL_MARK, ordinary_source
 

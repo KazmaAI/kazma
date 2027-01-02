@@ -7,7 +7,10 @@ One slice of the translation catalog, extracted from the former
 
 from __future__ import annotations
 
+from kazma_core.safety.card_notes import LOCAL_WORDS
+
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    **LOCAL_WORDS,
     # The model's thinking text above the answer (agent.show_thinking,
     # kazma_core/agent/show_thinking.py): its own block, never the answer.
     "chat.thinking_block": {

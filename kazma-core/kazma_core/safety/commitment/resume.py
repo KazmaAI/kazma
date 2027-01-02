@@ -240,6 +240,8 @@ def build_resume_value(
         if not items:
             return {}  # malformed; the gate will treat as unresolved
         tcid = items[0].get("tool_call_id", "")
+        if items[0].get("question_kind") == "local_memory":
+            return {tcid: "cancel"}  # Only an explicit option answers this question.
         if approved:
             opts = items[0].get("options", [])
             if opts and opts[0].get("anchor") == "choice":
