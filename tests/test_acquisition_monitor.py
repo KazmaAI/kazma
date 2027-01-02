@@ -17,6 +17,7 @@ def fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(config_store, 'get_config_store', lambda: store)
     monkeypatch.setattr(monitor, '_LAUNCHED_AT', None)
     monkeypatch.setattr(monitor, '_job_samples', {})
+    monkeypatch.setattr(monitor, '_idle_check', None)
     monkeypatch.setattr(monitor, 'time', SimpleNamespace(time=lambda: 1000))
     monkeypatch.setenv('KAZMA_ACQUISITION_MODE', 'local_only')
     # ``stored`` None: a snapshot that does not say which runs are stored
@@ -40,6 +41,29 @@ def job(status='running', updated=1000, identity='one', sources=0):
 
 def events():
     return monitor._read()['events']
+
+
+def test_idle_checks_stay_fresh_without_writing_and_progress_is_durable(fixture):
+    monitor.tick(now=900)
+    conn = fixture.store._get_conn()
+    before = conn.total_changes
+    monitor.tick(now=990)
+    assert conn.total_changes == before
+    assert monitor.monitoring_status()['last_checked_at'] == 990
+    assert monitor.recent_alerts() == []
+    with pytest.raises(monitor.AcquisitionError, match='unavailable'):
+        monitor.tick(now=950)
+    fixture.jobs = [job()]
+    monitor.tick(now=1000)
+    assert conn.total_changes > before
+    before = conn.total_changes
+    monitor.tick(now=1015)
+    assert conn.total_changes == before
+    fixture.jobs[0].update(progress=['reading', 2], updated=1020)
+    monitor.tick(now=1030)
+    assert conn.total_changes > before
+    fixture.store.close()
+    assert monitor._read()['jobs']['session:one']['since'] == 1030
 
 
 def test_completion_persists_once_with_results_and_link_across_store_reopen(fixture):

@@ -276,7 +276,10 @@ async def pipeline_job(topic, root, options, *, resume_job_id=None):
     signature = await crawl_jobs.call(_scope_signature)
     identity = resume_job_id or uuid.uuid4().hex
     previous = await crawl_jobs.call(crawl_jobs.inspect_jobs, identity) if resume_job_id else None
-    output = previous['policy']['output'] if previous and previous.get('kind') == 'research_pipeline' else 'research/reports/pipeline-' + uuid.uuid4().hex
+    from kazma_core.output_files import output_stem
+
+    output = (previous['policy']['output'] if previous and previous.get('kind') == 'research_pipeline'
+              else f"research/reports/pipeline-{output_stem(topic.lower(), 'topic', 48)}-{uuid.uuid4().hex}")
     frozen = dict(options, schema=1, workspace=str(root), output=output,
                   mode=policy.mode, providers=sorted(policy.providers), configuration=signature)
     from kazma_core.spaces.scope import require_space_id, spaces_enforced

@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../../kazma-ui/kazma_ui/static/js/research.js'), 'utf8');
+const source = ['search_fold.js', 'research.js'].map(file =>
+  fs.readFileSync(path.join(__dirname, '../../kazma-ui/kazma_ui/static/js', file), 'utf8')).join('\n');
 
 for (const mode of ['missing lists', 'removed', 'revisited', 'open']) {
   test('research responses when the page is ' + mode, async () => {

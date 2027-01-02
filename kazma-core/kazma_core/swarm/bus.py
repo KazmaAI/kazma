@@ -74,6 +74,7 @@ class ApprovalRequest:
     #: The request on the Web dashboard (``approval_card.web_link``): each
     #: card shows it outside its code block, so it can be opened.
     web_link: str = ""
+    card_lang: str = ""
 
 
 # ── Platform adapter (ABC) ────────────────────────────────────────────────
@@ -341,6 +342,7 @@ class SwarmMessageBus:
         task_id: str = "",
         timeout: float | None = None,
         web_link: str = "",
+        card_lang: str = "",
     ) -> bool:
         """Request HITL approval. Returns True if approved, False if rejected or timed out."""
         import asyncio
@@ -369,6 +371,7 @@ class SwarmMessageBus:
             proposed_output=proposed_output,
             task_id=task_id,
             web_link=web_link,
+            card_lang=card_lang,
         )
         # The request's own deadline ends the wait (shared_approvals). This
         # bound is a backstop for an adapter that hangs past it -- a card

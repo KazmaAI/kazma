@@ -878,8 +878,23 @@ async def _resume_pass(graph: Any, checkpointer: Any, only: set[str] | None, def
     runtime_handled: set[str] = set()
     continued += await _resume_runtime_tasks(graph, already_seen=set(), handled=runtime_handled,
                                               only=only, deferred=deferred)
-    for turn in await _find_cut_turns(checkpointer, graph, archived=archived, only=only,
-                                      handled=runtime_handled, deferred=deferred):
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.shutdown import sleep_or_shutdown
+
+    # Retry discovery alone. Runtime tasks above may already be running.
+    for pause in (1, 2, 4, 8, 16, None):
+        archived.clear()
+        try:
+            found = await _find_cut_turns(checkpointer, graph, archived=archived, only=only,
+                                          handled=runtime_handled, deferred=deferred)
+            break
+        except (*store_errors(), LookupError, NotReadableError):
+            if pause is None:
+                logger.warning("[turn_resume] checkpoint listing retry limit reached after six attempts")
+                return continued
+            if await sleep_or_shutdown(pause):
+                return continued
+    for turn in found:
         if turn.thread_id in runtime_handled:
             continue
         if turn.safe:

@@ -419,17 +419,11 @@ def test_an_expiry_is_said_in_the_expired_cards_language(monkeypatch):
 
 # ── the gates ────────────────────────────────────────────────────────────
 
-_SWARM_CARD = ("the swarm bus's own approval card (a worker's call, swarm.shared_approvals), not a chat "
-               "app's turn approval: its words are a follow-up of their own")
-
 #: (file under kazma_gateway/, function) whose English words are not sent
 #: to a person, or belong to another path, with why.
 DECLARED = {
     ("agent_handler/hitl.py", "approval_card_suppressed"):
         "why a card was withheld: the gateway logs it (graph.py), nobody is sent it",
-    ("adapters/discord_bus.py", "request_approval"): _SWARM_CARD,
-    ("adapters/slack_bus.py", "request_approval"): _SWARM_CARD,
-    ("adapters/telegram_bus.py", "request_approval"): _SWARM_CARD,
 }
 
 #: The functions of the adapters and the allowlists on a chat app's approval

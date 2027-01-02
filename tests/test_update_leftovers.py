@@ -93,6 +93,43 @@ def machine(tmp_path, monkeypatch):
     return m
 
 
+@pytest.mark.parametrize("uv", [True, False])
+def test_success_clears_only_empty_records_before_checking_imports(tmp_path, monkeypatch, uv):
+    import site
+
+    packages = tmp_path / "Lib" / "site-packages"
+    empty = packages / "old-1.dist-info"
+    good = packages / "old-2.dist-info" / "METADATA"
+    good.parent.mkdir(parents=True)
+    good.write_text("Name: old\nVersion: 2\n", encoding="utf-8")
+    monkeypatch.setattr(site, "getsitepackages", lambda: [str(tmp_path), str(packages)])
+    monkeypatch.setattr(update, "_packages_in_use", lambda: False)
+    monkeypatch.setattr(update, "_install_root", lambda: tmp_path)
+
+    def install(cmd, **kwargs):
+        if cmd[0] == "uv" and not uv:
+            raise FileNotFoundError
+        if "install" in cmd:
+            (empty / "licenses").mkdir(parents=True)
+        else:
+            assert not empty.exists()
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(update, "_run_cmd", install)
+    assert update._install_editable(str(tmp_path), ".", [], 10, [])
+    assert good.is_file() and not empty.exists()
+
+
+def test_a_record_without_a_name_does_not_stop_removal(machine):
+    machine.update(*machine.installed)
+    info = machine.add("broken")
+    (info / "METADATA").unlink()
+    (info / "RECORD").touch()
+    machine.update("e2b")
+    assert set(machine.installed) == {"e2b", "broken"}
+    assert (info / "RECORD").exists()
+
+
 def test_wcmatch_and_its_dependency_go_together(machine, capsys):
     machine.update(*machine.installed)
     assert "Removed" not in capsys.readouterr().out

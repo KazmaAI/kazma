@@ -33,7 +33,7 @@ from types import MappingProxyType
 from kazma_core.documents.arabic import fold_for_search
 
 __all__ = ["PREFIX_LEAVES", "any_word_match", "asked_forms", "closed_word", "closed_words_apart", "content_terms",
-           "coverage", "mentions", "normalised_once", "normalised_word", "search_terms", "without_prefix",
+           "coverage", "prefix_forms", "mentions", "normalised_once", "normalised_word", "search_terms", "without_prefix",
            "text_words", "word_term", "mention_start", "whole_mention", "person_terms", "transcript_terms"]
 
 #: A word: letters and digits, hyphen-joined ("wi-fi", "zx4-91q") -- an
@@ -767,6 +767,38 @@ _CLOSED_AFTER_ARTICLE = 3
 _BEFORE_DIGITS = frozenset({"و", "ف", "ب", "ل", "وب", "فب", "ول", "فل"})
 _LETTERS_THEN_DIGITS = re.compile(r"([^\W\d_]+)(\d+)")
 _WORD_RUN = re.compile(r"\w+")
+
+
+_PARTICLES = _AND_SO | _CLOSED_PREPOSITIONS | {c + p for c in _CLOSED_AND for p in _CLOSED_PREPOSITIONS}
+
+
+def prefix_forms(word: str) -> set[str]:
+    """Alternative folded tokens for exact-word indexes. Keep the full
+    root too when the initial could be its own letter, as in كتابة.
+    """
+    from kazma_core.memory.name_alphabets import is_a_name
+
+    if not word.isalpha() or not all("ء" <= c <= "ۿ" for c in word):
+        return set()
+
+    def takes_particle(root: str) -> bool:
+        # Short known names take particles too, as in _whole_word.
+        return bool(without_prefix("ب" + root, _CLOSED_PREPOSITIONS)) or is_a_name(root)
+
+    stem = normalised_word(word)
+    roots = {stem}
+    if stem == word and not is_a_name(word):
+        for prefix in _PARTICLES:
+            if word.startswith(prefix) and takes_particle(rest := word[len(prefix):]):
+                roots.add(rest)
+    forms = set()
+    for root in roots:
+        forms.add(root)
+        if len(root) >= _CLOSED_AFTER_ARTICLE:
+            forms.update(article + root for article in _AR_ARTICLES)
+        if takes_particle(root):
+            forms.update(p + root for p in _PARTICLES)
+    return forms - {word}
 
 
 def closed_word(word: str, words: Collection[str]) -> tuple[str, str]:

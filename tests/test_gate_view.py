@@ -6,6 +6,8 @@ client map applied AFTER this function; it is not a second table here.
 
 from __future__ import annotations
 
+import pytest
+
 from kazma_core.safety.hitl_gates import GateRow
 from kazma_ui.gate_view import (
     apply_views_to_parts,
@@ -286,6 +288,36 @@ def test_attach_view_decision_frame_beats_pending_row(tmp_path) -> None:
         assert "gate_views" in (out.get("data") or {})
     finally:
         hg.set_db_path_for_tests(None)
+
+
+@pytest.mark.parametrize(("actor", "state", "decision"), [
+    ("web", "denied", "deny"), ("telegram", "approved", "approve"), ("watchdog", "timeout", "deny"),
+])
+def test_recorded_decision_reaches_watching_tabs(monkeypatch, actor, state, decision):
+    from kazma_core.safety import hitl_gates
+    from kazma_ui import gate_view
+
+    row = _row("g", "resuming", decision=decision)
+    monkeypatch.setattr(hitl_gates, "display_gates", lambda _: [row])
+    monkeypatch.setattr(gate_view, "_hitl_parts_for_thread", lambda _: [_part("g", "pending")])
+    frame = {"type": "hitl", "data": dict(state=state, actor=actor, interrupt_id="g")}
+    data = gate_view.attach_view_to_hitl_frame(frame, "t1")["data"]
+    assert data["view"]["state"] == data["gate_views"][0]["state"] == state
+    monkeypatch.setattr(gate_view, "_hitl_parts_for_thread", lambda _: [_part("g", state)])
+    done = gate_view.attach_gate_views_to_done_frame({"type": "done"}, "t1")
+    assert done["data"]["gate_views"][0]["state"] == state
+    assert resolve_gate_views([_part("g", state)], [_row("g", "error")], authoritative=True)[0]["state"] == "error"
+
+
+def test_status_preserves_failed_resume_over_transcript_approval(monkeypatch):
+    from kazma_core.safety import hitl_gates
+    from kazma_ui.gate_view import status_rows
+
+    monkeypatch.setattr(hitl_gates, "display_gates", lambda _: [_row("g", "error")])
+    monkeypatch.setattr(hitl_gates, "live_gates", lambda _: [])
+    monkeypatch.setattr(hitl_gates, "recent_worker_gates", lambda _: [])
+    live, rows = status_rows("t1")
+    assert not live and resolve_gate_views([_part("g", "approved")], rows, authoritative=True)[0]["state"] == "error"
 
 
 def test_approve_emits_after_cas() -> None:

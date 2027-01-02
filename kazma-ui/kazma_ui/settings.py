@@ -35,7 +35,7 @@ from kazma_core.eventloop import run_coroutine_sync
 # The masker is kazma_core's, shared with the agent's config_read tool.
 from kazma_core.security.config_mask import MASK, key_is_secret, mask_deep
 from kazma_core.security.url_credentials import display_address
-from kazma_core.settings_restore import MAX_BACKUP_BYTES, NotABackup, PlanChanged
+from kazma_core.settings_restore import MAX_BACKUP_BYTES, NotABackup, PlanChanged, VaultUnreadable
 from kazma_core.settings_scope import install_writer_refusal
 from kazma_core.settings_validation import SettingRejected, validate_setting
 from kazma_core.swarm.task_store import (
@@ -2183,6 +2183,8 @@ class SettingsRouterBuilder:
                 )
             except NotABackup as exc:
                 raise HTTPException(status_code=400, detail=validation_error(exc)) from None
+            except VaultUnreadable as exc:
+                raise HTTPException(status_code=503, detail=validation_error(exc)) from None
             except SettingRejected as exc:
                 raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             except PlanChanged as exc:
@@ -2196,7 +2198,10 @@ class SettingsRouterBuilder:
         async def api_restore_undo_preview() -> dict[str, Any]:
             """What undoing the last restore would put back; ``available`` is
             False when there is nothing to undo."""
-            result = await asyncio.to_thread(_get_sm().undo_restore, dry_run=True)
+            try:
+                result = await asyncio.to_thread(_get_sm().undo_restore, dry_run=True)
+            except VaultUnreadable as exc:
+                raise HTTPException(status_code=503, detail=validation_error(exc)) from None
             return {"status": "ok", **result}
 
         @router.post("/api/settings/system/restore/undo")
@@ -2207,6 +2212,8 @@ class SettingsRouterBuilder:
                 raise HTTPException(status_code=503, detail=_VOLATILE_SETTINGS)
             try:
                 result = await asyncio.to_thread(_get_sm().undo_restore, expect=expect)
+            except VaultUnreadable as exc:
+                raise HTTPException(status_code=503, detail=validation_error(exc)) from None
             except SettingRejected as exc:
                 raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             except PlanChanged as exc:

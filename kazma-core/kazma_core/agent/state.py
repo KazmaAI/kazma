@@ -349,6 +349,9 @@ class SupervisorState(TypedDict, total=False):
     hard_constraints: list[str]
     """Structural turn constraints (e.g. audit_only, no_code_change, read_only)."""
 
+    read_only_pinned: bool
+    """The person chose the switch for this turn, so do not ask to lift it."""
+
     scratchpad: Annotated[dict[str, str], merge_scratchpad]
     """Typed findings scratchpad — survives deterministic trim; updated via
     update_scratchpad. MERGE reducer (S1-1): node/transport updates merge
@@ -570,6 +573,7 @@ def initial_supervisor_state(
         active_goal="",
         active_attachments=[],
         hard_constraints=[],
+        read_only_pinned=False,
         scratchpad={},
         force_synthesis=False,
         plan_only_continues=0,

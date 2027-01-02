@@ -1256,6 +1256,7 @@ async def fire_due_operations() -> None:
         if callable(scope := await _work_scope(tenant)):
             with scope():
                 await asyncio.to_thread(_project_pending)
+    await asyncio.to_thread(_retain)  # the clean-up asks no switch
     from kazma_core.x_api.schedule import x_schedule_enabled
 
     if not x_schedule_enabled():
@@ -1292,5 +1293,4 @@ async def fire_due_operations() -> None:
                 except Exception:  # noqa: BLE001
                     logger.warning("[x-publication] could not hold %s", row["id"], exc_info=True)
     await drain_notifications()
-    await asyncio.to_thread(_retain)
     await _retain_reply_history()

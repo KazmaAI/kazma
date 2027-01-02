@@ -432,6 +432,48 @@ async def trigger_system_alert(
 _health_task: asyncio.Task | None = None
 
 
+class _ShortageTracker:
+    """Says once per trouble, again after 6h or on a first 97% reading."""
+
+    REMIND_SECONDS = 6 * 3600.0
+
+    def __init__(self, clock: Any = time.monotonic) -> None:
+        self._clock = clock
+        self._since: float | None = None
+        self._last_said = 0.0
+        self._worst = 0.0
+
+    def see(self, value: float = 0.0, *, critical: float | None = None) -> bool:
+        """Record a troubled look; True when this look should warn."""
+        now = self._clock()
+        if self._since is None:
+            self._since = now
+            self._last_said = now
+            self._worst = value
+            return True
+        previous = self._worst
+        self._worst = max(self._worst, value)
+        if critical is not None and previous < critical <= self._worst:
+            self._last_said = now
+            return True
+        if now - self._last_said >= self.REMIND_SECONDS:
+            self._last_said = now
+            return True
+        return False
+
+    def fine(self) -> bool:
+        """Record a healthy look; True when a trouble just ended."""
+        ended = self._since is not None
+        self._since = None
+        self._last_said = 0.0
+        self._worst = 0.0
+        return ended
+
+
+_RAM_SHORTAGE = _ShortageTracker()
+_RECALL_SHORTAGE = _ShortageTracker()
+
+
 async def _health_check_loop(interval_s: float = 300.0) -> None:
     """Every *interval_s*, probe subsystems and alert on degradation.
 
@@ -461,16 +503,19 @@ async def _health_check_loop(interval_s: float = 300.0) -> None:
                 _last_fail = float(_rd.get("last_failure_epoch", 0) or 0)
                 _recent = _last_fail > 0 and (time.time() - _last_fail) < 3600
                 if _fail_count > 0 and _recent:
-                    await trigger_system_alert(
-                        subsystem="Memory",
-                        status="DEGRADED",
-                        message=(
-                            f"Recall path degraded: {_fail_count} failure(s), "
-                            f"latest: {_rd.get('last_reason', 'unknown')}"
-                        ),
-                        severity="WARNING",
-                    )
+                    if _RECALL_SHORTAGE.see():
+                        await trigger_system_alert(
+                            subsystem="Memory",
+                            status="DEGRADED",
+                            message=(
+                                f"Recall path degraded: {_fail_count} failure(s), "
+                                f"latest: {_rd.get('last_reason', 'unknown')}"
+                            ),
+                            severity="WARNING",
+                        )
                 else:
+                    if _RECALL_SHORTAGE.fine():
+                        logger.info("[alerts] Memory recall healthy again; warning resolved")
                     # Memory also carries the runtime manager's ACTIVE notice.
                     AlertDispatcher.resolve_alerts_for_subsystem("Memory", status="DEGRADED")
             except Exception:
@@ -482,13 +527,16 @@ async def _health_check_loop(interval_s: float = 300.0) -> None:
 
                 ram_pct = float((await asyncio.to_thread(psutil.virtual_memory)).percent)
                 if ram_pct >= 90.0:
-                    await trigger_system_alert(
-                        subsystem="System",
-                        status="DEGRADED",
-                        message=f"RAM usage at {ram_pct:.0f}% — approaching capacity",
-                        severity="WARNING",
-                    )
+                    if _RAM_SHORTAGE.see(ram_pct, critical=97.0):
+                        await trigger_system_alert(
+                            subsystem="System",
+                            status="DEGRADED",
+                            message=f"RAM usage at {ram_pct:.0f}% — approaching capacity",
+                            severity="WARNING",
+                        )
                 elif ram_pct <= 85.0:
+                    if _RAM_SHORTAGE.fine():
+                        logger.info("[alerts] RAM shortage over; warning resolved")
                     AlertDispatcher.resolve_alerts_for_subsystem("System", status="DEGRADED")
             except ImportError:
                 pass

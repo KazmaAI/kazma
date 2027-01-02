@@ -70,11 +70,13 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from kazma_core.db.pg_helpers import store_errors
+from kazma_core.errors import is_disk_full, safe_error
 from kazma_core.exceptions import sanitize_error
 
 from kazma_ui import reply_sink as _reply_sink
 from kazma_ui.rate_limit import rate_limit
-from kazma_ui.session_manager import ChatDeleted
+from kazma_ui.session_manager import ChatDeleted, ChatDiskFull
 from kazma_ui.thread_ownership import refused_chat, resolve_caller_thread
 from kazma_ui.json_body import check_switches, InvalidJsonBody, invalid_json_response, read_json
 
@@ -118,6 +120,12 @@ def _in_page_language(key: str, **values: str) -> str:
     from kazma_ui.i18n import current_language, t
 
     return t(key, current_language(), **values)
+
+
+def _disk_full_response(exc: BaseException) -> JSONResponse:
+    info = safe_error(exc)
+    return JSONResponse({"ok": False, "taken": False, "code": info.code, "ref": info.ref,
+                         "message": _in_page_language("chat.disk_full")}, status_code=507)
 
 
 def _refusal_frame(data: dict[str, Any], *, attaching: bool = False) -> str:
@@ -664,8 +672,6 @@ def create_sse_chat_router(
         except (PermissionError, ChatDeleted):
             return JSONResponse({"error": "Session unavailable"}, status_code=404)
         except Exception as exc:
-            from kazma_core.errors import safe_error
-
             return JSONResponse({"error": safe_error(exc)}, status_code=503)
 
     # ── Provider profile management ───────────────────────────────
@@ -745,6 +751,10 @@ def create_sse_chat_router(
             return JSONResponse({"error": "Session unavailable"}, status_code=404)
         except ChatDeleted:
             return _chat_gone_response(attaching=_attach_raw is not None)
+        except store_errors() as exc:
+            if _attach_raw is not None or not is_disk_full(exc):
+                raise
+            return _disk_full_response(exc)
         workspace_id = str(body.get("workspace_id") or "").strip()
         _ws_token = None
         _model_token = None
@@ -1314,10 +1324,13 @@ def create_sse_chat_router(
                 session.session_id,
                 lambda sess: sess.messages.append(_user_row),
                 session,
+                sending=True,
             )
             if _stored is None:  # deleted while this message was on its way
                 return _chat_gone_response()
             session = _stored
+        except ChatDiskFull as exc:
+            return _disk_full_response(exc)
         except Exception:
             logger.exception("[SSE] failed to persist user message for session=%s", session_id)
 
@@ -2535,8 +2548,6 @@ def create_sse_chat_router(
         except Exception as exc:
             # AUD-102: a server fault answers with a code and reference;
             # the exception (endpoint, key fragments) is logged under it.
-            from kazma_core.errors import safe_error
-
             return {"error": safe_error(exc), "status": "error", "ok": False}
 
     # ── Stop: cancel the running turn (Stop button) ──────────────────

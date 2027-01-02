@@ -44,6 +44,7 @@ from kazma_tui.widgets.toast import Toast
 from kazma_tui.widgets.tutorial import TutorialScreen
 from kazma_tui.widgets.hitl_modal import HitlApprovalScreen, card_notes_for, card_reasons_for
 from kazma_tui.i18n import handoff, word
+from kazma_core.cli.ask import local_memory_question
 from kazma_core.safety import hitl
 from urllib.parse import quote
 import time
@@ -569,20 +570,24 @@ class KazmaTUI(App[None]):
         )
 
     def _own_read(self, item: dict) -> bool:
-        """Only the named simple read that paused this terminal's live turn."""
+        """Only a simple read or local memory question waiting on this terminal's live turn."""
         chat = next(iter(self.screen_stack[0].query(ChatPanel)), None)
         turn = getattr(chat, "_turn", None)
-        return bool(
+        if not (
             turn and turn.state == "wait" and turn.gate and turn.thread
             and turn.session == chat._session_id and turn.thread == item.get("thread_id")
             and turn.gate == item.get("interrupt_id") == self._gate_key(item)
-            and isinstance(item.get("arguments"), dict)
-            and item.get("mechanism") == "graph" and item.get("kind") == "security"
-            and self._single_call_shown(item)
-            and not any(item.get(k) for k in ("items", "effect_card", "always_ask", "asker", "truncated"))
+            and item.get("mechanism") == "graph" and self._pending_now(item)
+            and not any(item.get(k) for k in ("effect_card", "asker", "truncated"))
             and self._only_floor_reasons(item.get("card_notes"))
+        ):
+            return False
+        if local_memory_question(item):
+            return not item.get("tools") and not item.get("arguments")
+        return (
+            item.get("kind") == "security" and isinstance(item.get("arguments"), dict)
+            and self._single_call_shown(item) and not item.get("items") and not item.get("always_ask")
             and hitl.get_tool_tier(item.get("tool_name", "")) == "read"
-            and self._pending_now(item)
         )
 
     async def _poll_approvals(self) -> None:
@@ -622,10 +627,11 @@ class KazmaTUI(App[None]):
                     str(item.get("thread_id") or ""), str(item.get("tool_name") or ""),
                     item.get("arguments") or {}, item.get("message") or "", notes,
                     reasons=card_reasons_for(item),
+                    question=local_memory_question(item),
                     gate_key=key, actionable=self._own_read(item),
                 )
 
-                def decide(choice: bool | None, _gid=key, _item=item, _receipt=shown) -> None:
+                def decide(choice: bool | str | None, _gid=key, _item=item, _receipt=shown) -> None:
                     if choice is None:
                         if self._pending.get(_gid) == _item and self._pending_now(_item):
                             self.notify(handoff("gate.web"))
@@ -656,18 +662,27 @@ class KazmaTUI(App[None]):
         finally:
             self._polling = False
 
-    async def _submit_hitl_decision(self, client: httpx.AsyncClient, thread_id: str, approved: bool | None, *,
+    async def _submit_hitl_decision(self, client: httpx.AsyncClient, thread_id: str, choice: bool | str | None, *,
                                     gate_id: str = "", interrupt_id: str = "",
                                     forget_receipt: str = "") -> None:
         item = self._pending.get(gate_id)
-        if (self._deciding or approved is None or not item or not self._own_read(item)
+        if (self._deciding or choice is None or not item or not self._own_read(item)
                 or thread_id != item.get("thread_id") or interrupt_id != item.get("interrupt_id")):
             return
-        self._deciding = True
-        body = {"action": "approve" if approved else "deny", "interrupt_id": interrupt_id}
+        question = local_memory_question(item)
+        if question and choice in ("yes", "no"):
+            approved = True  # Both options submit a choice. Only cancel would be a denial.
+        elif not question and isinstance(choice, bool):
+            approved = choice
+        else:
+            return
+        body: dict[str, Any] = {"action": "approve" if approved else "deny", "interrupt_id": interrupt_id}
         body["gate_id"] = gate_id
-        if forget_receipt:
+        if question:
+            body.update(scope="once", choices={question.call_id: choice})
+        elif forget_receipt:
             body["forget_receipt"] = forget_receipt
+        self._deciding = True
         try:
             response = await client.post(
                 f"{str(client.base_url).rstrip('/')}/api/approve/{quote(thread_id, safe='')}",
@@ -679,7 +694,7 @@ class KazmaTUI(App[None]):
                     or result.get("thread_id", thread_id) != thread_id
                     or result.get("interrupt_id", interrupt_id) != interrupt_id):
                 raise ValueError("Decision not confirmed")
-            self.notify(word("chat.approved" if approved else "chat.denied"))
+            self.notify(word("gate.answered" if question else "chat.approved" if approved else "chat.denied"))
         except Exception as exc:
             logger.warning("Approval not confirmed (%s)", type(exc).__name__)
             self.notify(word("gate.failed") + " " + handoff("gate.web"), severity="warning")

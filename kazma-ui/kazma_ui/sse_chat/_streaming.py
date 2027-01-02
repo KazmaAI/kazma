@@ -17,6 +17,7 @@ from typing import Any
 from fastapi import APIRouter
 from kazma_core.exceptions import sanitize_error
 from kazma_core.safety.prompt_fence import observation_text
+from kazma_core.security.approval_args import redact_arguments, redact_gate
 from kazma_core.shutdown import SHUTDOWN_WAKE, is_shutting_down
 
 logger = logging.getLogger(__name__)
@@ -730,7 +731,7 @@ def stamp_hitl_part_state(
                 "tool": str(tool or body.get("tool") or ""),
                 "state": str(state),
                 "interrupt_id": iid,
-                "payload": body,
+                "payload": redact_gate(body),
             }],
         )
     except Exception:
@@ -1145,21 +1146,20 @@ async def _stream_langgraph_events(
                             elif _k == "on_tool_start":
                                 _after_tool = True
                                 _thinking.new_call()
+                                inputs = redact_arguments(str(_ev.get("name") or "tool"), _d.get("input"))
                                 _durable.note({
                                     "type": "tool",
                                     "name": str(_ev.get("name") or "tool"),
                                     "call_id": str(_ev.get("run_id") or ""),
-                                    "summary": hb_arg_summary(_d.get("input")) or "",
-                                    "result": hb_arg_summary(_d.get("input")) or "",
+                                    "summary": hb_arg_summary(inputs) or "",
+                                    "result": hb_arg_summary(inputs) or "",
                                     "state": "running",
                                 })
                                 await _durable.commit(content_acc)
                                 yield await emit_j("tool_call", {
                                     "tool_name": str(_ev.get("name") or "tool"),
                                     "tool_call_id": str(_ev.get("run_id") or ""),
-                                    "inputs": json.dumps(
-                                        _d.get("input") or {}, ensure_ascii=False
-                                    )[:2000],
+                                    "inputs": json.dumps(inputs or {}, ensure_ascii=False)[:2000],
                                 })
                             elif _k == "on_tool_end":
                                 _out, _end_state = _tool_end_fields(_d)
@@ -1502,6 +1502,7 @@ async def _stream_langgraph_events(
                             inputs = data.get("input", {})
                             if isinstance(inputs, dict) and "input" in inputs:
                                 inputs = inputs["input"]
+                            inputs = redact_arguments(str(name), inputs)
                             _hb["detail"] = hb_arg_summary(inputs)
                             # Persist BEFORE publishing. A tool row the
                             # client was told about must be recoverable;
@@ -1884,6 +1885,11 @@ async def _stream_langgraph_events(
                             yield await emit_j("token", {"content": notice})
                 except Exception as exc:
                     logger.warning("[SSE] interrupt scan failed: %s", exc, exc_info=True)
+
+            # Registration above needs the real call. Only its display copy
+            # reaches the message, journal and subscribers, even if registration failed.
+            if _hitl_payload_saved:
+                _hitl_payload_saved = redact_gate(_hitl_payload_saved)
 
             # Never leave the chat blank after "Thinking…"
             # (skipped when the stream itself crashed — the error frame above

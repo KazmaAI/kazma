@@ -25,7 +25,7 @@ def test_the_worker_registers_once_and_quietly(lang):
     with unified_turn_server() as h, sync_playwright() as p:
         browser = p.chromium.launch()
         try:
-            ctx = browser.new_context()
+            ctx = browser.new_context(service_workers="allow")
             ctx.add_cookies([{"name": "kazma-lang", "value": lang, "url": h.base}])
             pg = ctx.new_page()
             errors: list[str] = []
@@ -43,5 +43,23 @@ def test_the_worker_registers_once_and_quietly(lang):
             page_asks = [u for u in asked]
             assert len(page_asks) <= 2, page_asks  # the register at load (and the browser's own update check)
             assert [e for e in errors if "ServiceWorker" in e or "sw.js" in e] == [], errors
+        finally:
+            browser.close()
+
+
+def test_the_other_browser_tests_run_without_the_worker():
+    """``conftest.py`` keeps it out of every page that does not ask for it: where it
+    takes a page over, the page's requests can pass the test's faked answers by."""
+    from playwright.sync_api import sync_playwright
+
+    with unified_turn_server() as h, sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            for made, held in ((browser.new_page, False), (lambda: browser.new_context().new_page(), False),
+                               (lambda: browser.new_page(service_workers="allow"), True)):
+                pg = made()
+                pg.goto(f"{h.base}/memory", wait_until="load")
+                eventually(pg, lambda pg: pg.evaluate("() => window.kazmaServiceWorker().then(r => !!r)"),
+                           lambda has, held=held: has is held)
         finally:
             browser.close()

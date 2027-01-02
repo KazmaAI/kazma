@@ -320,12 +320,14 @@ class IdeService:
         import uuid
 
         from kazma_core.agent.effect_journal import EffectUncertain, execute_operation
-        from kazma_core.agent.tool_registry import get_tool_registry
+        from kazma_core.agent.tool_registry import get_tool_registry, typed_tool_arguments
 
         try:
+            registry = get_tool_registry()
+            arguments = typed_tool_arguments(registry, tool_name, arguments)
             result = await execute_operation(
                 "ide-call", uuid.uuid4().hex, tool_name, arguments,
-                lambda: get_tool_registry().execute(tool_name, arguments),
+                lambda: registry.execute(tool_name, arguments),
             )
         except EffectUncertain as exc:
             return {"ok": False, "tool": tool_name, "output": "", "error": str(exc),

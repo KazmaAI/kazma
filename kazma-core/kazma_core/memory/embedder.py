@@ -371,6 +371,7 @@ class _EmbedderBreaker:
         self._base_s = base_s
         self._cap_s = cap_s
         self.failures = 0
+        self.generation = 0  # advances on failure, never reset by a successful probe
         self.open_until = 0.0
         self.last_error = ""
         self.last_failure_at: float | None = None
@@ -380,14 +381,19 @@ class _EmbedderBreaker:
         with self._lock:
             return time.monotonic() >= self.open_until
 
-    def success(self) -> None:
+    def success(self, generation: int | None = None) -> None:
         with self._lock:
+            if generation is not None and generation != self.generation:
+                return
             self.failures = 0
             self.open_until = 0.0
 
-    def failure(self, error: str) -> float:
-        """Record a failure; returns the seconds the breaker stays open."""
+    def failure(self, error: str, generation: int | None = None) -> float:
+        """Seconds until retry, or zero for another call from the same outage."""
         with self._lock:
+            if generation is not None and generation != self.generation:
+                return 0.0
+            self.generation += 1
             self.failures += 1
             period = min(self._cap_s, self._base_s * 2 ** (self.failures - 1))
             self.open_until = time.monotonic() + period
@@ -460,6 +466,8 @@ class LocalSentenceTransformerEmbedder:
         with self._model_lock:
             if self._model is not None:
                 return self._model
+            if not local_only and not self.breaker.allow():
+                return None  # a load failed while we waited for the lock
             if not local_only and not self._allow_download and not _model_in_hf_cache(self._model_name,
                                                                                          self._revision):
                 period = self.breaker.failure("model not in the local cache, downloads disabled")
@@ -530,6 +538,7 @@ class LocalSentenceTransformerEmbedder:
                 if hit is not None:
                     self._short.move_to_end(text)
                     return hit.tolist()
+        generation = self.breaker.generation
         if not self.breaker.allow():
             return []  # failed recently: no model call, no log (_EmbedderBreaker)
         model = self._ensure_model()
@@ -541,10 +550,12 @@ class LocalSentenceTransformerEmbedder:
             # Its type only: a library's message may quote the text it was
             # given -- a memory, a Help question (the Guide review, H4) --
             # and the breaker's last error is shown and logged again.
-            period = self.breaker.failure(f"encode failed: {type(exc).__name__}")
+            period = self.breaker.failure(f"encode failed: {type(exc).__name__}", generation)
+            if not period:
+                return []
             logger.warning("[Embedder:local] encode failed: %s; next try in %.0f s", type(exc).__name__, period)
             return []
-        self.breaker.success()
+        self.breaker.success(generation)
         if isinstance(emb, list):
             vec = emb
         elif hasattr(emb, "tolist"):
@@ -648,6 +659,7 @@ class OpenAICompatibleEmbedder:
             cached = self._cache.get(text)
         if cached is not None:
             return cached
+        generation = self.breaker.generation
         if not self.breaker.allow():
             return []  # failed recently: no request, no log (_EmbedderBreaker)
         client = self._ensure_client()
@@ -667,11 +679,13 @@ class OpenAICompatibleEmbedder:
                 if attempt == 0:
                     logger.debug("[Embedder:openai-compatible] retrying after: %s", exc)
                 else:
-                    period = self.breaker.failure(f"encode failed: {exc}")
+                    period = self.breaker.failure(f"encode failed: {exc}", generation)
+                    if not period:
+                        return []
                     logger.warning("[Embedder:openai-compatible] encode failed: %s; next try in %.0f s",
                                    error_for_log(exc), period)
                     return []
-        self.breaker.success()
+        self.breaker.success(generation)
         # Cache store — only successful (non-empty) results, so a transient
         # empty/malformed response doesn't poison the cache permanently. The
         # httpx call above runs WITHOUT the lock (don't serialize encodes);

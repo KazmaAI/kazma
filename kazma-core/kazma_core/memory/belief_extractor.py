@@ -1101,14 +1101,13 @@ def _value_end_en() -> str:
 #: Kazma's reading, never the user's own statement (:func:`_kazmas_reading`):
 #: a question over a home the user stated, Kazma's reading when none is held
 #: (the memory plan's finding 15, 2026-11-22).
-_MOVED_EN = r"\b(?:[Ii]|[Ww]e) (?:moved|relocated) to\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})"
+_MOVED_EN = r"\b(?:[Ii]|[Ww]e) (?:moved|relocated) to"
 #: A move the statement itself says is a home or a place: "I moved home to
 #: Porto", "we moved house to Porto", "we moved our flat to Porto", "I moved
 #: to the city of Porto". The user's own statement, written at once.
-_MOVED_HOME_EN = (r"\b(?:[Ii]|[Ww]e) (?:moved|relocated)(?: back)?(?: (?:my|our))? (?:home|house|flat|apartment)"
-                  r" to\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})")
+_MOVED_HOME_EN = r"\b(?:[Ii]|[Ww]e) (?:moved|relocated)(?: back)?(?: (?:my|our))? (?:home|house|flat|apartment) to"
 _MOVED_PLACE_EN = (r"\b(?:[Ii]|[Ww]e) (?:moved|relocated) to (?:the )?(?:city|town|country|village|island|state"
-                   r"|province) of\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})")
+                   r"|province) of")
 
 
 def _kazmas_reading(belief: dict[str, Any]) -> bool:
@@ -1196,56 +1195,68 @@ def states_a_fact(user_text: str) -> bool:
 
 
 def _english_statements(text: str) -> list[dict[str, Any]]:
+    from kazma_core.memory.arabic_facts import _after_english
+
     home = False
     beliefs: list[dict[str, Any]] = []
     end = _value_end_en()
+    place = r"([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})" + end
+
+    def statement(lead: str, latin: str) -> re.Pattern[str]:
+        # Four words cover even an organisation name. Stop at a script or
+        # sentence boundary, then let the Arabic reader decide where it ends.
+        word = r"[ء-يٱ-ۓ][ء-يً-ٰٟٱ-ۓ]*+"
+        return re.compile(rf"{lead}\s+(?:{latin}|(?P<arabic>{word}(?:[ \t]++{word}){{0,3}}))")
+
     patterns: list[tuple[re.Pattern[str], str]] = [
         # All patterns deliberately AVOID re.IGNORECASE because it would make
         # [A-Z] match lowercase, breaking case-sensitive name/place detection
         # (e.g. "Alice and" / "London now" would be absorbed). Triggers use
         # explicit [Mm]/[Ii] alternation for case tolerance.
-        (re.compile(r"\b(?:[Mm]y name is|[Ii](?:'m| am) (?:called|named)|[Cc]all me)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})"), "name"),
+        (statement(r"\b(?:[Mm]y name is|[Ii](?:'m| am) (?:called|named)|[Cc]all me)",
+                   r"([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})"), "name"),
         # A Latin name ends where Arabic script starts ("I work at Zain الحين").
-        (re.compile(r"\b[Ii] live (?:in|at)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})" + end), "location"),
+        (statement(r"\b[Ii] live (?:in|at)", place), "location"),
         # "I work at X" is where the user works, not where they live: it was
         # one pattern with "I live in" and stored the employer as lives_in.
         # "I work in X" names a place or a field -- too ambiguous to store.
-        (re.compile(r"\b[Ii] work (?:at|for)\s+([A-Z][a-zA-Z0-9&]+(?:\s+[A-Z][a-zA-Z0-9&]+){0,2})" + end), "employer"),
-        (re.compile(_MOVED_HOME_EN + end), "moved_home"),
-        (re.compile(_MOVED_PLACE_EN + end), "moved_home"),
-        (re.compile(_MOVED_EN + end), "moved"),
+        (statement(r"\b[Ii] work (?:at|for)", r"([A-Z][a-zA-Z0-9&]+(?:\s+[A-Z][a-zA-Z0-9&]+){0,2})" + end), "employer"),
+        (statement(_MOVED_HOME_EN, place), "moved_home"),
+        (statement(_MOVED_PLACE_EN, place), "moved_home"),
+        (statement(_MOVED_EN, place), "moved"),
         (re.compile(r"\b[Mm]y (?:favorite|favourite)\s+(\w+)\s+is\s+([a-z][a-zA-Z]+(?:\s+[a-z][a-zA-Z]+){0,2})", re.IGNORECASE), "favorite"),
         # Not "need": "I need to finish this report" is no preference.
         (re.compile(r"\b[Ii] (?:prefer|like|love|use)\s+([a-z][a-zA-Z]+(?:\s+[a-z][a-zA-Z]+){0,2}"
                     r"|[\u0621-\u064a\u0671-\u06d3]+(?:\s+[\u0621-\u064a\u0671-\u06d3]+){0,2})", re.IGNORECASE), "prefers"),
-        (re.compile(r"\b[Ii](?:'m| am) allergic to\s+([a-z][a-zA-Z]+(?:\s+[a-z][a-zA-Z]+){0,2})", re.IGNORECASE), "allergy"),
+        (statement(r"(?i:\bi(?:'m| am) allergic to)", r"([a-zA-Z][a-zA-Z]+(?:\s+[a-zA-Z][a-zA-Z]+){0,2})"), "allergy"),
     ]
     said_now = _said_now(text)
     for pat, kind in patterns:
-        m = next((found for found in pat.finditer(text) if said_now(found.start())), None)
-        if not m:
+        for m in pat.finditer(text):
+            if not said_now(m.start()):
+                continue
+            val = _after_english(kind, m["arabic"]) if m.lastgroup == "arabic" else m[1].strip().rstrip(".,!")
+            if val:
+                break
+        else:
             continue
         if kind == "name":
-            val = m.group(1).strip().rstrip(".,!")
             beliefs.append({"subject": "user", "predicate": "name_is", "predicate_type": "functional",
                             "object": val, "confidence": 0.9, "importance": 5})
         elif kind == "location":
             home = True
-            val = m.group(1).strip().rstrip(".,!")
             beliefs.append({"subject": "user", "predicate": "lives_in", "predicate_type": "functional",
                             "object": val, "confidence": 0.85, "importance": 4})
         elif kind in ("moved_home", "moved"):
             if home:
                 continue  # "I live in Braga" said in the same message wins
             home = True
-            val = m.group(1).strip().rstrip(".,!")
             belief = {"subject": "user", "predicate": "lives_in", "predicate_type": "functional",
                       "object": val, "confidence": 0.85 if kind == "moved_home" else 0.8, "importance": 4}
             if kind == "moved":
                 belief["reading"] = True  # no word says it is a place: Kazma's reading
             beliefs.append(belief)
         elif kind == "employer":
-            val = m.group(1).strip().rstrip(".,!")
             beliefs.append({"subject": "user", "predicate": "works_at", "predicate_type": "functional",
                             "object": val, "confidence": 0.85, "importance": 4})
         elif kind == "favorite":
@@ -1253,11 +1264,9 @@ def _english_statements(text: str) -> list[dict[str, Any]]:
             beliefs.append({"subject": "user", "predicate": f"favorite_{cat}", "predicate_type": "functional",
                             "object": val, "confidence": 0.8, "importance": 4})
         elif kind == "prefers":
-            val = m.group(1).strip().rstrip(".,!")
             beliefs.append({"subject": "user", "predicate": "prefers", "predicate_type": "set",
                             "object": val, "confidence": 0.7, "importance": 3})
         elif kind == "allergy":
-            val = m.group(1).strip().rstrip(".,!")
             beliefs.append({"subject": "user", "predicate": "allergic_to", "predicate_type": "set",
                             "object": val, "confidence": 0.85, "importance": 5})
     return beliefs
