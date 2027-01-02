@@ -1161,16 +1161,20 @@ class _Planner:
         plan.changed.append(key)
 
 
-def _vault_has(name: str) -> bool | None:
+def _vault_has(name: str) -> bool:
+    from kazma_core.security.vault import retrieve_scoped
+
+    vault = open_vault()
+    return vault is not None and retrieve_scoped(name, vault, strict=True) is not None
+
+
+def _vault_status(name: str) -> bool | None:
     """Whether this install's vault holds the secret *name*, None for one that it doesn't open with the vault key of
     today: another key may open it later. Raises :class:`VaultUnreadable` where it can't say."""
     from cryptography.exceptions import InvalidTag
 
-    from kazma_core.security.vault import retrieve_scoped
-
     try:
-        vault = open_vault()
-        return vault is not None and retrieve_scoped(name, vault, strict=True) is not None
+        return _vault_has(name)
     except (sqlite3.Error, OSError) as exc:
         logger.warning("[restore] the vault could not be read for %s", name, exc_info=True)
         raise VaultUnreadable from exc
@@ -1195,7 +1199,7 @@ def _plan_restore(
     rows, effective, categories = _current(store)
     wanted = frozenset(s.strip() for s in sections if s and s.strip()) if sections else None
     names = _setting_names()
-    planner = _Planner(effective, categories, vault_has or _vault_has, wanted, names)
+    planner = _Planner(effective, categories, vault_has or _vault_status, wanted, names)
     planner.plan.meta = dict(doc.meta)
     effective.update({k: v for k, v in _split(rows, names) if k not in effective})
     source = dict(_split(dict(doc.rows if doc.rows is not None else _flatten(doc.nested or {}, set(rows))), names))
