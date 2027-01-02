@@ -72,9 +72,11 @@ from kazma_core.config_store import (
     ConfigRevisionConflict,
     _pointer_made_here,
     _said,
+    _Veto,
     is_masked_secret_placeholder,
     is_sensitive_config_key,
     is_vault_ref,
+    vaulted_paths,
 )
 from kazma_core.security.key_places import ENTRIES, GROUPS, entry_place, group_place
 from kazma_core.security.url_credentials import display_address, mask_url_credentials, same_address, url_has_credentials
@@ -244,6 +246,7 @@ KEY_RULES: tuple[KeyRule, ...] = (
     KeyRule("notifications.push.vapid_public_key", CREDENTIAL, "the browsers' half of that key"),
     KeyRule("notifications.push.subscriptions", CREDENTIAL, "the browsers' push addresses, bound to "
             "this install's signing key; a browser subscribes again by itself"),
+    KeyRule("agent.hooks", CREDENTIAL, "Only this install chooses programs run at each tool call"),
     KeyRule("mcp.command_key_yes", CREDENTIAL, "Only the person may approve a command-line key"),
     KeyRule("mcp.oauth.", CREDENTIAL, "MCP servers' sign-ins: a disconnected server stays disconnected"),
     KeyRule("connectors.x.oauth2.access_token", CREDENTIAL, "the Sign in with X token: an X "
@@ -690,6 +693,10 @@ _PLACE_FIELD = re.compile(r"(^|_)(url|uri|dsn|host|port|endpoint)$|^(type|transp
 _NOT_READ = "not a setting this build reads"
 #: A part of an entry's name that reads as the place of a key inside another entry.
 _KEY_PART = re.compile(r"\.(api_keys|secret_headers|env|auth|headers|command|args)\.")
+_SWITCH = re.compile(r"enabled|disabled|active|retired|trusted|connected|tls_verify|verify|ssl|starttls"
+                     r"|(?:is|use|allow|force|require|supports)_\w+")
+_OFFSITE_TLS = {"backups.offsite.webdav.tls_verify", "backups.offsite.ftp.require_tls"}
+_APP_PROOF = re.compile(r"connectors\.([^.]+)\.(webhook_secret|app_secret|verify_token|token|bot_token|app_token)")
 #: A key beside its address, outside a list: ``parent -> (the settings that stay together, the variables that
 #: can hold the key)``. Off-site backups bind theirs (``check_offsite_server``).
 _KEY_BESIDE: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -729,6 +736,13 @@ def _launch(entry: dict[str, Any]) -> list[str]:
     return [str(word) for part in parts for word in (part if isinstance(part, list) else [part])]
 
 
+def _program(entry: dict[str, Any]) -> tuple[Any, ...]:
+    """The launch fields, including the argument inserted by mcp.command_key.checked_command."""
+    auth = entry.get("auth")
+    argument = auth if isinstance(auth, dict) and auth.get("type") == "arg" else None
+    return (*(entry.get(k) or None for k in ("command", "args", "working_dir", "cwd")), argument)
+
+
 def _stands_for_a_key(value: Any) -> bool:
     """A reference or stars, not a key the backup itself carries."""
     text = json.dumps(value, ensure_ascii=False, default=str)
@@ -754,6 +768,14 @@ def _hides_a_key(value: list[Any]) -> bool:
 
 def _entry_name(item: Any, ident: str) -> str:
     return str(item.get(ident) or "").strip() if isinstance(item, dict) else ""
+
+
+def _entry_damage(item: dict[str, Any], now: dict[str, Any]) -> str:
+    for field, value in item.items():
+        if not isinstance(value, bool) and (_SWITCH.fullmatch(str(field)) or isinstance(now.get(field), bool)):
+            return _said("settings.restore_entry_damaged",
+                         "This entry is damaged in the backup: {field} must be true or false.", field=field)
+    return ""
 
 
 def _list_refused(base: str, value: Any) -> str:
@@ -856,6 +878,9 @@ class _Planner:
             return current
         if not _present(backup):
             return current
+        if self._keep_app_proof(label, backup):
+            plan.kept_keys.append(label)
+            return current
         if is_vault_ref(backup):
             # A reference reads the key of its own place only, and only for the address that key was typed for.
             slot = backup.partition("://")[2]
@@ -881,8 +906,60 @@ class _Planner:
         variables = _KEY_BESIDE.get(parent, ((), ()))[1]
         if parent.startswith("providers.list:") and name == "api_key":
             variables = (env_key_for(parent.partition(":")[2]),)
-        return self.vault_has(f"cfg:{self._reference(label)}") or any(map(os.environ.get, variables)) or any(
+        return self.vault_has(f"cfg:{self._reference(label)}") is not False or any(map(os.environ.get, variables)) or any(
             f"{label.rpartition('.')[0]}.{one}" in self.staying for one in _KEY_BESIDE.get(parent, ((), ()))[0])
+
+    def _keep_app_proof(self, label: str, backup: Any) -> bool:
+        from kazma_core.env_files import env_credential
+        from kazma_core.spaces.chat_links import PLATFORMS
+
+        proof = _APP_PROOF.fullmatch(base_key(label))
+        if not proof or proof[1] not in PLATFORMS:
+            return False
+        app, field = proof.groups()
+        # A pointer can put back this install's own proof, unless it would displace an environment value.
+        pointer = is_vault_ref(backup)
+        return bool(env_credential(f"{app}_{field}".upper()) or self._connected(app, environment_only=pointer)
+                    or not pointer and self._has_secret(label))
+
+    def _connected(self, app: str, *, environment_only: bool = False) -> bool:
+        from kazma_core.env_files import env_credential
+
+        for field in ("bot_token", "token", *(() if environment_only else ("app_token",))):  # it displaces no bot token
+            name = f"connectors.{app}.{field}"
+            if env_credential(f"{app}_{field}".upper()) or not environment_only and self._has_secret(name):
+                return True
+        return False
+
+    def _has_secret(self, key: str) -> bool:
+        return self._holds_key(self.effective.get(key)) or self.vault_has(f"cfg:{key}") is not False
+
+    def _speech_owner_stays(self, key: str) -> bool:
+        base = base_key(key)
+        if not base.startswith("voice.stt.whose."):
+            return False
+        # An empty address belongs to the key too. Without the row a key joins only the place it was typed for.
+        return key in self.staying or key in self.effective and any(
+            self._has_secret(key.removesuffix(base) + name) for name in ("voice.stt.nvidia.api_key", "voice.stt_api_key"))
+
+    def _people_stay(self, key: str, value: Any) -> bool:
+        from kazma_core.spaces.chat_links import known_owner_ids, platform_user_id, split_ids
+
+        app = base_key(key).split(".")[1]
+        if isinstance(names := _decode(value)[0], dict):
+            self.plan.refused[key] = _NOT_READ
+            return True
+        listed = (key, f"connectors.{app}.allowed_users")
+        now = {platform_user_id(app, n) for k in listed for n in split_ids(_decode(self.effective.get(k))[0])}
+        now.update(uid for uid, _ in known_owner_ids(self.effective, app))
+        if not now and not self._connected(app):
+            return False
+        others = [n for n in split_ids(names) if platform_user_id(app, n) not in now]
+        if others:
+            self.plan.left_out[key] = list(dict.fromkeys(others))
+        else:
+            self.plan.unchanged += 1
+        return True
 
     def _key_places(self, path: str, entry: dict[str, Any]) -> list[tuple[str, ...]]:
         """Where *entry* keeps a key. One in a command line is the person's to allow (``mcp.command_key``)."""
@@ -929,6 +1006,8 @@ class _Planner:
             # A command key cannot be separated from its argument. Check the slot even if only the folder changed.
             previous = _launch(now)
             stays = not same and bool(_secret_paths({"command": previous}))
+            if now and _program(now) != _program(filled):
+                stays = True
             for index, word in enumerate(command):
                 if "vault://" in word and command != previous:
                     slot = f"cfg:{self._reference(label)}.command.{index}"
@@ -982,8 +1061,9 @@ class _Planner:
             label = f"{path}:{name}"
             self.entries[label] = f"{self._reference(path)}.{name}"
             now = held.get(name)
-            if _KEY_PART.search(f".{name}."):
-                self.plan.refused[label] = _NOT_READ
+            damage = _entry_damage(item, now or {})
+            if damage or _KEY_PART.search(f".{name}."):
+                self.plan.refused[label] = damage or _NOT_READ
                 out.extend([now] if now is not None else [])
                 continue
             settled = (now or {}) if ":" in path else self._settled(base_key(path), label, item, now or {})
@@ -1103,7 +1183,7 @@ class _Planner:
             return
         if base in mcp.LIST_KEYS and current == mcp.UNREADABLE:
             current = _MISSING
-        if kind == LEARNED and _present(current):
+        if kind == LEARNED and (_present(current) or self._speech_owner_stays(key)):
             plan.kept_learned.append(key)
             return
         if any(
@@ -1113,19 +1193,8 @@ class _Planner:
         ):
             plan.kept_retired.append(key)
             return
-        if _WHO_MAY.fullmatch(base):
-            from kazma_core.spaces.chat_links import platform_user_id, split_ids
-            app = base.split(".")[1]
-            if isinstance(names := _decode(value)[0], dict):
-                plan.refused[key] = _NOT_READ
-                return
-            now = {platform_user_id(app, name) for name in split_ids(_decode(current)[0] if _present(current) else "")}
-            if now:
-                others = [n for n in split_ids(names) if platform_user_id(app, n) not in now]
-                if others:
-                    plan.left_out[key] = list(dict.fromkeys(others))
-                plan.unchanged += not others
-                return
+        if _WHO_MAY.fullmatch(base) and self._people_stay(key, value):
+            return
         kept_before = len(plan.kept_keys)
         if base == mcp.CONFIG_KEY:
             # Apply the key rule to each server's fields, even in a text list.
@@ -1152,6 +1221,10 @@ class _Planner:
             if len(plan.kept_keys) == kept_before:
                 plan.unchanged += 1
             return
+        if _tls_stays(key, self.effective, self.vault_has):
+            plan.refused[key] = _said("settings.restore_checked", "This install holds the server password, so its TLS "
+                                      "settings stay as they are. You can change them in Settings.")
+            return
         if key in self.staying:
             plan.refused[key] = self.staying[key]
             return
@@ -1159,6 +1232,13 @@ class _Planner:
             category = self.categories.get(key) or (base.split(".", 1)[0] if "." in base else "general")
         plan.writes.append((key, merged, category))
         plan.changed.append(key)
+
+
+def _tls_stays(key: str, rows: dict[str, Any], vault_has: Callable[[str], bool | None]) -> bool:
+    if base_key(key) not in _OFFSITE_TLS:
+        return False
+    password = key.rpartition(".")[0] + ".password"
+    return _present(rows.get(password)) or any(vault_has(name) is not False for name in (password, f"cfg:{password}"))
 
 
 def _vault_has(name: str) -> bool:
@@ -1325,12 +1405,48 @@ def undo(store: Any, *, dry_run: bool = False, expect: str | None = None) -> dic
     return {"dry_run": False, "available": True, "plan": plan.summary(), "reverted": done}
 
 
+def _place_restore_keys(store: Any, key: str, value: Any) -> Any:
+    """Use the store's own vault names, including in a list held as JSON text."""
+    inner, text = _decode(value)
+    if not vaulted_paths(key, inner):
+        return value
+    placed = store._prepare_value_for_storage(key, inner)
+    if isinstance(placed, _Veto):
+        raise ConfigRevisionConflict
+    return json.dumps(placed, ensure_ascii=False) if text else placed
+
+
 def _write_reviewed(store: Any, items: list[tuple[str, Any, str]], record: dict[str, Any],
                     reviewed: dict[str, Any], remove: tuple[str, ...] = ()) -> int:
-    """The undo record travels with the changes. It is never in the reported count."""
-    entry = (UNDO_KEY, json.dumps(record, ensure_ascii=False, default=str), "internal")
+    """Prepare the keys and the undo record together. A failed batch rolls back the vault too."""
+    from kazma_core.mcp.secrets import has_plaintext_secret
+    from kazma_core.security.secret_with_row import secrets_follow_the_row
+
     try:
-        return store.batch_set([*items, entry], reviewed=reviewed, remove=remove) - 1
+        with secrets_follow_the_row() as row:
+            prepared = []
+            for key, value, category in items:
+                placed = _place_restore_keys(store, key, value)
+                prepared.append((key, placed, category))
+                if "undone_at" not in record and key in record["keys"]:
+                    change = record["keys"][key]
+                    change["after"] = placed
+                    before = change["before"]
+                    # Never put a key back in the vault just to record a row it no longer belongs to.
+                    if set(vaulted_paths(key, _decode(before)[0])) <= set(vaulted_paths(key, _decode(value)[0])):
+                        change["before"] = _place_restore_keys(store, key, before)
+            for key, change in record["keys"].items():
+                for side in ("before", "after"):
+                    inner = _decode(change.get(side))[0]
+                    if vaulted_paths(key, inner) or (base_key(key) == mcp.CONFIG_KEY and isinstance(inner, list)
+                                                     and any(has_plaintext_secret(s) for s in inner if isinstance(s, dict))):
+                        # A store without a vault can keep a plain key. Undo must never copy it.
+                        change[side] = None
+                        change["keep"] = True
+            entry = (UNDO_KEY, json.dumps(record, ensure_ascii=False, default=str), "internal")
+            written = store.batch_set([*prepared, entry], reviewed=reviewed, remove=remove) - 1
+            row.kept()
+            return written
     except ConfigRevisionConflict:
         raise
     except mcp.cleanup_errors() as exc:
@@ -1442,7 +1558,8 @@ def _plan_undo(store: Any) -> UndoPlan | None:
         now = rows.get(key, _MISSING)
         existed = bool(entry.get("existed"))
         before = entry.get("before")
-        if key in planner.staying or (existed and mcp.unreadable_list(base_key(key), before)):
+        if (entry.get("keep") or key in planner.staying or _tls_stays(key, rows, _vault_status)
+                or existed and mcp.unreadable_list(base_key(key), before)):
             plan.kept_keys.append(key)
             continue
         if (existed and now is not _MISSING and same_value(now, before)) or (not existed and now is _MISSING):
@@ -1457,10 +1574,10 @@ def _plan_undo(store: Any) -> UndoPlan | None:
         except SettingRejected:
             plan.kept_keys.append(key)
             continue
-        if existed:
-            plan.reverts.append((key, before, categories.get(key) or "general"))
-        elif _holds_secret(key, now):
+        if _holds_secret(key, now) and (not _present(before) or not _holds_secret(key, before)):
             plan.kept_keys.append(key)
+        elif existed:
+            plan.reverts.append((key, before, categories.get(key) or "general"))
         else:
             plan.deletes.append(key)
     keys = {key for key, _, _ in plan.reverts} | set(plan.deletes) | {UNDO_KEY}

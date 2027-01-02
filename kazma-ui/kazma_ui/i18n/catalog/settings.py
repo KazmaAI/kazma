@@ -918,6 +918,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The list {list} in this backup is damaged: an entry has no {field}. The list here stays as it is.",
         "ar": "القائمة {list} في هذه النسخة الاحتياطية تالفة: فيها عنصر بلا {field}. تبقى القائمة هنا كما هي.",
     },
+    "settings.restore_entry_damaged": {
+        "en": "This entry is damaged in the backup: {field} must be true or false.",
+        "ar": "هذا الإدخال تالف في النسخة الاحتياطية: يجب أن تكون قيمة الحقل «{field}» صوابًا أو خطأً.",
+    },
+    "settings.restore_checked": {
+        "en": "This install holds the server password, so its TLS settings stay as they are. You can change them in Settings.",
+        "ar": "كلمة مرور الخادم محفوظة على هذا الجهاز، لذا تبقى إعدادات TLS كما هي. يمكنك تغييرها من صفحة الإعدادات.",
+    },
     "settings.restore_mcp_damaged": {
         "en": "The MCP server list in this backup is damaged.",
         "ar": "قائمة خوادم MCP في هذه النسخة الاحتياطية تالفة.",
