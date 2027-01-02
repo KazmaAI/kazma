@@ -224,6 +224,16 @@ async def test_an_answer_for_another_card_opens_nothing(tools):
 
 
 @pytest.mark.asyncio
+async def test_the_last_of_many_reads_asks_too(tools):
+    c = tools
+    c.plan([*(_TC(f"m{i}", "memory_search", {"query": c.other, "limit": i + 1}) for i in range(4)), c.search])
+    paused = await c.go()
+    assert paused["__interrupt__"][0].value["items"][0]["question_kind"] == "local_memory"
+    done = await c.go(_reply(paused, "yes"))
+    assert [c.secret in text for text in _results(done)] == [False] * 4 + [True]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["cancel", "scheduled", "headless", "both"])
 async def test_unanswered_tool(tools, kind):
     c = tools
@@ -328,8 +338,9 @@ async def test_preview_limit_and_failure(tools, monkeypatch, caplog):
     monkeypatch.setattr(recall, "recall", search)
     misses = [dict(name="memory_search", arguments={"query": c.other})] * 3
     hit = dict(name="memory_search", arguments={"query": c.text})
-    assert not await consent._tool_differs(c.registry, [*misses, hit])
-    assert previews == ["local_closed", "local_open"] * 3
+    with pytest.raises(RuntimeError):
+        await consent._tool_differs(c.registry, [*misses, hit])
+    assert previews == [*["local_closed", "local_open"] * 3, "local_closed"]
     c.plan([c.search])
     done = await c.go()
     assert "preview unavailable" in caplog.text and c.secret not in caplog.text
