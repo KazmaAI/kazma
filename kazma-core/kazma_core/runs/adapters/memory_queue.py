@@ -14,6 +14,7 @@ already raise the ``memory.dead_letter`` alert. Retry is the Memory page's
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sqlite3
 from typing import Any
@@ -37,8 +38,6 @@ def _task_space(task_type: str, payload: Any) -> str:
     payload names; a row-named task's row's tenant, read only while Spaces is
     enforced (nothing filters runs before); the install's own tasks and a
     task naming none: "" (the owner's space's). Blocking."""
-    import json
-
     from kazma_core.memory.task_queue import INSTALL_TASKS, ROW_NAMED_TASKS, _row_tenant
     from kazma_core.spaces.scope import spaces_enforced
 
@@ -69,7 +68,7 @@ class _MemoryQueueAdapter:
         return await asyncio.to_thread(self._read, now, window_s)
 
     def _read(self, now: float, window_s: float) -> list[Run]:
-        from kazma_core.memory.task_queue import _STUCK_THRESHOLD_SEC
+        from kazma_core.memory.task_queue import _STUCK_THRESHOLD_SEC, queue_failures
 
         path = _ops_db()
         if not os.path.exists(path):
@@ -78,12 +77,13 @@ class _MemoryQueueAdapter:
         conn = connect_read_only(path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         try:
+            covered = [tid for tid, (_, done) in queue_failures(conn).items() if done]
             rows = conn.execute(
                 "SELECT id, task_type, status, attempts, max_attempts, created_at, updated_at, "
                 "error_log, next_attempt_at, payload_json FROM memory_task_queue "
                 "WHERE status = 'processing' OR (status = 'pending' AND attempts > 0) "
-                "OR (status = 'failed' AND updated_at >= ?) ORDER BY updated_at DESC LIMIT 200",
-                (now - window_s,),
+                "OR (status = 'failed' AND updated_at >= ? AND id NOT IN (SELECT value FROM json_each(?))) "
+                "ORDER BY updated_at DESC LIMIT 200", (now - window_s, json.dumps(covered)),
             ).fetchall()
         except sqlite3.OperationalError as exc:
             if "no such table" in str(exc):

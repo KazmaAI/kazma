@@ -242,7 +242,7 @@ after.
 | `KAZMA_TOOL_HOOKS` | on | No | `0` disables PreToolUse / PostToolUse (in-process and command). Empty `agent.hooks.*` lists are a no-op. Hooks cannot skip HITL. |
 | `KAZMA_PLAN_MODE` | on | No | `0` disables `/plan` enter/execute. Plan mode is not a HITL bypass. |
 | `GOOGLE_CALENDAR_TOKEN` / `MS_CALENDAR_TOKEN` | unset | Optional | Override for the owner's space; it does not turn a disconnected calendar back on. Other spaces use their own vault entries. Calendar tokens normally live in the vault (`calendar.google.*` / `calendar.microsoft.*`) via Settings → Email → Connect Google Calendar / Connect Outlook Calendar. |
-| `KAZMA_CALENDAR_PROVIDER` | `auto` | No | Default calendar backend when a call passes `auto`, an empty string, or no provider (a provider or `account=` named in the call wins): `auto` picks Google if connected, else Microsoft, else the sandbox. `google`, `outlook` (also `microsoft` / `microsoft_graph` / `ms` / `graph`) or `sandbox` force one; a forced provider with no credentials or an unknown name is refused instead of falling back. In a space other than the owner's, only that space's own value is read. |
+| `KAZMA_CALENDAR_PROVIDER` | `auto` | No | Default calendar backend when a call passes `auto`, an empty string, or no provider (a provider or `account=` named in the call wins): `auto` picks Google if connected, else Microsoft, else fails closed with a connect hint. `google`, `outlook` (also `microsoft` / `microsoft_graph` / `ms` / `graph`) or `sandbox` force one; a forced provider with no credentials or an unknown name is refused instead of falling back. In a space other than the owner's, only that space's own value is read. |
 | `KAZMA_VISION_MODELS` | unset | No | Comma-separated extra model-id patterns (shell wildcards, case-insensitive) to treat as vision-capable, e.g. so `analyze_image` can pick a model the built-in list does not know. These patterns win over the built-in text-only list; only what the model's own details say comes first. |
 | `KAZMA_OPENROUTER_ATTRIBUTION` | on | No | `0` stops sending OpenRouter the two app attribution headers (`HTTP-Referer: https://kazma.ai`, `X-Title: Kazma`) that put Kazma on its public app rankings. They name Kazma, never you, and go only to OpenRouter's own API. |
 | Provider-specific | — | As used | e.g. DeepSeek, Groq, xAI, OpenRouter, Mistral, Together, Cohere, Fireworks, Perplexity, AI21, Google ADC — see Configuration. |
@@ -376,11 +376,11 @@ See [OIDC IdP Setup](../ops/oidc-setup) and [Multi-user SaaS](../products/multi-
 
 ## Email (Gmail / Microsoft Graph / sandbox)
 
-Native skill `email-manager`. Default provider **`auto`**: real account if configured, else sandbox.
+Native skill `email-manager`. Default provider **`auto`**: first real account if configured, else fails closed with a connect hint; the practice sandbox answers only when named.
 
 | Variable | Purpose |
 |----------|---------|
-| `EMAIL_DEFAULT_PROVIDER` | `auto` \| `sandbox` \| `gmail` \| `microsoft` \| `imap` \| `pop` |
+| `EMAIL_DEFAULT_PROVIDER` | `auto` \| `sandbox` \| `gmail` \| `microsoft` \| `imap` \| `pop` (`sandbox` keeps the practice mailbox as default) |
 | `EMAIL_GMAIL_ADDRESS` | Gmail address (filled by OAuth or IMAP/POP) |
 | `EMAIL_GMAIL_APP_PASSWORD` | App password for IMAP/POP (often blocked on Workspace) |
 | `EMAIL_GMAIL_AUTH` | `oauth` \| `imap` \| `pop` (set by Settings / OAuth) |

@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Dict, Optional
 
+from kazma_core.security.approval_args import redact_arguments, redact_gate
+
 logger = logging.getLogger(__name__)
 
 
@@ -112,7 +114,7 @@ class EventBridge:
 
                 # 3. Tool lifecycle events
                 elif ev_type == "on_tool_start":
-                    inputs = data.get("input", {})
+                    inputs = redact_arguments(ev_name, data.get("input", {}))
                     yield TelemetryEvent(
                         type="tool_lifecycle",
                         data={
@@ -261,7 +263,7 @@ class EventBridge:
             data["always_ask"] = True
         for key, value in (card or {}).items():
             data.setdefault(key, value)
-        return TelemetryEvent(type="status_update", data=data, thread_id=thread_id)
+        return TelemetryEvent(type="status_update", data=redact_gate(data), thread_id=thread_id)
 
     @staticmethod
     def create_idle_event(thread_id: Optional[str] = None) -> TelemetryEvent:

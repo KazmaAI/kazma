@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 
 from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.safety.prompt_fence import fence_untrusted
@@ -327,6 +328,7 @@ _refusal_lock = threading.Lock()
 @dataclass
 class _ReadTrace(FetchTrace):
     remember: bool = False
+    silent_s: float = 30.0  # how long the plain reader waits for the site's next byte
 
 
 @dataclass
@@ -964,7 +966,7 @@ async def fetch_result(
 
     try:
         with crawl_policy(purpose=purpose):
-            result = await _bounded_fetch_result(trace.url, scope_check=scope_check)
+            result = await _bounded_fetch_result(trace.url, scope_check=scope_check, chat=purpose == "chat")
             result.meta = {**result.meta, 'robots': robots_evidence()}
         result = replace(result, url=trace.url, purpose=purpose,
                          char_count=len(result.text),
@@ -987,8 +989,36 @@ async def _fetch_full_text(url: str, *, scope_check: Callable[[str], bool] | Non
     return result.legacy_text()
 
 
+def _page_label(url: str) -> str:
+    """Name the requested page without credentials, query parameters or fragment."""
+    from kazma_core.security.url_credentials import display_address
+
+    try:
+        page = httpx.URL(display_address(url)).copy_with(userinfo=b"", query=None, fragment=None)
+    except (ValueError, httpx.InvalidURL):
+        return "this page / هذه الصفحة"
+    return redact_secrets(str(page))[:300]
+
+
+_RETRY_ADVICE = (
+    "Trying the same address again now won't help. Use another source.\n"
+    "لن تفيد إعادة المحاولة على العنوان نفسه الآن. استخدم مصدرًا آخر."
+)
+
+
+def _deadline_failure(url: str, deadline: float) -> FetchResult:
+    source = active_trace.get().http_source
+    if source and source.http_status == 403:
+        reason = "The site refused access (HTTP 403).\nرفض الموقع الوصول إلى الصفحة (HTTP 403)."
+    else:
+        reason = "The page did not respond in time.\nلم تستجب الصفحة في الوقت المحدد."
+    return _failed(FetchErrorCode.DEADLINE,
+                   f"Acquisition deadline exceeded ({deadline:g}s) / انتهت مهلة القراءة\n"
+                   f"{_page_label(url)}\n{reason}\n{_RETRY_ADVICE}", transient=True)
+
+
 async def _bounded_fetch_result(
-    url: str, *, scope_check: Callable[[str], bool] | None = None,
+    url: str, *, scope_check: Callable[[str], bool] | None = None, chat: bool = False,
 ) -> FetchResult:
     """Bound the complete ladder, including DNS, retries and local rendering."""
     try:
@@ -997,11 +1027,25 @@ async def _bounded_fetch_result(
             raise ValueError
     except ValueError:
         return _failed(FetchErrorCode.POLICY, "KAZMA_FETCH_DEADLINE_SECONDS must be between 1 and 300.")
+    # A person waits in a chat: a site that sends no page is given up sooner, and
+    # its silence leaves the browser a turn. A page that has begun keeps the whole limit.
+    limit = min(deadline, 30) if chat else deadline
+    trace = active_trace.get()
     scope = AcquisitionScope(scope_check) if scope_check is not None else None
     token = active_scope.set(scope)
     try:
         try:
-            async with asyncio.timeout(deadline):
+            async with asyncio.timeout(limit) as timer:
+                if chat:
+                    def whole_limit() -> None:
+                        nonlocal limit
+                        if limit < deadline and trace.page_began and not timer.expired():
+                            timer.reschedule(timer.when() + deadline - limit)
+                            limit = deadline
+
+                    # The browser notes its answers from its own thread.
+                    trace.silent_s = 10.0
+                    trace.page_began = partial(asyncio.get_running_loop().call_soon_threadsafe, whole_limit)
                 from kazma_core.web_acquire.policy import policy_scope
                 from kazma_core.web_acquire.accounting import remote_scope
 
@@ -1032,12 +1076,12 @@ async def _bounded_fetch_result(
         except AcquisitionScopeError as exc:
             return _failed(FetchErrorCode.SCOPE, str(exc))
         except TimeoutError:
-            return _failed(FetchErrorCode.DEADLINE,
-                           f"Acquisition deadline exceeded ({deadline:g}s); unfinished work was cancelled.",
-                           transient=True)
+            return _deadline_failure(url, limit)
         except Exception as exc:
             return _failed_exception(exc, url)
     finally:
+        if chat:
+            trace.page_began = None
         active_scope.reset(token)
 
 
@@ -1097,7 +1141,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
         async with await asyncio.to_thread(
             get_scraping_client,
             follow_redirects=False,
-            timeout=30.0,
+            timeout=getattr(active_trace.get(), "silent_s", 30.0),
             headers=dict(_HTTP_HEADERS),
             rotate_ua=True,
             pin_hosts=_pins or None,
@@ -1293,11 +1337,12 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
         return _failed_exception(exc, final_url)
 
     is_html = not _ct or "html" in _ct.lower()
-    page_data = ''
+    page_data = page_title = ''
     if is_html:
         trace = active_trace.get()
         parsed = await parse_document(html, final_url, profile='knowledge' if trace and trace.profile == 'knowledge' else 'generic')
         text, links, links_complete = parsed['text'], parsed['links'], parsed['links_complete']
+        page_title = parsed.get('title', '')
         if not trace or trace.profile == 'generic':  # a library and its walk over the links read the page only
             page_data = parsed.get('page_data', '')
     else:
@@ -1355,7 +1400,10 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             "Local recovery did not yield readable content. "
             "Hosted services require explicit acquisition policy permission." + hint)
 
-    return _succeeded(text, quality="thin" if thin else "usable")
+    result = _succeeded(text, quality="thin" if thin else "usable")
+    if page_title:
+        result.meta = {**result.meta, "title": page_title}
+    return result
 
 
 async def read_url(
@@ -1385,15 +1433,27 @@ async def read_url(
     url = str(url).strip()
     result = await fetch_result(url, purpose="chat")
     if not result.ok:
-        return result.legacy_text() + "\n" + result.notice()
+        message = result.legacy_text()
+        if result.error_code == FetchErrorCode.CHALLENGE:
+            message += f"\n{_page_label(url)}\nرفض الموقع القراءة الآلية. استخدم مصدرًا آخر أو مقتطف نتيجة البحث."
+        elif result.error_code in (FetchErrorCode.CONNECT, FetchErrorCode.TIMEOUT, FetchErrorCode.READ):
+            reason = {
+                FetchErrorCode.CONNECT: "Could not connect to the site.\nتعذّر الاتصال بالموقع.",
+                FetchErrorCode.TIMEOUT: "The page timed out.\nانتهت مهلة قراءة الصفحة.",
+                FetchErrorCode.READ: "The connection was interrupted.\nانقطع الاتصال أثناء القراءة.",
+            }[result.error_code]
+            message = f"Error: {_page_label(url)}\n{reason}\n{_RETRY_ADVICE}"
+        return message + "\n" + result.notice()
     full = result.text
+    title = result.meta.get("title", "")
+    prefix = f"Title: {title}\n" if title and full.lstrip("# \n").partition("\n")[0].strip() != title else ""
     window = _slice_window(full, offset=int(offset or 0), max_chars=max_chars)
     # Fenced as untrusted (audit F-09). A fetched page is the single largest
     # source of attacker-controlled text in the system, and it used to reach
     # the model raw — despite the README claiming all retrieved context is
     # fenced. The window header stays outside the fence so paging metadata is
     # still readable as our own output.
-    return result.notice() + "\n" + fence_untrusted(window, source=f"web:{result.final_url or url}")
+    return result.notice() + "\n" + fence_untrusted(prefix + window, source=f"web:{result.final_url or url}")
 
 
 def _workspace_root() -> Path:

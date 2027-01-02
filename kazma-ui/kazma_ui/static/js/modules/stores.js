@@ -464,7 +464,7 @@ export function registerStores() {
                 document.dispatchEvent(new CustomEvent('kazma:search-query', {
                     detail: { query: this.query || '' },
                 }));
-                var q = (this.query || '').trim().toLowerCase();
+                var q = window.kazmaSearchFold(this.query);
                 this.searched = true;
                 this.hovered = 0;
                 if (!q) { this.results = []; this.loading = false; return; }
@@ -476,7 +476,7 @@ export function registerStores() {
                     // The page's name in the reader's language, found by it,
                     // by its English name or by its address.
                     var name = window.tOr ? window.tOr(p.key, p.title) : p.title;
-                    if (name.toLowerCase().includes(q) || p.title.toLowerCase().includes(q) || p.href.toLowerCase().includes(q)) {
+                    if ([name, p.title, p.href].some(text => window.kazmaSearchFold(text).includes(q))) {
                         matches.push({ kind: 'page', title: name, subtitle: p.href, href: p.href });
                     }
                 });
@@ -493,7 +493,7 @@ export function registerStores() {
                         (Array.isArray(list) ? list : []).forEach(function (s) {
                             var title = s.title || s.session_id || '';
                             var sid = s.session_id || '';
-                            if (title.toLowerCase().includes(q) || sid.toLowerCase().includes(q)) {
+                            if (window.kazmaSearchFold(title).includes(q) || window.kazmaSearchFold(sid).includes(q)) {
                                 matches.push({
                                     kind: 'session',
                                     title: title,

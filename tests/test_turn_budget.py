@@ -207,6 +207,33 @@ async def _wait_for(predicate, timeout: float = 5.0) -> bool:
     return bool(predicate())
 
 
+async def _from_the_question(script: Script, coro: Any) -> Any:
+    """Await *coro* with the turn's own timer started when the model is asked,
+    so that a slow machine can't spend the limit before the turn has begun."""
+    loop = asyncio.get_running_loop()
+    call_later, think = loop.call_later, script.think
+    armed: list[tuple[Any, ...]] = []
+    timers: list[asyncio.TimerHandle] = []
+
+    def hold(delay, cb, *args, **kwargs):
+        if not getattr(cb, "__qualname__", "").endswith("_budget_window.<locals>.fire"):
+            return call_later(delay, cb, *args, **kwargs)
+        armed[:] = [(delay, cb, *args)]
+        return type("_Timer", (), {"cancel": lambda self: (armed.clear(), [t.cancel() for t in timers])})()
+
+    async def asked(seconds: float) -> None:
+        if seconds > 0:
+            assert armed, "the turn's timer was not armed"
+            timers.append(call_later(*armed.pop()))
+        await think(seconds)
+
+    loop.call_later, script.think = hold, asked
+    try:
+        return await coro
+    finally:
+        loop.call_later, script.think = call_later, think
+
+
 def _settle_tasks(before: set[asyncio.Task]) -> list[asyncio.Task]:
     """Tasks the turn started that still run. The SSE pump's stall watchdog
     is not one: it runs no graph and notices the pump ended at its next
@@ -430,7 +457,7 @@ def test_a_chat_app_turn_past_its_limit_is_cut_and_says_so(no_env, monkeypatch, 
         await asyncio.sleep(0.2)
         return result, elapsed, _settle_tasks(before), await _stored(graph, thread)
 
-    result, elapsed, left, snap = run(go())
+    result, elapsed, left, snap = run(_from_the_question(script, go()))
     text = _timed_out_text(TurnBudget(1, "env"))
     assert elapsed < 25, elapsed  # wall-clock: the limit is 1 s and the stand-in model answers after 30
     assert result.turn_failed and result.text == text and result.error == text
@@ -472,8 +499,8 @@ def test_a_graph_without_a_checkpointer_still_gets_the_reply(no_env, monkeypatch
     script = Script(answer_s=30)
     graph = build_graph(script, checkpointer=False)
 
-    result = run(run_agent_turn(graph=graph, thread_id="cron-x", state=_turn_input("cron-x", "q"),
-                                persist=False))
+    result = run(_from_the_question(script, run_agent_turn(
+        graph=graph, thread_id="cron-x", state=_turn_input("cron-x", "q"), persist=False)))
     assert result.turn_failed and result.text.startswith("⚠️ Turn timed out after 1s")
     assert script.events == ["thinking", "cancelled"] and alerts == ["turn.timed_out"]
 
@@ -500,7 +527,7 @@ def test_the_non_stop_envelope_runs_inside_the_budget(no_env, monkeypatch, alert
         await asyncio.sleep(0.2)
         return result, elapsed, _settle_tasks(before)
 
-    result, elapsed, left = run(go())
+    result, elapsed, left = run(_from_the_question(script, go()))
     assert result.turn_failed and result.text.startswith("⚠️ Turn timed out after 1s")
     assert elapsed < 25, elapsed  # wall-clock: the limit is 1 s and the stand-in model answers after 30
     assert script.events == ["thinking", "cancelled"], script.events
@@ -641,7 +668,7 @@ def test_a_web_turn_past_its_limit_is_cut_and_closed(no_env, monkeypatch, alerts
         await asyncio.sleep(0.2)
         return frames, elapsed, _settle_tasks(before), await _stored(graph, thread)
 
-    frames, elapsed, left, snap = run(go())
+    frames, elapsed, left, snap = run(_from_the_question(script, go()))
     text = _timed_out_text(TurnBudget(1, "env"))
     done = [d for e, d in frames if e == "done"]
     assert elapsed < 25, elapsed  # wall-clock: the limit is 1 s and the stand-in model answers after 30
@@ -825,7 +852,7 @@ def test_a_resume_past_its_limit_is_cut_too(no_env, monkeypatch, alerts, closes,
         await asyncio.sleep(0.2)
         return resumed, elapsed, _settle_tasks(before), await _stored(graph, thread)
 
-    resumed, elapsed, left, snap = run(go())
+    resumed, elapsed, left, snap = run(_from_the_question(script, go()))
     text = _timed_out_text(TurnBudget(1, "env"))
     done = [d for e, d in resumed if e == "done"]
     assert elapsed < 25, elapsed  # wall-clock: the limit is 1 s and the stand-in model answers after 30

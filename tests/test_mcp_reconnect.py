@@ -214,22 +214,25 @@ async def test_broken_http_call_is_sent_once(monkeypatch, transport):
     import httpx
     from kazma_core.mcp.manager import AsyncMCPManager, MCPServerHandle
 
-    mgr, http, start = AsyncMCPManager(), AsyncMock(), AsyncMock(return_value=0)
-    http.post.side_effect = [httpx.ReadTimeout("slow"), httpx.ReadError("connection closed")]
-    handle = MCPServerHandle("fs", transport, url="https://example.invalid", connected=True, http=http, tools=[{"name": "write"}])
-    mgr._servers["fs"] = handle
-    rec = MCPReconnector(mgr, lambda: [{"name": "fs", "transport": transport, "url": "https://example.invalid/"}])
-    monkeypatch.setattr(mgr, f"_connect_{transport}", start)
-    assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"] and handle.connected and http.post.await_count == 1
-    assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"]
-    lost = transport == "sse"  # over streamable HTTP the next call opens a connection by itself
-    assert handle.connected != lost
-    handle.in_flight = 1
-    await rec.sweep_once()
-    start.assert_not_awaited()  # another call still runs on it
-    handle.called_at -= handle.timeout
-    await rec.sweep_once()
-    assert start.await_count == lost and http.post.await_count == 2
+    mgr, start = AsyncMCPManager(), AsyncMock(return_value=0)
+    send = AsyncMock(side_effect=[httpx.ReadTimeout("slow"), httpx.ReadError("connection closed")])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
+        handle = MCPServerHandle("fs", transport, url="https://example.invalid", connected=True,
+                                 http=http, tools=[{"name": "write"}])
+        mgr._servers["fs"] = handle
+        rec = MCPReconnector(mgr, lambda: [{"name": "fs", "transport": transport, "url": "https://example.invalid/"}])
+        monkeypatch.setattr(mgr, f"_connect_{transport}", start)
+        assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"] and handle.connected and send.await_count == 1
+        assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"]
+        lost = transport == "sse"  # over streamable HTTP the next call opens a connection by itself
+        assert handle.connected != lost
+        handle.in_flight = 1
+        await rec.sweep_once()
+        start.assert_not_awaited()  # another call still runs on it
+        handle.called_at -= handle.timeout
+        await rec.sweep_once()
+        assert start.await_count == lost and send.await_count == 2
+    assert all(call.args[0].method == "POST" for call in send.await_args_list)
 
 
 async def test_a_stop_during_a_retry_is_not_paged(_no_alerts):

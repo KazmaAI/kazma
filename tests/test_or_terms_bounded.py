@@ -112,6 +112,8 @@ DECLARED = {
         "Postgres, which has no 1000-deep expression limit; the question's words",
     ("kazma-core/kazma_core/memory/state_backend.py", "search_beliefs", "terms"):
         "Postgres, which has no 1000-deep expression limit; the question's words",
+    ("kazma-core/kazma_core/memory/sweep_cursors.py", "_graph_triggers", "columns"):
+        "the columns the memory map shows, of three tables: a fixed set",
     ("kazma-core/kazma_core/memory/sweep_cursors.py", "ensure_cursor_schema", "columns"):
         "a table's columns: a fixed set",
     ("kazma-core/kazma_core/observability/answer_quality.py", "snapshot", "SIGNALS"): "SIGNALS: a fixed set",

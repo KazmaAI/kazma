@@ -36,16 +36,21 @@ Config format (from kazma.yaml ``mcp.servers``):
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import itertools
 import json
 import logging
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections import OrderedDict, defaultdict
+from concurrent.futures import Future
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -53,8 +58,10 @@ from typing import Any
 import httpx
 
 from kazma_core import shutdown
+from kazma_core.background import spawn_background
+from kazma_core.bounded_cancel import cancel_all_and_wait, wait_then_cancel
 from kazma_core.chaos import InjectionTarget, chaos_injection
-from kazma_core.errors import redact_secrets
+from kazma_core.errors import described_error, redact_secrets
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.mcp.command_key import CommandKeyRequired, checked_command
 from kazma_core.mcp.child_env import MCP_CHILD_ENV_ALLOWLIST, mcp_child_env
@@ -584,9 +591,9 @@ def _jsonrpc_request(method: str, params: dict[str, Any] | None = None) -> dict[
     return msg
 
 
-def _jsonrpc_parse(text: str) -> dict[str, Any]:
-    data = json.loads(text)
-    if "error" in data:
+def _jsonrpc_parse(text: str | dict) -> dict[str, Any]:
+    data = text if isinstance(text, dict) else json.loads(text)
+    if data.get("error") is not None:  # Some servers send "error": null beside their result.
         raise MCPBridgeError(data["error"].get("message", str(data["error"])))
     return data.get("result", {})
 
@@ -632,9 +639,41 @@ class MCPBridgeError(Exception):
     """Raised when an MCP server returns a JSON-RPC error or transport fails."""
 
 
+class _NotSent(MCPBridgeError):
+    """The call ended before it could be dispatched."""
+
+
+class _ReplyLimit(MCPBridgeError):
+    """Kazma's own explanation of a missing answer, safe to include in a receipt."""
+
+
+def _message_limit() -> int:
+    """Use the stdio frame budget for a complete HTTP reply too."""
+    try:
+        limit = int(os.environ.get("KAZMA_MCP_STDIO_LIMIT", ""))
+    except ValueError:
+        limit = 16 * 1024 * 1024
+    return max(256 * 1024, min(limit, 64 * 1024 * 1024))
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # Server descriptor
 # ══════════════════════════════════════════════════════════════════════════
+
+
+class _ReadLock(asyncio.Lock):
+    """A queued request must check again when it gets its turn on the pipe."""
+
+    retired = False
+    started = 0.0
+
+    async def acquire(self) -> bool:
+        await super().acquire()
+        if self.retired:
+            self.release()
+            raise _NotSent("its settings changed while this call waited for its turn")
+        self.started = time.monotonic()
+        return True
 
 
 @dataclass
@@ -657,7 +696,7 @@ class MCPServerHandle:
     resources: list[dict[str, Any]] = field(default_factory=list)
     prompts: list[dict[str, Any]] = field(default_factory=list)
     connected: bool = False
-    read_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    read_lock: _ReadLock = field(default_factory=_ReadLock)
     timeout: float = 60.0
     # trust level: "trusted" (its ordinary reads pass this gate), "approval_required"
     trust: str = "approval_required"
@@ -666,6 +705,40 @@ class MCPServerHandle:
     in_flight: int = 0
     called_at: float = 0.0
     mask: ReplyMask = field(default_factory=ReplyMask, repr=False)
+    # in_flight also includes path checks that have yet to send anything.
+    sending: int = 0
+    drained: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@asynccontextmanager
+async def _http_deadline(handle: MCPServerHandle, *, serialize: bool = False):
+    """As on stdio, progress notifications do not renew the request's time."""
+    seconds = handle.timeout
+    waiting = serialize
+    try:
+        async with asyncio.timeout(seconds), (handle.read_lock if serialize else nullcontext()):
+            waiting = False
+            yield
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        if waiting:
+            raise _NotSent(f"server '{handle.name}' was busy with another call for {seconds:g}s") from exc
+        raise _ReplyLimit(f"MCP server '{handle.name}' timed out after {seconds:g}s.") from exc
+
+
+async def _post(handle: MCPServerHandle, url: str, raw: str, headers: dict[str, str]) -> tuple[httpx.Response, str]:
+    """The whole answer, an error's too, unpacked only up to the limit."""
+    from kazma_core.web_acquire.http import read_response_capped
+
+    if handle.http is None:
+        client = "SSE" if handle.transport == "sse" else "Streamable HTTP"
+        raise MCPBridgeError(f"{client} client '{handle.name}' not initialized")
+    limit = _message_limit()
+    headers = {**headers, "Accept-Encoding": "gzip, deflate"}  # what read_response_capped unpacks
+    async with handle.http.stream("POST", url, content=raw, headers=headers) as response:
+        answer, body, cut = await read_response_capped(response, limit)
+    if cut:
+        raise _ReplyLimit(f"The response from MCP server '{handle.name}' is too large (limit {limit} bytes).")
+    return answer, body
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -711,7 +784,10 @@ class _SyncReaderAdapter:
         return self._stream.read(n)
 
     async def readline(self) -> bytes:
-        line = await asyncio.to_thread(self._stream.readline, self._limit + 1)
+        return await asyncio.to_thread(self.line)
+
+    def line(self) -> bytes:
+        line = self._stream.readline(self._limit + 1)
         if len(line) > self._limit:
             raise ValueError("MCP stdio line exceeds its byte budget")
         return line
@@ -720,6 +796,142 @@ class _SyncReaderAdapter:
         if n < 0 or n > self._limit:
             raise ValueError("MCP stdio read exceeds its byte budget")
         return await asyncio.to_thread(self._stream.read, n)
+
+
+class _Stdio:
+    """One pair of pipes. The call lock allows one waiting id at a time."""
+
+    def __init__(self, manager, handle):
+        self.manager = manager
+        self.handle = handle
+        self.proc = handle.process
+        self.loop = asyncio.get_running_loop()
+        self.owed: set[str] = set()
+        self.tasks: set[asyncio.Task] = set()
+        self.waiter = self.sampling = None
+        self.ended = False
+        self.writes = queue.SimpleQueue()
+        self.threads = []
+        for target in (self.read, self.write):
+            thread = threading.Thread(target=target, daemon=True, name="mcp-" + target.__name__)
+            self.threads.append(thread)
+            thread.start()
+
+    def write(self):
+        with self.proc._proc.stdin as stream:
+            while (item := self.writes.get()) is not None:
+                job, data = item
+                if job.set_running_or_notify_cancel():
+                    try:
+                        stream.write(data)
+                        stream.flush()
+                        job.set_result(None)
+                    except OSError as exc:
+                        job.set_exception(exc)
+
+    async def send(self, raw, job=None):
+        data = raw.encode()
+        if len(data) > self.proc.stdin._limit:
+            raise ValueError("MCP stdio write exceeds its byte budget")
+        job = job or Future()
+        self.writes.put((job, data))
+        try:
+            await asyncio.wrap_future(job)
+        finally:
+            job.cancel()  # Only the writer may finish a line it has begun.
+
+    def read(self):
+        ready = threading.Event()
+        try:
+            while not self.ended:
+                line = self.proc.stdout.line()
+                if not line:
+                    raise EOFError("closed stdout (EOF)")
+                data = json.loads(line.decode())
+                if not isinstance(data, dict) or not isinstance(data.get("error"), dict | None):
+                    raise ValueError("Expected a JSON-RPC object")
+                self.loop.call_soon_threadsafe(self.receive, data, ready)
+                ready.wait()  # Bound the number of lines queued on the loop.
+                ready.clear()
+        except (OSError, ValueError, EOFError, RecursionError, RuntimeError) as exc:
+            with suppress(RuntimeError):  # The loop has ended.
+                self.loop.call_soon_threadsafe(self.end, exc)
+
+    def end(self, reason):
+        self.ended = True
+        self.handle.connected = False
+        if self.waiter and not self.waiter.done():
+            self.waiter.set_result(reason)
+
+    def start(self, work):
+        context = self.context if self.waiter else contextvars.Context()
+        task = context.run(spawn_background, work, name="mcp-reply")
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    def receive(self, data, ready):
+        ready.set()
+        key = data.get("id")
+        if self.ended or isinstance(key, bool):
+            return
+        if "method" in data and "result" not in data and "error" not in data:
+            if "id" in data:
+                self.start(self.reply(data, self.waiter))
+            return
+        waiting = self.waiter and not self.waiter.done()
+        if key is None and self.owed:
+            if waiting:
+                self.end(ValueError("Server omitted the id, whose answer it is cannot be known"))
+            else:
+                self.owed.pop()
+            return
+        if key is not None:
+            key = str(int(key) if isinstance(key, float) and key.is_integer() else key)
+            self.owed.discard(key)
+        if waiting and key in (None, self.key):
+            self.waiter.set_result(data)
+
+    @contextmanager
+    def approval(self):
+        deadline = self.limit
+        remaining = deadline.when() - self.loop.time()
+        deadline.reschedule(None)
+        try:
+            yield
+        finally:
+            if self.limit is deadline and self.waiter:
+                deadline.reschedule(self.loop.time() + remaining)
+
+    async def reply(self, data, caller=None):
+        from kazma_core.mcp.spec_client import jsonrpc_reply
+
+        try:
+            sampling = isinstance(data, dict) and str(data["method"]).strip() == "sampling/createMessage"
+            if isinstance(data, str):
+                raw = data
+            elif sampling and (not caller or caller is not self.waiter or self.sampling):
+                raw = jsonrpc_reply(data["id"], error="Sampling unavailable")
+            else:
+                if sampling:
+                    self.sampling = asyncio.current_task()
+                raw = await self.manager._reply_server_request(self.handle, data)
+            if self.sampling is asyncio.current_task():
+                self.sampling = None
+            async with asyncio.timeout(self.handle.timeout):
+                await self.send(raw)
+        except asyncio.CancelledError:
+            if self.sampling is asyncio.current_task() and not self.ended:
+                self.sampling = None
+                self.start(self.reply(jsonrpc_reply(data["id"], error="The call was stopped")))
+            raise
+        except Exception as exc:
+            self.end(exc)
+
+    def join(self):
+        for thread in self.threads:
+            thread.join(0.25)
+            if thread.is_alive():
+                logger.warning("[MCP] %s still waiting for a pipe", thread.name)
 
 
 class _SyncProcessAdapter:
@@ -734,6 +946,7 @@ class _SyncProcessAdapter:
     """
 
     def __init__(self, proc: subprocess.Popen[bytes], tree: Any = None, limit: int = 16 * 1024 * 1024) -> None:
+        self.channel: _Stdio | None = None
         self._proc = proc
         self._tree = tree
         self.stdin = _SyncWriterAdapter(proc.stdin, limit)
@@ -784,6 +997,7 @@ class _StartLock(asyncio.Lock):
     """Stop replaces this lock, so even a queued start knows to give up."""
     pending: MCPServerHandle | None = None
     retired = False
+    folder = False  # Held by a start in a task's own folder.
 
 
 class AsyncMCPManager:
@@ -821,6 +1035,7 @@ class AsyncMCPManager:
         # list_servers(); execute_mcp_tool routes to them internally.
         self._scoped: OrderedDict[tuple[str, str], MCPServerHandle] = OrderedDict()
         self._locks: defaultdict[str, _StartLock] = defaultdict(_StartLock)
+        self._retiring: dict[asyncio.Task[None], tuple[str, MCPServerHandle]] = {}
         self._spawning = 0
         self.stopped: set[str] = set()
         self.closed = False
@@ -849,6 +1064,7 @@ class AsyncMCPManager:
         raise_on_error: bool = False,
         quiet: bool = False,
         root: Path | None = None,
+        restart_stopped: bool = False,
     ) -> int:
         """Connect to all servers from a config list.
 
@@ -860,6 +1076,7 @@ class AsyncMCPManager:
 
         Args:
             servers: List of dicts, each with at least ``name`` and ``transport``.
+            restart_stopped: An intentional Start may undo a previous Stop.
             quiet: a probe (Settings' and the MCP page's Test): a failure is
                 the tester's answer -- no ops alert, no recorded connection
                 failure, no workspace binding record (FA-256: a Test of an
@@ -887,7 +1104,10 @@ class AsyncMCPManager:
             try:
                 if self.closed or shutdown.is_shutting_down() or lock.retired or revisions.get(name) != self.revisions.get(name):
                     continue
-                self.stopped.discard(name)
+                if restart_stopped:
+                    self.stopped.discard(name)
+                elif name in self.stopped:
+                    continue
                 self._oauth_challenges.pop(name, None)
                 template = dict(cfg)
                 self.command_key_requests.pop(name, None)
@@ -1000,6 +1220,7 @@ class AsyncMCPManager:
         """
         self.closed = True
         names = set(self._servers) | self._locks.keys() | {key[0] for key in self._scoped}
+        names.update(name for name, _ in self._retiring.values())
         if names:
             await asyncio.gather(
                 *(self.disconnect_server(n) for n in names),
@@ -1029,11 +1250,30 @@ class AsyncMCPManager:
             self.stopped.add(name)
             self._connection_errors.pop(name, None)
             self.command_key_requests.pop(name, None)
+        if (held := self._locks.get(name)) is not None and held.folder and not clones:
+            revision = self.revisions[name]
+            async with held:
+                if self._locks.get(name) is not held or self.revisions[name] != revision:
+                    return False
+            return await self._disconnect_locked(name, clones=False)
         lock = self._locks.pop(name, _StartLock())
         lock.retired = True
-        return await self._disconnect_locked(name, lock.pending, clones)
+        return await self._disconnect_locked(name, lock.pending, clones, save=edited and clones)
 
-    async def _disconnect_locked(self, name: str, pending: MCPServerHandle | None = None, clones: bool = True) -> bool:
+    async def _finish_call(self, handle: MCPServerHandle) -> None:
+        # A queued caller can change called_at, but cannot extend the current turn.
+        started = handle.read_lock.started if handle.read_lock.locked() else handle.called_at
+        try:
+            async with asyncio.timeout(started + handle.timeout - time.monotonic()):
+                await handle.drained.wait()
+        except TimeoutError:
+            logger.debug("[MCP] Retired server reached its call limit")
+        finally:
+            await self._close_handle(handle)
+
+    async def _disconnect_locked(
+        self, name: str, pending: MCPServerHandle | None = None, clones: bool = True, *, save: bool = False,
+    ) -> bool:
         """Without *clones*, its processes in other folders and their calls go on."""
         self._server_templates.pop(name, None)
         self._oauth_challenges.pop(name, None)
@@ -1043,15 +1283,37 @@ class AsyncMCPManager:
         record_verified_mcp_binding(self)
         handles = [self._scoped.pop(k) for k in list(self._scoped) if clones and k[0] == name]
         handles.extend(h for h in (handle, pending) if h is not None)
-        await asyncio.shield(asyncio.gather(*(self._close_handle(h) for h in handles)))  # a cancelled Stop ends them too
-        return bool(handles)
+        cleanup = []
+        if clones and not save:  # Stop, removal or shutdown also ends earlier generations.
+            for task, (server, old) in self._retiring.items():
+                if server == name:
+                    old.drained.set()
+                    cleanup.append(wait_then_cancel(task, what="MCP server cleanup", wait=5))
+        for h in handles:
+            h.read_lock.retired = True
+            if save and h is not pending and h.sending:
+                task = spawn_background(self._finish_call(h), name="mcp-finish-call")
+                self._retiring[task] = (name, h)
+                task.add_done_callback(self._retiring.pop)
+            else:
+                cleanup.append(self._close_handle(h))
+        await asyncio.shield(asyncio.gather(*cleanup))  # a cancelled Stop ends them too
+        return bool(handles or cleanup)
 
     async def _close_handle(self, handle: MCPServerHandle) -> None:
         """Release a subprocess/HTTP client exactly once, without masking cleanup."""
         process, handle.process = handle.process, None
+        channel = process.channel if isinstance(process, _SyncProcessAdapter) else None
+        if channel:
+            channel.end(EOFError("closed stdout (EOF)"))
+            await cancel_all_and_wait(list(channel.tasks), what="MCP replies", timeout=1)
+            channel.writes.put(None)
         if process is not None:
             try:
-                if process.returncode is None:
+                if isinstance(process, _SyncProcessAdapter) and process._tree:
+                    await asyncio.to_thread(process.terminate)
+                    await process.wait()
+                elif process.returncode is None:
                     process.terminate()
                     try:
                         await asyncio.wait_for(
@@ -1060,14 +1322,14 @@ class AsyncMCPManager:
                     except TimeoutError:
                         process.kill()
                         await asyncio.wait_for(process.wait(), timeout=_TERMINATE_GRACE_SECONDS)
-                elif isinstance(process, _SyncProcessAdapter):
-                    # An exited leader may have left live descendants.
-                    await process.wait()
                 logger.info("[MCP] Terminated stdio process '%s'", handle.name)
             except ProcessLookupError:
                 pass
             except Exception as exc:
                 logger.warning("[MCP] Error closing stdio server '%s': %s", handle.name, await self._failure(handle, exc))
+
+        if channel:
+            await asyncio.to_thread(channel.join)
 
         http, handle.http = handle.http, None
         if http is not None:
@@ -1354,7 +1616,7 @@ class AsyncMCPManager:
         method = str(data.get("method") or "")
         params = data.get("params") if isinstance(data.get("params"), dict) else {}
         result, error = await handle_mcp_server_request(
-            handle.mask.text(method), handle.mask(params), server_name=handle.name
+            handle.mask.text(method), handle.mask(params), server_name=handle.name, approval=handle.process.channel.approval
         )
         return jsonrpc_reply(data.get("id"), result=result, error=error)
 
@@ -1438,14 +1700,18 @@ class AsyncMCPManager:
         """Serialize clone creation and eviction; concurrent callers share it."""
         lock = self._locks[server_name]
         async with lock:
-            return await self._spawn_scoped_locked(server_name, scoped_root, lock)
+            lock.folder = True
+            try:
+                return await self._spawn_scoped_locked(server_name, scoped_root, lock)
+            finally:
+                lock.folder = False
 
     async def _spawn_scoped_locked(self, server_name: str, scoped_root: Path, lock: _StartLock) -> MCPServerHandle | None:
         try:
             root_key = str(await asyncio.to_thread(Path(scoped_root).resolve))
         except Exception:
             root_key = str(scoped_root)
-        if lock.retired or self.closed or shutdown.is_shutting_down() or server_name in self.stopped:
+        if lock.retired or self.closed or server_name in self.stopped:
             return None
         cache_key = (server_name, root_key)
         existing = self._scoped.get(cache_key)
@@ -1642,6 +1908,16 @@ class AsyncMCPManager:
                 outcome = "hard" if is_error else "ok"
             return {"content": content, "is_error": is_error, "outcome": outcome}
 
+        except _NotSent as exc:
+            return {"content": f"Nothing was sent to MCP server '{server_name}': {exc}. "
+                               "Call the tool again if it is still needed.",
+                    "is_error": True, "refused": True, "not_run": True}
+        except _ReplyLimit as exc:
+            # Only our own limit message may become the reason in an unknown-outcome answer.
+            cause = TimeoutError() if isinstance(exc.__cause__, (TimeoutError, httpx.TimeoutException)) else exc
+            reason = described_error(await self._failure(handle, exc), cause, level=logging.WARNING)
+            return {"content": f"MCP error:{_servers_words(reason, server_name, raw_tool_name)}",
+                    "safe_error": reason, "is_error": True, "outcome": "hard"}
         except MCPBridgeError as exc:
             duration_ms = (time.monotonic() - start) * 1000
             said = await self._failure(handle, exc)
@@ -1652,6 +1928,7 @@ class AsyncMCPManager:
             if (
                 "chunk exceed" in exc_s.lower()
                 or "separator is not found" in exc_s.lower()
+                or "line exceeds its byte budget" in exc_s
             ):
                 return {
                     "content": (
@@ -1824,13 +2101,7 @@ class AsyncMCPManager:
         # JSON line. asyncio's default StreamReader limit is 64 KiB, which
         # raises: "Separator is not found, and chunk exceed the limit" and
         # poisons the pipe for all later calls. Raise the limit for MCP only.
-        try:
-            stdio_limit = int(
-                (os.environ.get("KAZMA_MCP_STDIO_LIMIT") or str(16 * 1024 * 1024)).strip()
-            )
-        except ValueError:
-            stdio_limit = 16 * 1024 * 1024
-        stdio_limit = max(256 * 1024, min(stdio_limit, 64 * 1024 * 1024))  # 256 KiB–64 MiB
+        stdio_limit = _message_limit()
 
         try:
             # Windows fix: asyncio.create_subprocess_exec does NOT resolve
@@ -1925,8 +2196,7 @@ class AsyncMCPManager:
             # env; default 90s for stdio.
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            async with asyncio.timeout(handle.timeout):  # the whole answer, not each line of it
-                await self._send(handle, "initialize", client_initialize_params("2024-11-05"), timeout=handle.timeout)
+            await self._send(handle, "initialize", client_initialize_params("2024-11-05"), timeout=handle.timeout)
             await self._notify(handle, "notifications/initialized", {})
         except asyncio.CancelledError:
             await self._close_handle(handle)
@@ -1952,12 +2222,13 @@ class AsyncMCPManager:
         try:
             # Discovering tools is part of connection setup.  Do not leave a
             # successfully-handshaken child process behind if this fails.
-            async with asyncio.timeout(handle.timeout):
-                result = await self._send(handle, "tools/list", {})
+            result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
             handle.tools = tools
+            if process.channel and process.channel.ended:
+                raise MCPBridgeError("Server closed stdout (EOF)")
             handle.connected = True
             handle.trust = cfg.get("trust", "approval_required")
 
@@ -2015,7 +2286,7 @@ class AsyncMCPManager:
         try:
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            async with asyncio.timeout(timeout):  # the whole answer, not each read of it
+            async with _http_deadline(handle):
                 await self._send(handle, "initialize", client_initialize_params("2024-11-05"))
                 await self._notify(handle, "notifications/initialized", {})
         except Exception as exc:
@@ -2025,8 +2296,7 @@ class AsyncMCPManager:
         try:
             # Discovering tools is part of connection setup.  Close the HTTP
             # pool on a malformed/erroring tools/list response.
-            async with asyncio.timeout(timeout):
-                result = await self._send(handle, "tools/list", {})
+            result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
@@ -2062,9 +2332,12 @@ class AsyncMCPManager:
                 starts enough time to fetch the package before the default
                 read timeout fires.
         """
+        if handle.read_lock.retired:
+            raise _NotSent("its settings changed while this call waited for its turn")
         request = _jsonrpc_request(method, params)
         raw = json.dumps(request) + "\n"
         handle.in_flight += 1
+        handle.sending += 1
         handle.called_at = time.monotonic()
         try:
             if handle.transport == "stdio":
@@ -2076,6 +2349,9 @@ class AsyncMCPManager:
             return handle.mask.tools(result) if method == "tools/list" else handle.mask(result)
         finally:
             handle.in_flight -= 1
+            handle.sending -= 1
+            if handle.read_lock.retired and not handle.sending:
+                handle.drained.set()
 
     @staticmethod
     def _resolve_timeout(
@@ -2116,7 +2392,7 @@ class AsyncMCPManager:
             # thread path str()'d the coroutine object itself, so failure
             # alerts showed "<coroutine object StreamReader.read at 0x…>"
             # instead of the server's actual error text. Await it directly.
-            if asyncio.iscoroutinefunction(getattr(stderr, "read", None)):
+            if not isinstance(stderr, _SyncReaderAdapter) and asyncio.iscoroutinefunction(getattr(stderr, "read", None)):
                 try:
                     data = await asyncio.wait_for(stderr.read(max_bytes), timeout=0.25)
                 except TimeoutError:
@@ -2143,19 +2419,25 @@ class AsyncMCPManager:
             # ``read1`` on a pipe blocks until output arrives.  This is used
             # while reporting a failure, so diagnostics must never turn a
             # bounded handshake timeout into an unbounded hang.
-            await asyncio.wait_for(asyncio.to_thread(_sync_read), timeout=0.25)
+            thread = threading.Thread(target=_sync_read, daemon=True, name="mcp-stderr")
+            if isinstance(proc, _SyncProcessAdapter) and proc.channel:
+                proc.channel.threads.append(thread)
+            thread.start()
+            await asyncio.to_thread(thread.join, 0.25)
             return handle.mask.text(read_result["data"])
         except Exception:
             return ""
 
     @staticmethod
-    async def _write_stdin(proc: Any, raw: str) -> None:
+    async def _write_stdin(proc: Any, raw: str, job=None) -> None:
         """Write one JSON-RPC line to a stdio server's stdin and drain.
 
         A server whose process has ended refuses the write ("Broken pipe")
         or the read finds its stdout closed, whichever comes first (a race,
         2026-11-20): both are the server having exited, said as one."""
         try:
+            if isinstance(proc, _SyncProcessAdapter) and proc.channel:
+                return await proc.channel.send(raw, job)
             proc.stdin.write(raw.encode())
             await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
@@ -2183,8 +2465,7 @@ class AsyncMCPManager:
                     f"Server '{handle.name}' is not reading stdin (write timeout)"
                 )
         elif handle.transport == "sse" and handle.http is not None:
-            await handle.http.post(request_address(handle.url, "/notifications"), content=raw,
-                                   headers={"Content-Type": "application/json"})
+            await _post(handle, request_address(handle.url, "/notifications"), raw, {"Content-Type": "application/json"})
         elif handle.transport == "streamable_http" and handle.http is not None:
             # Streamable HTTP accepts notifications as POSTs that expect no
             # JSON-RPC result (HTTP 202). Best-effort.
@@ -2193,7 +2474,7 @@ class AsyncMCPManager:
                 headers["Mcp-Session-Id"] = handle.session_id
             try:
                 async with asyncio.timeout(handle.timeout):  # some servers hold this answer open
-                    await handle.http.post(handle.url, content=raw, headers=headers)
+                    await _post(handle, handle.url, raw, headers)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[MCP] streamable_http notify failed for '%s': %s", handle.name,
                              await self._failure(handle, exc))
@@ -2211,107 +2492,73 @@ class AsyncMCPManager:
         if proc is None or proc.stdin is None or proc.stdout is None:
             raise MCPBridgeError(f"stdio process '{handle.name}' not running")
 
-        # stdio is a single bidirectional byte stream.  MCP responses can be
-        # out of order, while this compact bridge does not keep an ID→future
-        # reader.  Keep write+read as one transaction so concurrent tool calls
-        # cannot consume one another's responses.
-        read_timeout = timeout or handle.timeout
+        request = json.loads(raw)
         async with handle.read_lock:
             handle.called_at = time.monotonic()  # The limit counts from this call's turn.
-            try:
-                # Bounded write (audit L-30): a hung server that stops
-                # reading stdin must not park the call forever.
-                # wait_for on Python 3.11 can swallow caller cancellation
-                # racing with completed I/O. Keep deadlines in this task so
-                # connection setup's cancellation cleanup always runs.
-                async with asyncio.timeout(read_timeout):
+            if not isinstance(proc, _SyncProcessAdapter):
+                try:
                     await self._write_stdin(proc, raw)
-                while True:
-                    async with asyncio.timeout(read_timeout):
-                        line = await proc.stdout.readline()
-                    if not line:
-                        handle.connected = False
-                        retcode = proc.returncode
-                        if retcode is not None:
-                            stderr = ""
-                            if proc.stderr:
-                                try:
-                                    stderr_bytes = await asyncio.wait_for(
-                                        proc.stderr.read(4096), timeout=2.0
-                                    )
-                                    stderr = handle.mask.text(stderr_bytes.decode(errors="replace"))
-                                except TimeoutError:
-                                    pass
-                            raise MCPBridgeError(
-                                f"Server '{handle.name}' exited with code {retcode}. "
-                                f"stderr: {stderr[:500]}"
-                            )
-                        raise MCPBridgeError(
-                            f"Server '{handle.name}' closed stdout (EOF)"
-                        )
-                    text = line.decode().strip()
-                    try:
-                        data = json.loads(text)
-                    except json.JSONDecodeError:
-                        return _jsonrpc_parse(text)
-                    if (
-                        isinstance(data, dict)
-                        and "method" in data
-                        and "result" not in data
-                        and "error" not in data
-                    ):
-                        # Server-initiated request (sampling / roots / ping)
-                        # while we wait for our JSON-RPC result.
-                        if "id" in data:
-                            reply = await self._reply_server_request(handle, data)
-                            proc.stdin.write(reply.encode())
-                            await proc.stdin.drain()
-                        continue
-                    return _jsonrpc_parse(text)
-            except MCPBridgeError:
+                    return _jsonrpc_parse(await proc.stdout.readline())
+                except ValueError as exc:
+                    handle.connected = False
+                    raise MCPBridgeError(str(exc)) from exc
+            if handle.process is not proc or (proc.channel and proc.channel.ended):
+                raise _NotSent("its connection ended, nothing was sent")
+            pipe = proc.channel = proc.channel or _Stdio(self, handle)
+            key = request.get("id")
+            pipe.job = Future()
+            if key is not None:
+                pipe.context = contextvars.copy_context()
+                pipe.key = str(key)
+                pipe.waiter = pipe.loop.create_future()
+            try:
+                async with asyncio.timeout(timeout or handle.timeout) as pipe.limit:
+                    await self._write_stdin(proc, raw, pipe.job)
+                    if key is None:
+                        return
+                    data = await asyncio.shield(pipe.waiter)
+                    if isinstance(data, Exception):
+                        raise data
+            except asyncio.CancelledError:
+                if key is not None and request.get("method") != "initialize" and not pipe.job.cancelled() and not pipe.ended:
+                    if not pipe.waiter.done():
+                        pipe.owed.add(pipe.key)
+                    pipe.start(pipe.reply(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                                     "params": {"requestId": key}}) + "\n"))
                 raise
-            except Exception as exc:
-                # On read error, attempt to dump stderr and re-raise with diagnostic
+            except (MCPBridgeError, OSError, ValueError, EOFError, RecursionError, RuntimeError) as exc:
+                pipe.end(exc)
                 stderr_snippet = await self._drain_stderr(handle, max_bytes=2048)
-                exc_s = str(exc)
-                # Framing/limit failures leave stdout mid-message — mark dead so
-                # the next call reconnects instead of failing instantly at 0ms.
-                if (
-                    "chunk exceed" in exc_s.lower()
-                    or "separator is not found" in exc_s.lower()
-                ):
-                    logger.error(
-                        "[MCP] stdio framing overflow for '%s' (raise KAZMA_MCP_STDIO_LIMIT "
-                        "or avoid huge directory_tree). Marking disconnected.",
-                        handle.name,
-                    )
-                # A timed-out/failed read leaves an unknown response in the
-                # pipe.  Future requests cannot be correlated safely.
-                handle.connected = False
+                reason = "timed out" if isinstance(exc, TimeoutError) else str(exc)
+                if isinstance(exc, EOFError) and proc.returncode is None:
+                    await asyncio.sleep(0.05)  # Windows can publish the exit code just after closing the pipes.
+                if isinstance(exc, EOFError) and (code := proc.returncode) is not None:
+                    reason = f"exited with code {code}"
                 raise MCPBridgeError(
-                    f"stdio read error for '{handle.name}': {exc}\nstderr: {stderr_snippet[:500]}"
+                    f"stdio read error for '{handle.name}': {reason}\nstderr: {stderr_snippet[:500]}"
                 ) from exc
+            finally:
+                pipe.waiter = pipe.context = pipe.limit = None
+                if pipe.sampling:
+                    await cancel_all_and_wait([pipe.sampling], what="MCP sampling", timeout=1)
+            return _jsonrpc_parse(data)
 
     async def _send_sse(self, handle: MCPServerHandle, raw: str) -> Any:
         """Send a JSON-RPC message over SSE and read the response."""
-        if handle.http is None:
-            raise MCPBridgeError(f"SSE client '{handle.name}' not initialized")
-
+        body = ""
         try:
-            resp = await handle.http.post(
-                request_address(handle.url, "/jsonrpc"),
-                content=raw,
-                headers={"Content-Type": "application/json"},
-            )
+            async with _http_deadline(handle):
+                resp, body = await _post(handle, request_address(handle.url, "/jsonrpc"), raw,
+                                         {"Content-Type": "application/json"})
             resp.raise_for_status()
-            return _jsonrpc_parse(resp.text)
+            return _jsonrpc_parse(body)
         except httpx.HTTPError as exc:
             if isinstance(exc, _LOST_CONNECTION):
                 handle.connected = False
             detail = ""
             if isinstance(exc, httpx.HTTPStatusError):
                 try:
-                    detail = handle.mask.text(exc.response.text).strip().replace("\n", " ")[:400]
+                    detail = handle.mask.text(body).strip().replace("\n", " ")[:400]
                 except Exception:
                     pass
             suffix = f" — response: {detail}" if detail else ""
@@ -2382,8 +2629,7 @@ class AsyncMCPManager:
         try:
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            async with asyncio.timeout(timeout):  # the whole answer, not each read of it
-                await self._send(handle, "initialize", client_initialize_params("2025-03-26"))
+            await self._send(handle, "initialize", client_initialize_params("2025-03-26"))
             await self._notify(handle, "notifications/initialized", {})
         except Exception as exc:
             # MCP OAuth discovery: when the server answers 401 with a Bearer
@@ -2401,8 +2647,7 @@ class AsyncMCPManager:
             raise MCPBridgeError(f"Handshake failed for '{name}': {handle.mask.text(_why(exc))}") from None
 
         try:
-            async with asyncio.timeout(timeout):
-                result = await self._send(handle, "tools/list", {})
+            result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
@@ -2428,20 +2673,17 @@ class AsyncMCPManager:
         frames until the JSON-RPC result) or a plain JSON body. Captures and
         stores the ``Mcp-Session-Id`` header for subsequent requests.
         """
-        if handle.http is None:
-            raise MCPBridgeError(f"Streamable HTTP client '{handle.name}' not initialized")
-
         headers = {"Content-Type": "application/json"}
         if handle.session_id:
             headers["Mcp-Session-Id"] = handle.session_id
 
-        async with handle.read_lock:
-            resp = await handle.http.post(handle.url, content=raw, headers=headers)
+        async with _http_deadline(handle, serialize=True):
+            resp, body = await _post(handle, handle.url, raw, headers)
             # While connecting only: a tool call is never sent a second time.
             if initializing and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
-                again = await handle.http.post(other, content=raw, headers=headers)
+                again, other_body = await _post(handle, other, raw, headers)
                 if not not_here(again):
-                    handle.url, resp = other, again
+                    handle.url, resp, body = other, again, other_body
             # Persist the session id once we see it.
             sid = resp.headers.get("mcp-session-id")
             if sid and not handle.session_id:
@@ -2452,9 +2694,9 @@ class AsyncMCPManager:
 
             ctype = (resp.headers.get("content-type") or "").lower()
             if "text/event-stream" in ctype:
-                return self._parse_sse_stream(resp.text, handle)
+                return self._parse_sse_stream(body, handle)
             # Plain JSON response.
-            return _jsonrpc_parse(resp.text)
+            return _jsonrpc_parse(body)
 
     @staticmethod
     def _parse_sse_stream(body: str, handle: MCPServerHandle) -> Any:
@@ -2554,7 +2796,9 @@ class UnifiedToolExecutor:
 
     # ── MCP server lifecycle (delegates to AsyncMCPManager) ─────────
 
-    async def connect_server(self, server_config: dict[str, Any], *, root: Path | None = None) -> int:
+    async def connect_server(
+        self, server_config: dict[str, Any], *, root: Path | None = None, automatic: bool = False,
+    ) -> int:
         """Connect a single MCP server and register its tools.
 
         The manager starts a workspace-bound server (filesystem MCP) on the
@@ -2576,10 +2820,13 @@ class UnifiedToolExecutor:
         except Exception as exc:  # noqa: BLE001 -- the server still connects
             logger.debug("[Unified] workspace MCP rebind not installed: %s", exc)
 
-        pinned = {"root": root} if root is not None else {}
+        options: dict[str, Any] = {"root": root} if root is not None else {}
         if revision != revisions.get(name):
             return 0
-        return await self._mcp.connect_from_config([dict(server_config)], **pinned)
+        # Boot and rebind skip stopped servers. A direct Start lets retries resume.
+        if not automatic and name in getattr(self._mcp, "stopped", ()):
+            options["restart_stopped"] = True
+        return await self._mcp.connect_from_config([dict(server_config)], **options)
 
     def list_servers(self) -> list[dict[str, Any]]:
         """Return status info for all managed MCP servers."""

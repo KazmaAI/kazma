@@ -84,3 +84,20 @@ test("a request that was gone, or a page left and opened again, is drawn", async
   assert.equal(await load(200), 3, "the page opened again stays empty");
   assert.equal(ctx.polls, 3, "the page opened again does not ask for news");
 });
+
+test("a card that is answered in a chat app says so in the server's words", async () => {
+  const src = read("swarm.js"), from = src.indexOf("  function decideApproval("), said = [];
+  const answer = async (status, body) => {
+    vm.runInNewContext(src.slice(from, src.indexOf("\n  }\n", from) + 4) + "\ndecideApproval('approve');", {
+      $: () => ({ dataset: { approvalId: "a1" } }), document: { querySelectorAll: () => [] }, t: (key) => key,
+      window: { kazmaSave: async () => { throw Object.assign(new Error(), { status, body }); } },
+      showError: (text) => said.push(text), showToast: () => said.push("done"), renderApproval() {},
+    });
+    await new Promise(setImmediate);
+  };
+  await answer(403, { status: "refused", error: "Answer this in Telegram." });
+  await answer(503, { status: "refused", error: "Please try again." });
+  await answer(403, { error: "not_yours" });
+  await answer(403, { error: "admin_required", message: "Admin role required" });
+  assert.deepEqual(said, ["Answer this in Telegram.", "Please try again.", "swarm.approval.not_yours", "swarm.approval.forbidden"]);
+});

@@ -106,11 +106,14 @@ def render_arguments(tool_args: str | None, *, tool: str = "") -> CardArguments:
     the card goes to every chat platform, audit 2026-11-10); every name stays,
     and the digest is of the REAL arguments.
     """
-    from kazma_core.security.approval_args import redact_arguments
+    from kazma_core.security.approval_args import covered_notes, redact_arguments
     from kazma_core.security.url_credentials import mask_urls_in_text
 
     raw = tool_args or ""
     digest = arguments_digest(raw)
+    if covered_notes({"tool": tool, "args": raw}):
+        return CardArguments(text=f"{tool}: more than a secret is hidden in what it would run",
+                             digest=digest, complete=False)
     try:
         parsed = json.loads(raw) if raw else {}
     except ValueError:

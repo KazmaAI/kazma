@@ -125,3 +125,15 @@ def test_the_respond_node_applies_it():
     out = asyncio.run(respond_node({**state, "messages": messages, "iteration": 1, "max_iterations": 15,
                                     "thread_id": "t-receipts"}))
     assert "Not done: no tool wrote or sent kuwait_history.pdf" in out["messages"][-1]["content"]
+
+
+def test_finished_work_never_ends_with_send_it_again():
+    """In a shared chat the failure may be said in another member's language."""
+    from kazma_core.retry import retry_hint
+
+    messages, state = _turn("", [("file_write", {"path": "report.md"}, "Wrote 1 lines, 8 bytes to report.md", False)], user="اكتب التقرير")
+    for language in ("hello there", "مرحبا كيف الحال"):
+        failed = [*messages[:-1], {"role": "assistant", "content": "⚠️ 503." + retry_hint(language)}]
+        said = _final(failed, {**state, "turn_failed": True})
+        assert "كتبتُ report.md" in said and "كمّل" in said
+        assert retry_hint(language).strip() not in said

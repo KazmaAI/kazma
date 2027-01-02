@@ -125,6 +125,9 @@ def build_supervisor_graph(
         return None
 
     async def _supervisor(state: SupervisorState) -> dict[str, Any]:
+        from kazma_core.agent.tool_loop_breaker import paging_executor
+
+        paging_executor.set(tool_executor)  # LangGraph scopes bindings to this node.
         # Watchdog heartbeat — lets the supervised envelope distinguish
         # "working" from "wedged" (no-op cost, never raises).
         try:

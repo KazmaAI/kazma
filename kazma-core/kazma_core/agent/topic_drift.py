@@ -258,8 +258,8 @@ def semantic_topic_drift(
         from kazma_core.memory.embedder import get_embedder, scaled_cosine_distance
 
         emb = get_embedder()
-        if emb is None:
-            return False
+        if emb is None or not getattr(emb, "loaded", True):
+            return False  # a local model that is still loading after a start: the message doesn't wait for it
         # The threshold is on bge-m3's scale (0.55 was set on it); a model
         # whose unrelated texts sit closer together reads it on its own
         # (2026-12: the Light model at 0.55 never found a shift on the

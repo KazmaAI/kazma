@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from kazma_core.workspace.remote_paths import remote_path_reason
+from kazma_core.workspace.remote_paths import remote_path_reason, resolve_with_retry
 
 __all__ = [
     "AccessMode",
@@ -76,8 +76,8 @@ def mode_rank(mode: str) -> int:
 def path_under_root(target: Path, root: Path) -> bool:
     """True if *target* is *root* or a descendant (resolved paths)."""
     try:
-        t = target.expanduser().resolve()
-        r = root.expanduser().resolve()
+        t = resolve_with_retry(target.expanduser(), Path.resolve)
+        r = resolve_with_retry(root.expanduser(), Path.resolve)
     except OSError:
         return False
     try:

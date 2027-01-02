@@ -17,6 +17,7 @@ def _no_server(monkeypatch):
     machine may run a live install on the port: without this, the tests below
     would check what a refused install ran -- nothing -- and pass."""
     monkeypatch.setattr(upd, "_is_server_running", lambda port=9090: False)
+    monkeypatch.setattr(upd, "_site_packages_dir", lambda: None)
 
 
 def test_normalize_extras_order_and_all():

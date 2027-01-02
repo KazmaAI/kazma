@@ -143,7 +143,7 @@ def test_limits():
     tags = script(json.dumps({"total": 199.5, "itemListElement": [{"name": "\ud800" + "x" * 600, "price": 4}]}))
     text = extract_page_data(tags + '{"name":"Leak","price":5}<![invalid]>')
     assert text.splitlines()[1:] == ["?" + "x" * 499 + " | 4"]
-    data = dict(status="ok", page_data="x" * 16001, text="", links=[], truncated=False,
+    data = dict(status="ok", title="", page_data="x" * 16001, text="", links=[], truncated=False,
                 login=False, dynamic_tabs=False, links_complete=True)
     with pytest.raises(AcquisitionError):
         _decode(SimpleNamespace(stdout=json.dumps(data), returncode=0))

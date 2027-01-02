@@ -231,17 +231,17 @@ def test_the_rule_reads_only_memory_and_follows_the_switch(monkeypatch) -> None:
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_an_install_page_refused_to_a_member_is_the_admin_s(lang, monkeypatch) -> None:
-    from kazma_ui.i18n import set_request_language
+    from kazma_ui.i18n import _REQUEST_LANG, set_request_language
 
     monkeypatch.setattr(scope, "_enforced", True)
     member = {"username": "layla", "role": "operator", "user_id": "u1", "actor": "login", "source": "session"}
     viewer = {"username": "sami", "role": "viewer", "user_id": "u2", "actor": "login", "source": "session"}
-    set_request_language(lang)
+    lang_token = set_request_language(lang)
     try:
         install_page = auth._role_refusal(member, "/packages", "GET", page=True).body.decode()
         operator_page = auth._role_refusal(viewer, "/agents", "GET", page=True).body.decode()
     finally:
-        set_request_language("en")
+        _REQUEST_LANG.reset(lang_token)
     assert t("refused.role_body", lang) in install_page
     assert t("refused.role_body_operator", lang) not in install_page
     # Control: an operator's page refused to a viewer still says so.

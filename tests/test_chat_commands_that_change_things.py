@@ -245,7 +245,7 @@ def test_a_command_that_cannot_be_done_changes_nothing_and_says_why(world, text,
     ("/swarm config group -100777", "went wrong", "حدث خطأ"), ("/swarm config disable", "went wrong", "حدث خطأ"),
     ("/swarm config clear امسح إعدادات السرب كلها من فضلك", "حدث خطأ", "went wrong"),
     # It becomes a task in English before it fails: the person wrote Arabic.
-    ("/research deep أسعار الشاي في الكويت", "حدث خطأ", "went wrong"),
+    ("/research deep أسعار الشاي في الكويت", "ممتلئ", "is full"),
 ])
 def test_what_could_not_be_written_is_not_called_done(world, monkeypatch, text, told, other) -> None:
     import sqlite3
@@ -262,7 +262,8 @@ def test_what_could_not_be_written_is_not_called_done(world, monkeypatch, text, 
         monkeypatch.setattr(_InMemoryStore, "put", full_too)
     said = _say(world, ADMIN, "slack", text)
     assert "✅" not in said and told in said, f"the person is not told that nothing was saved: {said}"
-    assert other not in said and said.count("⚠️") == 1, f"told twice, or not in their language: {said}"
+    marks = 0 if text.startswith("/research") else 1  # the full disk has its own sentence, without the mark
+    assert other not in said and said.count("⚠️") == marks, f"told twice, or not in their language: {said}"
     assert "disk" not in said, f"the error's own text went to the chat: {said}"
 
 

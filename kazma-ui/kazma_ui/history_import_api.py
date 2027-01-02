@@ -51,6 +51,7 @@ class _Job:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.state = "idle"
+        self.token = ""
         self.done = 0
         self.total = 0
         self.report: dict[str, Any] | None = None
@@ -106,6 +107,7 @@ def _claim(space: str, token: str, held: tuple[Path, float, dict[str, Any], str,
             return False
         job = _job(space)
         with job.lock:
+            job.token = token
             job.state, job.done, job.total = "running", 0, int(held[2].get("turns") or 0)
             job.report, job.summary, job.error = None, held[2], ""
             job.stop.clear()
@@ -125,18 +127,28 @@ def _folder() -> Path:
 
 def _sweep(now: float) -> None:
     """Delete uploads older than an hour (never the one being imported)."""
-    with _UPLOADS_LOCK:
-        for token, (path, at, _summary, _space_id, _person) in list(_UPLOADS.items()):
-            if now - at > _KEEP_S:
-                path.unlink(missing_ok=True)
-                _UPLOADS.pop(token, None)
-    held = {str(p) for p, _a, _s, _sp, _who in _UPLOADS.values()}
-    for leftover in _folder().glob("upload-*"):
+    from kazma_core.paths import data_dir
+
+    folder = data_dir(create=False) / "history_import"
+    if not folder.is_dir() or folder.resolve() != folder.parent.resolve() / folder.name:
+        return
+    for leftover in folder.glob("upload-*"):
         try:
-            if str(leftover) not in held and now - leftover.stat().st_mtime > _KEEP_S:
-                leftover.unlink(missing_ok=True)
+            token = leftover.name.removeprefix("upload-")
+            modified = leftover.lstat().st_mtime
+            with _UPLOADS_LOCK:  # serialize expiry with lookup AND claim
+                held = _UPLOADS.get(token)
+                if now - (held[1] if held else modified) < _KEEP_S:
+                    continue
+                if held:
+                    job = _job(held[3])
+                    with job.lock:
+                        if job.token == token and job.state == "running":
+                            continue
+                    del _UPLOADS[token]
+            leftover.unlink(missing_ok=True)
         except OSError:
-            logger.debug("[history_import] could not remove %s", leftover, exc_info=True)
+            logger.warning("[history_import] could not remove expired upload", exc_info=True)
 
 
 def _refusal() -> str | None:
@@ -279,7 +291,6 @@ def create_history_import_router() -> APIRouter:
         def read() -> dict[str, Any]:
             from kazma_core.memory import history_import
 
-            _sweep(time.time())
             return history_import.read_export(path).summary()
 
         from kazma_core.memory.history_import import ImportRefused
@@ -309,11 +320,11 @@ def create_history_import_router() -> APIRouter:
         space = _space()
         with _UPLOADS_LOCK:
             held = _UPLOADS.get(token)
-        # An upload is its space's: another space's token is no upload here.
-        if held is None or held[3] != space:
-            return _refused("unknown_upload", "choose the file again", 404)
-        if not _claim(space, token, held):
-            return _refused("busy", "an import is running", 409)
+            # An upload is its space's: another space's token is no upload here.
+            if held is None or held[3] != space:
+                return _refused("unknown_upload", "choose the file again", 404)
+            if not _claim(space, token, held):
+                return _refused("busy", "an import is running", 409)
         return JSONResponse({"ok": True, "state": "running"})
 
     @router.get("/status")

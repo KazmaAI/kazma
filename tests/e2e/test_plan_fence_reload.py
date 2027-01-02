@@ -26,6 +26,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -45,6 +46,7 @@ _BLOCKS_JS = """() => Array.from(document.querySelectorAll('.message-assistant')
 
 #: The last bubble's meta line: whether it kept its time, and the text after
 #: the time -- the turn's stats and model, which live and reload must agree on.
+_STATS = re.compile(r"[\d,]+ tokens · \$0\.\d{4} · ")
 _META_JS = """() => {
   const b = Array.from(document.querySelectorAll('.message-assistant')).pop();
   const meta = b && b.querySelector('.message-meta');
@@ -89,7 +91,7 @@ def page(harness: Harness):
             browser.close()
 
 
-def _finished_turn_is_whole(pg) -> list[dict]:
+def _finished_turn_is_whole(pg, *, reloaded: bool = False) -> list[dict]:
     pg.wait_for_function(
         "() => { const b = document.querySelectorAll('.message-assistant');"
         " const last = b[b.length - 1];"
@@ -98,7 +100,11 @@ def _finished_turn_is_whole(pg) -> list[dict]:
         ".indexOf('Deploy test') >= 0; }",
         timeout=60000,
     )
-    pg.wait_for_timeout(1500)  # the post-load resync and its render pass
+    if reloaded:
+        # A second header can appear late during the post-load resync.
+        pg.wait_for_timeout(1500)
+    else:
+        eventually(pg, lambda p: p.evaluate(_META_JS), lambda meta: meta["hasTime"] and _STATS.search(meta["stats"]))
     return pg.evaluate(_BLOCKS_JS)
 
 
@@ -120,11 +126,11 @@ def test_a_plan_fenced_answer_stays_finished_after_a_reload(page) -> None:
     live_meta = page.evaluate(_META_JS)
     assert live_meta["hasTime"], live_meta
     # The turn's totals (the harness makes several calls of 1,234 tokens).
-    assert re.search(r"[\d,]+ tokens · \$0\.\d{4} · ", live_meta["stats"]), live_meta
+    assert _STATS.search(live_meta["stats"]), live_meta
 
     page.reload(wait_until="domcontentloaded")
     page.wait_for_function("() => !!window.KazmaChat")
-    blocks = _finished_turn_is_whole(page)
+    blocks = _finished_turn_is_whole(page, reloaded=True)
     last = blocks[-1]
     assert last["headers"] == 1, f"a second header appeared on reload: {blocks}"
     assert last["working"] == 0 and last["activePanels"] == 0, blocks

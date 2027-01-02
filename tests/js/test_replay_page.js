@@ -33,6 +33,33 @@ async function replay(lang) {
     posts: () => page.sent.filter((r) => r.method === "POST") });
 }
 
+test("Replay sleeps while hidden and refreshes on return, including after retry", () => {
+  const events = {};
+  const document = { readyState: "loading", getElementById: () => null,
+    addEventListener(name, fn) { events[name] = fn; },
+    removeEventListener(name, fn) { if (events[name] === fn) delete events[name]; } };
+  let tick;
+  const page = openPage(["replay.js"], { globals: { document, kazmaAddLeaveHook() {},
+    setInterval(fn, ms) { assert.equal(ms, 10000); tick = fn; return 1; } } });
+  const app = page.window.KazmaReplay;
+  for (const start of ["init", "retry"]) {
+    app[start]();
+    const count = page.sent.length;
+    document.hidden = true;
+    events.visibilitychange?.();
+    tick();
+    assert.equal(page.sent.length, count);
+    document.hidden = false;
+    events.visibilitychange();
+    assert.equal(page.sent.length, count + 1);
+    tick();
+    assert.equal(page.sent.length, count + 2);
+    assert.equal(page.last().url, "/api/replay/threads");
+  }
+  app.destroy();
+  assert.equal(events.visibilitychange, undefined);
+});
+
 for (const lang of ["en", "ar"]) {
   test(`${lang}: a successful restore announces each part that failed`, async () => {
     const cut = "replay.transcript_failed", steps = "replay.steps_failed", unknown = "replay.transcript_kept";

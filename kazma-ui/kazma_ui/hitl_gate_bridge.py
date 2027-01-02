@@ -28,6 +28,8 @@ import logging
 import sqlite3
 from typing import Any
 
+from kazma_core.safety.card_notes import deny_only as _deny_only
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -84,13 +86,11 @@ async def gate_not_pending(thread_id: str, gate_id: str, *,
             row = await gate_for_async(gate_id)
         except (sqlite3.Error, OSError, ValueError, RuntimeError):
             return "unavailable"
-    from kazma_core.safety.card_notes import text_missing
-
     if row is None:
         if live is not None and gate_id != live[0]:
             return "missing"
         # The very pause the chat waits on, whose row was never written: the claim writes it.
-        return "text_missing" if live is not None and approved and text_missing(live[1]) else ""
+        return "text_missing" if live and approved and await asyncio.to_thread(_deny_only, live[1]) else ""
     if str(getattr(row, "thread_id", "") or "") not in ("", thread_id):
         # Someone else's gate id on this thread. Refusing by state would
         # be an accident; refuse by ownership and say so.
@@ -99,7 +99,7 @@ async def gate_not_pending(thread_id: str, gate_id: str, *,
     if state == "pending" and live is not None:
         if not _matches(row, thread_id, *live):
             return "different"
-        if approved and (row.text_missing() or text_missing(live[1])):
+        if approved and (await asyncio.to_thread(_deny_only, live[1]) or row.text_missing()):
             return "text_missing"
     return "" if state == "pending" else (state or "")
 

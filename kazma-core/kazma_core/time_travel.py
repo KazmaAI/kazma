@@ -372,8 +372,8 @@ _ADDED_COLUMNS = (
 
 _CREATE_INDEXES_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_snapshots_thread ON snapshots (thread_id, iteration)",
-    "CREATE INDEX IF NOT EXISTS idx_snapshots_thread_seq ON snapshots (thread_id, seq)",
-    "CREATE INDEX IF NOT EXISTS idx_snapshots_seq ON snapshots (seq)",
+    "CREATE INDEX IF NOT EXISTS idx_snapshots_budget ON snapshots(seq, id, nbytes)",
+    "CREATE INDEX IF NOT EXISTS idx_snapshots_thread_budget ON snapshots(thread_id, seq, id, nbytes, turn_key)",
 )
 
 #: A row written before the identity columns: nbytes 0. Its size, capture
@@ -434,12 +434,11 @@ class SnapshotStore:
             with self._conn_lock:
                 apply_sqlite_pragmas(self._conn)
                 self._conn.execute(_CREATE_TABLE_SQL)
-                from kazma_core.db.sqlite_columns import add_missing_columns
+                from kazma_core.db.sqlite_columns import add_missing_columns, optional_indexes
 
                 add_missing_columns(self._conn, "snapshots", _ADDED_COLUMNS)
-                for sql in _CREATE_INDEXES_SQL:
-                    self._conn.execute(sql)
                 self._backfill_legacy_rows()
+                optional_indexes(self._conn, "snapshots", _CREATE_INDEXES_SQL)
         except sqlite3.Error:
             self._conn.close()
             raise
@@ -521,7 +520,7 @@ class SnapshotStore:
         with self._conn_lock:
             rows = self._conn.execute(
                 "SELECT id FROM snapshots WHERE thread_id = ? AND substr(id, 1, ?) = ? "
-                "ORDER BY seq LIMIT ?",
+                "ORDER BY seq, rowid LIMIT ?",
                 (thread_id, len(prefix), prefix, int(limit)),
             ).fetchall()
         return [str(r[0]) for r in rows]
@@ -531,7 +530,7 @@ class SnapshotStore:
         listing must not decode every state, TT-06)."""
         with self._conn_lock:
             rows = self._conn.execute(
-                f"SELECT {_SUMMARY_COLUMNS} FROM snapshots WHERE thread_id = ? ORDER BY seq, timestamp",
+                f"SELECT {_SUMMARY_COLUMNS} FROM snapshots WHERE thread_id = ? ORDER BY seq, timestamp, rowid",
                 (thread_id,),
             ).fetchall()
         return [_row_to_record(r) for r in rows]
@@ -625,10 +624,12 @@ class SnapshotStore:
         turn, every later short turn's snapshot was deleted as it was written,
         TT-01.)"""
         with self._conn_lock:
+            # Pick only surplus ids. +rowid preserves the old sequence index's
+            # tie order without forcing SQLite to use that narrower index.
             return self._conn.execute(
-                "DELETE FROM snapshots WHERE thread_id = ? AND id NOT IN ("
-                "SELECT id FROM snapshots WHERE thread_id = ? ORDER BY seq DESC LIMIT ?)",
-                (thread_id, thread_id, max(0, int(max_count))),
+                "DELETE FROM snapshots WHERE id IN (SELECT id FROM snapshots WHERE thread_id = ? "
+                "ORDER BY seq DESC, +rowid DESC LIMIT -1 OFFSET ?)",
+                (thread_id, max(0, int(max_count))),
             ).rowcount
 
     def enforce_bounds(
@@ -663,7 +664,7 @@ class SnapshotStore:
                 if record.turn_key and max_per_turn > 0:
                     # The turn's first step stays (where it started), and its newest.
                     rows = self._conn.execute(
-                        "SELECT id FROM snapshots WHERE thread_id = ? AND turn_key = ? ORDER BY seq",
+                        "SELECT id FROM snapshots WHERE thread_id = ? AND turn_key = ? ORDER BY seq, +rowid",
                         (thread, record.turn_key),
                     ).fetchall()
                     extra = len(rows) - max_per_turn
@@ -671,19 +672,15 @@ class SnapshotStore:
                         doomed = [r[0] for r in rows[1:1 + extra] if r[0] != record.id]
                         out["per_turn"] = self._delete_ids(doomed)
                 if max_snapshots:
-                    out["thread_count"] = self._conn.execute(
-                        "DELETE FROM snapshots WHERE thread_id = ? AND id NOT IN ("
-                        "SELECT id FROM snapshots WHERE thread_id = ? ORDER BY seq DESC LIMIT ?)",
-                        (thread, thread, max(1, int(max_snapshots))),
-                    ).rowcount
+                    out["thread_count"] = self.evict_beyond(thread, max(1, int(max_snapshots)))
                 out["thread_bytes"] = self._trim_bytes(
                     "WHERE thread_id = ? AND id != ?", (thread, record.id), max_thread_bytes,
                     "WHERE thread_id = ?", (thread,),
                 )
                 if max_global_snapshots:
                     out["total_count"] = self._conn.execute(
-                        "DELETE FROM snapshots WHERE id NOT IN ("
-                        "SELECT id FROM snapshots ORDER BY seq DESC LIMIT ?)",
+                        "DELETE FROM snapshots WHERE id IN (SELECT id FROM snapshots "
+                        "ORDER BY seq DESC, +rowid DESC LIMIT -1 OFFSET ?)",
                         (max(1, int(max_global_snapshots)),),
                     ).rowcount
                 out["total_bytes"] = self._trim_bytes(
@@ -714,7 +711,7 @@ class SnapshotStore:
             return 0
         doomed: list[str] = []
         for sid, nbytes in self._conn.execute(
-            f"SELECT id, nbytes FROM snapshots {candidates} ORDER BY seq", cparams
+            f"SELECT id, nbytes FROM snapshots {candidates} ORDER BY seq, +rowid", cparams
         ).fetchall():
             if total <= budget:
                 break
