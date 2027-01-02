@@ -262,7 +262,8 @@ def test_what_could_not_be_written_is_not_called_done(world, monkeypatch, text, 
         monkeypatch.setattr(_InMemoryStore, "put", full_too)
     said = _say(world, ADMIN, "slack", text)
     assert "✅" not in said and told in said, f"the person is not told that nothing was saved: {said}"
-    assert other not in said and said.count("⚠️") <= 1, f"told twice, or not in their language: {said}"
+    marks = 0 if text.startswith("/research") else 1  # the full disk has its own sentence, without the mark
+    assert other not in said and said.count("⚠️") == marks, f"told twice, or not in their language: {said}"
     assert "disk" not in said, f"the error's own text went to the chat: {said}"
 
 
