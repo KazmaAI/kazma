@@ -717,8 +717,9 @@ _ASKS_NOTHING = re.compile(rf"(?:(?:{_POLITE})\b ?)*|لا ت(?!نس)\w+.*")
 
 def only_reads(rest: str) -> bool:
     """Whether every part of *rest* asks for a reading, or for nothing. An unknown word is an action."""
-    return all(_ASKS_NOTHING.fullmatch(part) or _READS.match(part) for part in (
-        found.strip().removeprefix("و") for found in re.split(r"[^\w\s]|\s(?=و)|\b(?:ثم|بعدين|بس|لكن)\b", rest)))
+    parts = (part.strip() for part in re.split(r"[^\w\s]|\s(?=و)|\b(?:ثم|بعدين|بس|لكن)\b", rest))
+    return all(any(_ASKS_NOTHING.fullmatch(said) or _READS.match(said) for said in (part, part.removeprefix("و")))
+               for part in parts)
 
 
 def has_doing_order(body: str) -> bool:
