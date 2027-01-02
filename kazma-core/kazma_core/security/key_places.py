@@ -23,7 +23,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
-__all__ = ["ENTRIES", "GROUPS", "from_a_file", "group_of", "note_at_start", "note_saved"]
+__all__ = ["ENTRIES", "GROUPS", "entry_place", "from_a_file", "group_of", "group_place", "note_at_start", "note_saved"]
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +127,7 @@ def _digest(place: list[Any]) -> str:
     return hashlib.sha256(json.dumps(place, ensure_ascii=False, default=str).encode("utf-8", "replace")).hexdigest()
 
 
-def _entry_place(key: str, entry: Mapping[str, Any]) -> str:
+def entry_place(key: str, entry: Mapping[str, Any]) -> str:
     """The address of *entry*, an entry of the list *key* or the model profile at *key*, as its digest."""
     if key == "mcp.servers":
         return _digest(_server(dict(entry)))
@@ -142,7 +142,7 @@ def group_of(key: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     return next((group for group in GROUPS if key in group[0] or key in group[1]), None)
 
 
-def _group_place(settings: Iterable[str], read: Callable[[str], Any]) -> str:
+def group_place(settings: Iterable[str], read: Callable[[str], Any]) -> str:
     """The address that *settings* make up, as its digest; *read* answers a setting."""
     return _digest([_address(read(name)) if name.endswith(("url", "host")) else _text(read(name)).lower()
                     for name in settings])
@@ -176,12 +176,12 @@ def _places(store: Any, keys: Iterable[str]) -> dict[str, str]:
             for name, entry in _entries(key, raw(key)):
                 own = ([f"email.account.{name}.{one}" for one in ("password", "refresh_token")] if key == "email.accounts"
                        else _references(entry, f"cfg:{key}.{name}."))
-                found.update(dict.fromkeys(own, _entry_place(key, entry)))
+                found.update(dict.fromkeys(own, entry_place(key, entry)))
         elif key.startswith(_PROFILES) and isinstance(profile := raw(key), dict):
-            found.update(dict.fromkeys(_references(profile, f"cfg:{key}."), _entry_place(key, profile)))
+            found.update(dict.fromkeys(_references(profile, f"cfg:{key}."), entry_place(key, profile)))
         for settings, held in GROUPS:
             if key in settings or key in held:
-                found.update({f"cfg:{one}": _group_place(settings, read)
+                found.update({f"cfg:{one}": group_place(settings, read)
                               for one in held if raw(one) == f"vault://cfg:{one}"})
     return found
 
@@ -189,11 +189,9 @@ def _places(store: Any, keys: Iterable[str]) -> dict[str, str]:
 def note_saved(store: Any, keys: Iterable[str] | None) -> None:
     """After a save of the settings *keys*: remember where the keys that they name are used."""
     concerned = [key for key in keys or () if key in ENTRIES or key.startswith(_PROFILES) or group_of(key)]
-    if _FILES_ROWS.get() or not concerned or not (places := _places(store, concerned)):
-        return  # asked for with no key kept, the vault says "none" for good
     from kazma_core.security.vault import get_vault
 
-    if (vault := get_vault()) is not None:
+    if concerned and not _FILES_ROWS.get() and (places := _places(store, concerned)) and (vault := get_vault()) is not None:
         vault.note_places(places)
 
 
