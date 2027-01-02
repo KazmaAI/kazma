@@ -14,9 +14,12 @@ selects (SQLite by default; Postgres in the CI Postgres job).
 
 from __future__ import annotations
 
+import errno
+import json
 import sqlite3
 import uuid
 from collections.abc import Iterator
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -88,6 +91,72 @@ def _texts(sess) -> str:
 
 def _new(db) -> SessionManager:
     return SessionManager(db_path=str(db))
+
+
+@pytest.mark.parametrize("kind,lang", [("new", "en"), ("existing", "ar"), ("voice", "en")])
+@pytest.mark.asyncio
+async def test_disk_full_send(tmp_path, monkeypatch, alerts, kind, lang):
+    from kazma_ui import i18n, reply_sink, session_manager, sse_chat, voice_turn
+
+    new = kind == "new"
+    sm = _new(tmp_path / "chat_sessions.db")
+    sid = f"spool-{uuid.uuid4().hex}"
+    monkeypatch.setattr(session_manager, "_session_manager", sm)
+    monkeypatch.setitem(sse_chat._module_graph_holder, "getter", None)
+    monkeypatch.setattr(reply_sink, "open_reply_turn", opened := Mock())
+    monkeypatch.setattr(i18n, "current_language", lambda: lang)
+    routes = sse_chat.create_sse_chat_router().routes
+    send = next(r.endpoint for r in routes if r.path == "/api/chat/stream")
+    request = AsyncMock()
+    request.body.return_value = json.dumps({"session_id": sid, "message": "question"})
+    full = OSError(errno.ENOSPC, "private", "Z:/private/db")
+    try:
+        if not new:
+            sm.get_or_create(sid, thread_id=sid)
+        with monkeypatch.context() as failures:
+            failures.setattr(sm, "_upsert_db", Mock(side_effect=full if new else RuntimeError()))
+            failures.setattr(sm._spool, "save", Mock(side_effect=OSError("offline") if new else full))
+            if kind == "voice":
+                opened.side_effect = AssertionError("voice proceeded after a failed save")
+                result = await voice_turn.run_voice_user_turn(
+                    graph=object(), session=sm.get(sid), session_id=sid, thread_id=sid, user_text="question")
+                assert result.error == i18n.t("chat.disk_full", lang)
+                assert "question" not in _texts(sm.get(sid))
+                return
+            response = await send(request)
+        assert response.status_code == 507
+        data = json.loads(response.body)
+        assert data["code"] == "disk_full" and "private" not in str(data)
+        assert data["message"] == i18n.t("chat.disk_full", lang)
+        assert ("was not saved" if lang == "en" else "لم تُحفظ") in data["message"]
+        opened.assert_not_called()
+        assert "question" not in _texts(sm.get(sid))
+        # Retry with space in the spool alone. One durable copy, no warning to the sender.
+        monkeypatch.setattr(sm, "_upsert_db", Mock(side_effect=full))
+        assert (await send(request)).status_code == 200
+        assert len(sm._spool.get("default", sid)["messages"]) == 1
+        opened.assert_called_once()
+    finally:
+        sm.close()
+
+
+@pytest.mark.parametrize("text,lang", [("hello", "en"), ("مرحبا", "ar")])
+@pytest.mark.asyncio
+async def test_disk_full_before_chat_app_turn(monkeypatch, text, lang):
+    from kazma_gateway.agent_handler.graph import create_graph_handler
+    from kazma_gateway.gateway import IncomingMessage
+    from kazma_ui.i18n import t
+
+    monkeypatch.setattr("kazma_core.tools.send_message._message_backends", {})
+    monkeypatch.setattr("kazma_ui.hitl_timeout.register_chat_app_resumer", Mock())
+    monkeypatch.setattr("kazma_ui.turn_resume.register_chat_app_continuer", Mock())
+    manager, store = Mock(adapters=[], send=AsyncMock(return_value=True)), AsyncMock()
+    store.update.side_effect = store.put.side_effect = sqlite3.OperationalError("database or disk is full")
+    handler = create_graph_handler(manager=manager, store=store)
+    await handler(IncomingMessage("telegram", "telegram:123", text, context_metadata={"chat_id": 456}))
+    manager.send.assert_awaited_once()
+    answer = manager.send.await_args.args[0]
+    assert answer.target_id == "telegram:456" and answer.text == t("chat.disk_full", lang)
 
 
 def test_a_refused_save_survives_a_restart_and_heals(tmp_path, monkeypatch, alerts):

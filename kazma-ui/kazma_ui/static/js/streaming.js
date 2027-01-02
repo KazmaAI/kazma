@@ -146,10 +146,15 @@ var KazmaStream = (function() {
       headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
       body: JSON.stringify(body),
       signal: controller.signal,
-    }).then(function(response) {
+    }).then(async function(response) {
       if (!response.ok) {
         closed = true;
-        if (callbacks.onError) callbacks.onError('HTTP ' + response.status);
+        var errorBody;
+        try { errorBody = await response.json(); } catch (e) { /* empty or non-JSON response */ }
+        var worded = errorBody && typeof errorBody.code === 'string' && errorBody.code.trim()
+          && typeof errorBody.message === 'string' && errorBody.message.trim();
+        if (callbacks.onError) callbacks.onError(worded ? errorBody.message : 'HTTP ' + response.status,
+          worded ? errorBody : undefined);
         return;
       }
       var reader = response.body.getReader();

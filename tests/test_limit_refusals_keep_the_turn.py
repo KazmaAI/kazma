@@ -378,6 +378,7 @@ LIMIT_REFUSALS: dict[str, str] = {
     "XDailyLimitReached": "before",
     "LimitRefused": "before",
     "LimitsRefused": "before",
+    "ChatDiskFull": "before",  # the message could not be saved: its turn is not started
     "DocumentLimitError": "after: a document past a parser's bound, met while it is read (the intake began)",
     "OutputLimitExceeded": "after: the command ran; its output passed the budget",
     "_DriverLimitError": "after: the browser was already driving the page",

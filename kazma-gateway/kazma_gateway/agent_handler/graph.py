@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 from kazma_core import language_lock
 from kazma_core.agent.steer import is_question as _is_question
 from kazma_core.agent.turn_identity import new_turn_uid, uid_of
+from kazma_core.db.pg_helpers import store_errors
+from kazma_core.errors import is_disk_full
 from kazma_core.observability.log_words import error_for_log
 from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage, SessionStore
 from kazma_gateway.telegram_format import md_to_tg_html
@@ -1460,6 +1462,7 @@ def create_graph_handler(
             return
         # Work slashes become graph turns (research / swarm dispatch / …).
         # Control slashes (help/list/status) stay on the intercepts below.
+        written = msg.text  # a command becomes a task in English: answers follow the person's words
         try:
             from kazma_core.agent.slash_turns import rewrite_work_slash
 
@@ -1527,7 +1530,19 @@ def create_graph_handler(
         # a recent failed/expired action. Keep throttling autonomous retries
         # within that turn; approval resumes above do not lift the throttle.
         _hitl.clear_approval_throttle(thread_id)
-        state = await _build_initial_state(msg, _store)
+        try:
+            state = await _build_initial_state(msg, _store)
+        except store_errors() as exc:
+            if not is_disk_full(exc):
+                raise
+            from kazma_ui.i18n import t
+
+            logger.exception("[agent-handler] storage full before the turn")
+            ctx = msg.context_metadata
+            notice = language_lock.in_their_language(written, t("chat.disk_full", "en"), t("chat.disk_full", "ar"))
+            if not await manager.send(OutboundMessage(_build_target_id(msg.platform, ctx), notice, context_metadata=ctx)):
+                logger.warning("[agent-handler] disk full notice did not reach the chat")
+            return
 
         # §17: pin working memory (attachments, constraints) so the intent
         # engine sees them at iteration 0. No platform IDs enter _wm.
