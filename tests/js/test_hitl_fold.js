@@ -56,6 +56,9 @@ for (const state of ["approved", "denied", "timeout", "error"]) {
   gate.answer({ view: late }, "g");
   gate.frame({ gate_views: [late] });
   ok(state + " survives delayed claim replies and polls", gate.read(part) === state);
+  for (const old of ["pending", "settled"]) gate.frame({ gate_views: [{ ...part, state: old, interactive: old === "pending" }] });
+  // A decision nobody confirmed may be asked again.
+  ok(state + " and a poll from before the decision", gate.read(part) === (state === "error" ? "settled" : state));
 }
 const start = src.indexOf("  function _hitlFoldKey(");
 const end = src.indexOf("  function _revealHitlCard(");

@@ -1518,7 +1518,7 @@
         : (steerBody(draft)
           ? ti('send_steer_title', 'Send steer (Enter)')
           : ti('type_steer_title', 'Type your steer, then Enter'));
-      sendBtn.setAttribute('aria-label', yolo ? ti('send') : sendBtn.title);
+      sendBtn.setAttribute('aria-label', yolo ? ti('send', 'Send') : sendBtn.title);
       sendBtn.innerHTML = _SEND_SVG;
       return;
     }
@@ -1534,7 +1534,7 @@
     sendBtn.title = _awaitingApproval
       ? ti('send_steer', 'Send steer or command')
       : ti('send_title', 'Send (Enter / Ctrl+Enter)');
-    sendBtn.setAttribute('aria-label', _awaitingApproval ? sendBtn.title : ti('send'));
+    sendBtn.setAttribute('aria-label', _awaitingApproval ? sendBtn.title : ti('send', 'Send'));
   }
 
   // The menu opens upward over the transcript. It lives in .chat-main, not
@@ -1922,7 +1922,9 @@
 
   // A late claim response or poll cannot undo a recorded decision.
   function _nextGateView(previous, incoming) {
-    return incoming.state === 'inflight' && _finalGateView(previous) ? previous : incoming;
+    if (!_finalGateView(previous) || _finalGateView(incoming)) return incoming;
+    // An unconfirmed end ("error") may be asked again.
+    return incoming.state === 'inflight' || previous.state !== 'error' ? previous : incoming;
   }
 
   /** Journal HITL/done frames carry gate_views. Do not touch generating/paused.
