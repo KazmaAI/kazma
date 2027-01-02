@@ -2,7 +2,7 @@
 
 With the database away at boot Kazma waited and served nothing: the chat
 apps were silent for the whole outage. A copy of the settings is kept on
-this machine (``<data dir>/settings_snapshot.yaml``, written by the
+this machine (``<data dir>/settings_snapshot.yaml``, checked by the
 maintenance sweep "settings snapshot" every 15 minutes, and once at boot).
 Secrets stay ``vault://`` pointers -- the vault is local already. When the
 database is still away a minute into a boot, ``kazma_ui.read_only_mode``
@@ -60,14 +60,22 @@ def write_snapshot(store: Any = None, path: Path | None = None, *, existing_only
         if existing_only and not has_snapshot(path):
             return 0
         text = store.export_yaml()
-        atomic_write_text(path or _snapshot_path(), text)
+        target = path or _snapshot_path()
+        data = text.encode("utf-8")
+        try:
+            with target.open("rb") as current:
+                if current.read(len(data) + 1) == data:
+                    return len(text)
+        except FileNotFoundError:
+            pass
+        atomic_write_text(target, text)
     return len(text)
 
 
 def snapshot_sweep() -> str:
-    """The maintenance sweep: a fresh copy every pass (15 minutes)."""
+    """Check the copy every 15 minutes and replace it when settings change."""
     size = write_snapshot()
-    return f"written ({size} bytes)"
+    return f"up to date ({size} characters)"
 
 
 def _flatten(node: Any, prefix: str, out: dict[str, Any]) -> None:

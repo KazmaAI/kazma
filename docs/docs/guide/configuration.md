@@ -62,6 +62,7 @@ flowchart LR
 | Kazma's own state, credentials | Never written. |
 | The Soul Kazma learned | Restored only where the install has none. |
 | A default Kazma changed since the backup | Keeps today's value (`config_defaults.RETIRED_DEFAULTS`). |
+| A name this version of Kazma does not read | Never written; it is listed. |
 | A setting the backup does not name | Stays. A restore deletes nothing. |
 
 If your settings change between the preview and the confirmation, nothing is written and the preview is shown again. **Undo last restore** puts back what the last restore changed, except a setting changed again since and a key it brought back. Kazma then offers a restart, because providers, models and chat apps are read at start.

@@ -545,6 +545,8 @@ def _mutate(change):
                 items.append((_job_key(job_id), {'evicted': True}, _CATEGORY))
                 items.append((_rev_key(job_id), mine[job_id][1] + _FENCE, _CATEGORY))
                 read[_rev_key(job_id)] = mine[job_id][1]
+            if len(items) == 1:  # Only the admission revision, no changed or evicted job.
+                return copy.deepcopy(answer)
             refuse_vaulted(items)
             try:
                 store.batch_set(items, expected=read)

@@ -417,12 +417,20 @@ def _report_outdated_image() -> bool:
     action = report.get("action") or {}
     if action.get("code") != "build_image":
         return False
-    build = local_build_fingerprint() or "unknown"
+    build = local_build_fingerprint()
     from kazma_core.config_store import get_config_store
 
     store = get_config_store()
-    if store.get(ALERTED_KEY) == build:
+    if store.get(ALERTED_KEY) == (build or "unknown"):
         return False
+    # The guard's broker can still be serving its fallback until the next
+    # idle check. A local tag says nothing about an external broker's engine.
+    if build and (report.get("supervisor") or {}).get("by") == "guard":
+        from kazma_core import guard_dependencies
+        from .worker_image import tag_for
+
+        if guard_dependencies._docker(["image", "inspect", "--format", "{{.Id}}", tag_for(build)]) is not None:
+            return False
     from kazma_core.observability import ops_alerts
 
     missing = (report.get("supervisor") or {}).get("broker", {}) or {}
@@ -441,7 +449,7 @@ def _report_outdated_image() -> bool:
         severity="warn",
         cooldown_s=3600.0,
     )
-    store.set(ALERTED_KEY, build, category="system")
+    store.set(ALERTED_KEY, build or "unknown", category="system")
     logger.warning("[documents] %s: %s", title, action.get("command"))
     return True
 

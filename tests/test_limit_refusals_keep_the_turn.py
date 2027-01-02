@@ -383,6 +383,7 @@ LIMIT_REFUSALS: dict[str, str] = {
     "_DriverLimitError": "after: the browser was already driving the page",
     "_TextLimit": "after: a page's text cut while it is read; never leaves web_acquire.document",
     "_LinkLimit": "after: a page's links cut while they are read; never leaves web_acquire.links",
+    "_ReplyLimit": "after: the call had gone out; the MCP server's answer came too late or too large",
 }
 
 _LIMIT_NAME = re.compile(r"Limit|Quota|Full|Exceeded|TooMany|Budget|Capacity")

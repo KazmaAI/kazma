@@ -6,6 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+import uuid
 from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -2704,11 +2705,13 @@ def create_graph_handler(
                     except (RuntimeError, ValueError, LookupError, TypeError, OSError, sqlite3.Error):
                         logger.warning("[agent-handler] the plan card's last update failed", exc_info=True)
                 tg_text, tg_ctx = _prepare_tg_outbound(msg, assistant_text, ctx)
+                reply_id = uuid.uuid4().hex
                 delivered = await manager.send(
                     OutboundMessage(
                         target_id=_build_target_id(msg.platform, ctx),
                         text=tg_text,
                         context_metadata=tg_ctx,
+                        reply_id=reply_id,
                     )
                 )
                 if delivered is False:
@@ -2719,6 +2722,7 @@ def create_graph_handler(
                                    "it is saved in the chat", sender, msg.platform)
                     await manager.send(OutboundMessage(
                         target_id=_build_target_id(msg.platform, ctx),
+                        warning_for=reply_id,
                         text=language_lock.in_their_language(
                             msg.text,
                             "⚠️ I could not confirm the full reply here. The whole answer is saved in "

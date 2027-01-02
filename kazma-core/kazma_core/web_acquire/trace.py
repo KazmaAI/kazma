@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
@@ -60,6 +61,7 @@ class FetchTrace:
     browser_source: FetchResult | None = None
     extract_truncated: bool = False
     dynamic_tabs: bool = False
+    page_began: Callable[[], object] | None = None  # told when a reader gets a page (HTTP 2xx)
 
 
 active_trace: ContextVar[FetchTrace | None] = ContextVar("acquisition_trace", default=None)
@@ -94,6 +96,8 @@ class AttemptSpan:
 
     def response(self, status: int, **fields) -> None:
         self.fields.update(http_status=status, **fields)
+        if 200 <= status < 300 and (began := getattr(self.trace, "page_began", None)):
+            began()
         if status >= 400:
             self.fields.update(outcome="failed", error_code=FetchErrorCode.HTTP,
                                error=f"HTTP {status}", transient=status in (429, 500, 502, 503, 504))
