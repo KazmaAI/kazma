@@ -1527,6 +1527,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "This chat was deleted or moved to another space, so your message was not sent. Send it in a new chat.",
     },
     # Why a message was refused before it was saved.
+    "chat.disk_full": {
+        "en": "The disk on the computer running Kazma is full. This message was not saved. Free some space and send it again.",
+        "ar": "قرص الحاسوب الذي تعمل عليه كاظمه ممتلئ. لم تُحفظ هذه الرسالة. أفرغ بعض المساحة وأرسلها مرة أخرى.",
+    },
     "chat.message_too_large": {
         "ar": "الرسالة طويلة جدًا (أكثر من 512,000 حرف). قسّمها إلى أجزاء.",
         "en": "Message too large (over 512,000 characters). Split it into parts.",

@@ -368,26 +368,44 @@ def _employer(words: list[_Word], i: int) -> str:
             return latin
     if prep.folded not in _IN | _EMPLOYER_PREPS or i + 1 >= len(words):
         return ""
-    head = words[i + 1]
+    return _employer_name(words, i + 1, named=prep.folded in _EMPLOYER_PREPS)
+
+
+def _employer_name(words: list[_Word], at: int, *, named: bool) -> str:
+    head = words[at]
     if head.folded in _ORG_HEADS:
-        latin, _ = _latin_run(words, i + 2)
+        latin, _ = _latin_run(words, at + 1)
         if latin:
             return f"{head.text} {latin}"
-        name = words[i + 2] if i + 2 < len(words) else None
+        name = words[at + 1] if at + 1 < len(words) else None
         if name is None or name.punct or not name.arabic:
             return ""
         # The name goes on while one side is definite: "الملك فهد",
         # "الكويت الوطني", "أرامكو السعودية" -- not "أرامكو مهندسة" (a job).
         parts = [head.text, name.text]
-        j = i + 3
+        j = at + 2
         while (j < len(words) and len(parts) < 4 and words[j].arabic and not _ends(words, j)
                and (words[j - 1].folded.startswith("ال") or words[j].folded.startswith("ال"))):
             parts.append(words[j].text)
             j += 1
         return " ".join(parts)
-    if prep.folded in _EMPLOYER_PREPS and head.arabic and not head.punct:
+    if named and head.arabic and not head.punct:
         return head.text
     return ""
+
+
+def _after_english(kind: str, text: str) -> str:
+    """Read an Arabic run after an English trigger with the same bounds as in Arabic."""
+    words = _words(text)
+    if kind == "name":
+        return _name(words, 0)
+    if words[0].folded in _NEGATIONS | _ENDERS:
+        return ""
+    if kind == "employer":
+        return _employer_name(words, 0, named=True)
+    if kind == "allergy":
+        return _phrase(words, 0, first_definite=False)
+    return _place(words, 0)
 
 
 def _kind(word: str) -> str:

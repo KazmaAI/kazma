@@ -213,10 +213,10 @@
 
         get filteredSkills() {
             if (!this.skillFilter) return this.skills;
-            const q = this.skillFilter.toLowerCase();
+            const q = window.kazmaSearchFold(this.skillFilter);
             return this.skills.filter(s =>
-                (s.name || '').toLowerCase().includes(q) ||
-                (s.description || '').toLowerCase().includes(q)
+                window.kazmaSearchFold(s.name).includes(q) ||
+                window.kazmaSearchFold(s.description).includes(q)
             );
         },
 

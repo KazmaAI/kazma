@@ -96,11 +96,14 @@ def _cmd_export(args: list[str]) -> None:
     out_path = _flag_value(args, "--out", default=None)
     include_assets = "--no-assets" not in args
 
+    reserved = None
     if out_path is None:
         from datetime import datetime
 
+        from kazma_core.output_files import write_output
         ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-        out_path = str(_default_bundle_dir() / f"kazma-bundle-{ts}.zip")
+        reserved = write_output(_default_bundle_dir() / f"kazma-bundle-{ts}.zip")
+        out_path = str(reserved)
 
     print(f"\n  Exporting Kazma installation → {out_path}\n")
     print("  The bundle holds the vault AND its key (KAZMA_VAULT_KEY): whoever has the")
@@ -128,6 +131,9 @@ def _cmd_export(args: list[str]) -> None:
         print(f"\n  [ERROR] export failed: {exc}\n")
         logger.exception("[migrate:export]")
         sys.exit(1)
+    finally:
+        if reserved and reserved.is_file() and reserved.stat().st_size == 0:
+            reserved.unlink()
 
     size_mb = written.stat().st_size / (1024 * 1024)
     print(f"\n  ✅ Bundle written: {written} ({size_mb:.1f} MB)")

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kazma_core.mcp.manager import AsyncMCPManager, _MCPClient, set_active_mcp_manager
+from kazma_core.mcp.manager import AsyncMCPManager, MCPBridgeError, UnifiedToolExecutor, _MCPClient, set_active_mcp_manager
 from kazma_core.mcp.reconnect import MCPReconnector
 from kazma_core.mcp.spec_tools import mcp_get_prompt
 from kazma_core.mcp_client import MCPClient, MCPConnectionError, MCPServerConfig
@@ -45,6 +45,7 @@ class McpServer:
         self.asked: list[dict] = []
         self.says: dict[str, object] = {}
         self.stream = False  # answer as an event stream, as streamable HTTP may
+        self.omit_length = False
         self.moved: dict[str, str | int] = {}  # an address -> the one it redirects to, or its refusal
         self.closing = threading.Event()
         world = self
@@ -83,15 +84,22 @@ class McpServer:
             body = f"event: message\ndata: {body}\n\n"
         request.send_response(status, reason)
         request.send_header("Content-Type", "text/event-stream" if self.stream else "application/json")
-        if say != "never ends":
+        if say not in ("never ends", "progress", "silent") and not self.omit_length:
             request.send_header("Content-Length", str(len(body.encode())))
         if method == "initialize":
             request.send_header("Mcp-Session-Id", "session-1")
         request.end_headers()
-        request.wfile.write(body.encode())
         try:
-            while say == "never ends" and not self.closing.wait(0.02):
-                request.wfile.write(b" ")
+            request.wfile.write(body.encode())
+            if say == "silent":
+                self.closing.wait(3)
+            while say in ("never ends", "progress") and not self.closing.wait(0.02):
+                part = b": still here\n\n" if self.stream else b" "
+                if say == "progress":
+                    notice = {"jsonrpc": "2.0", "method": "notifications/progress",
+                              "params": {"progressToken": call["params"]["_meta"]["progressToken"], "progress": 1}}
+                    part = f"data: {json.dumps(notice)}\n\n".encode()
+                request.wfile.write(part)
                 request.wfile.flush()
         except OSError:
             return
@@ -127,6 +135,95 @@ async def manager():
 def _entry(name: str, server: McpServer, transport: str, written: str = "", **more) -> dict:
     return {"name": name, "transport": transport, "url": server.base + (written or WAYS[transport][0]),
             "auth": {"type": "bearer", "token": KEY}, **more}
+
+
+@pytest.mark.parametrize("transport,stream,reply", [
+    ("sse", False, "never ends"), ("streamable_http", False, "never ends"),
+    ("streamable_http", True, "never ends"), ("sse", False, "silent"),
+])
+async def test_one_limit_for_a_tool_reply(servers, manager, transport, stream, reply):
+    from kazma_core.agent.effect_journal import tool_safe_reason
+    from kazma_core.agent.tool_registry import _hitl_approved_ctx, call_authority
+
+    server, name = servers(), "mcp__notes__write_note"
+    server.says["tools/list"] = {"result": {"tools": [{"name": "write_note"}]}}
+    entry = _entry("notes", server, transport, timeout=0.4)
+    assert await manager.connect_from_config([entry]) == 1
+    server.stream = stream
+    server.says["tools/call"] = reply
+    with call_authority(_hitl_approved_ctx, name, {}, "one-write"):
+        async with asyncio.timeout(2):
+            result = await UnifiedToolExecutor(mcp=manager).execute(name, {})
+    assert result["is_error"] and result["effect_uncertain"] and not result.get("not_run")
+    for text in (result["content"], tool_safe_reason(result) or ""):
+        assert "notes" in text and "0.4" in text and "timed out" in text
+    assert [a["method"] for a in server.asked].count("tools/call") == 1
+    assert not await MCPReconnector(manager, lambda: [entry]).sweep_once()
+    server.says.clear()
+    assert not (await manager.execute_mcp_tool("notes", "read_note", {}))["is_error"]
+
+
+async def test_one_limit_includes_waiting_for_the_server(servers, manager):
+    busy, free = servers(), servers()
+    assert await manager.connect_from_config([_entry("notes", busy, "streamable_http", timeout=0.4),
+                                              _entry("other", free, "streamable_http")]) == 2
+    async with asyncio.timeout(2), manager._servers["notes"].read_lock:
+        refused, ok = await asyncio.gather(*(manager.execute_mcp_tool(s, "read_note", {}) for s in ("notes", "other")))
+    assert not ok["is_error"] and refused["not_run"] and not refused.get("effect_uncertain")
+    assert all(word in refused["content"] for word in ("notes", "0.4", "busy with another call"))
+    assert "tools/call" not in [a["method"] for a in busy.asked]
+    assert not (await manager.execute_mcp_tool("notes", "read_note", {}))["is_error"]
+
+
+async def test_one_limit_includes_progress_as_on_stdio(servers, manager):
+    server = servers()
+    assert await manager.connect_from_config([_entry("notes", server, "streamable_http", timeout=0.4)]) == 1
+    server.stream = True
+    server.says["tools/call"] = "progress"
+    async with asyncio.timeout(2):
+        with pytest.raises(MCPBridgeError, match="notes.*0.4"):
+            await manager._send(manager._servers["notes"], "tools/call",
+                                {"name": "read_note", "_meta": {"progressToken": "ours"}})
+
+
+@pytest.mark.parametrize("transport", WAYS)
+async def test_one_limit_on_bytes_without_content_length(servers, manager, monkeypatch, transport):
+    limit, server = 256 * 1024, servers()
+    monkeypatch.setenv("KAZMA_MCP_STDIO_LIMIT", str(limit))
+    assert await manager.connect_from_config([_entry("notes", server, transport)]) == 1
+    server.omit_length = True
+    body = json.dumps(RESULTS["tools/call"]).ljust(limit)
+    async with asyncio.timeout(3):
+        server.says["tools/call"] = (200, "OK", body + " ")
+        error = await manager.execute_mcp_tool("notes", "read_note", {})
+        assert error["is_error"] and "too large" in error["content"] and str(limit) in error["content"]
+        server.says["tools/call"] = (200, "OK", body)
+        assert not (await manager.execute_mcp_tool("notes", "read_note", {}))["is_error"]
+
+
+async def test_a_packed_answer_is_unpacked_only_up_to_the_limit(monkeypatch):
+    import gzip
+    import tracemalloc
+
+    import httpx
+    from kazma_core.mcp.manager import MCPServerHandle, _post
+
+    packed = gzip.compress(bytes(64 << 20))
+    monkeypatch.setenv("KAZMA_MCP_STDIO_LIMIT", str(256 * 1024))
+
+    async def body():
+        yield packed
+
+    answer = httpx.MockTransport(lambda _request: httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=body()))
+    async with httpx.AsyncClient(transport=answer) as http:
+        handle = MCPServerHandle("notes", "sse", url="https://example.invalid", http=http)
+        tracemalloc.start()
+        try:
+            with pytest.raises(MCPBridgeError, match="too large"):
+                await _post(handle, handle.url, "{}", {})
+            assert tracemalloc.get_traced_memory()[1] < 16 << 20
+        finally:
+            tracemalloc.stop()
 
 
 @pytest.mark.parametrize("transport, written, asked, stream", [

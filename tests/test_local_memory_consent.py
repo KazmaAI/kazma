@@ -51,6 +51,76 @@ def _reply(result, choice):
     return build_resume_command(pause.value, semantic_option=choice, interrupt_id=pause.id)
 
 
+@pytest.mark.parametrize("line,option", [
+    ("y\n", "yes"), ("yes\n", "yes"), ("نعم\n", "yes"), ("n\n", "no"), ("no\n", "no"), ("لا\n", "no"),
+    ("\n", "cancel"), ("", "cancel"), ("a\n", "cancel"), (None, "cancel")])
+def test_terminal_input(line, option, monkeypatch, capsys):
+    from kazma_cli.ask import _hitl_decide_tty
+    from kazma_core.agent.local_memory_consent import _card
+
+    card = _card("أخبرني", "id")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: line is not None)
+    monkeypatch.setattr("sys.stdin.readline", lambda: "y\n" if line is None else line)
+    assert _hitl_decide_tty(card, stdin_consumed=False) == {"semantic_option": option}
+    prompt = capsys.readouterr().err
+    assert "--yolo" not in prompt and "Allow" not in prompt
+    if line is not None:
+        assert card["message"] + " [y/n]" in prompt
+
+
+@pytest.fixture
+def terminal(case, monkeypatch):
+    from tests.test_long_runs_stage2d_safety_and_acceptance import _NoopControls
+
+    controls = _NoopControls()
+    agent = NS(llm=case.client, system_prompt="You are Kazma.", tools=NS(get_tool_definitions=list),
+               cost_breaker=controls, authority=controls, tracer=controls, config=NS(raw={}))
+    monkeypatch.setattr("kazma_core.cli.ask._boot_env", lambda **kw: None)
+    monkeypatch.setattr("kazma_core.agent_runner.load_config", dict)
+    monkeypatch.setattr("kazma_core.agent_runner.KazmaAgent", lambda cfg: agent)
+    monkeypatch.setattr("kazma_core.safety.hitl.get_hitl_config", lambda raw: {"enabled": True})
+    monkeypatch.setattr("kazma_core.agent.task_runtime_config.task_runtime_enabled", lambda: False)
+    monkeypatch.setattr("kazma_core.safety.yolo.enable_yolo", lambda *a, **kw: {"active": True})
+    monkeypatch.setenv("KAZMA_ALLOW_YOLO", "1")
+    return case
+
+
+@pytest.mark.parametrize("answer", ["y", "n", "yolo"])
+def test_ask_chat(terminal, answer, monkeypatch, capsys):
+    from kazma_cli.ask import run
+    from tests.test_cli_allow_always_grants_one_tool import _Tty
+
+    c = terminal
+    monkeypatch.setattr("sys.stdin", _Tty(f"{c.text}\n{answer}\n{c.text}\n/new\n{c.text}\nn\n/exit\n"))
+    yolo = answer == "yolo"
+    assert run(["--yolo", c.text] if yolo else ["--no-stream"]) == 0
+    out, err = capsys.readouterr()
+    assert err.count("[y/n]") == (0 if yolo else 2)
+    assert out.count(c.answer) == (1 if yolo else 3)
+    seen = [c.secret in str(call) for call in c.client.chat.await_args_list]
+    assert seen == ([False] if yolo else [answer == "y", answer == "y", False])
+
+
+@pytest.mark.parametrize("answer", ["allow-once", "reject-once", "cancelled", "yolo"])
+async def test_editor_chat(terminal, answer):
+    from kazma_core.cli import ask
+
+    c, state = terminal, ask.AcpSessionState()
+    outcome = {"outcome": "cancelled"} if answer == "cancelled" else {"outcome": "selected", "optionId": answer}
+    rpc = Mock(call=AsyncMock(return_value={"outcome": outcome}))
+    for i in range(2):
+        await ask._acp_run_prompt(rpc, state, sid="chat", prompt=c.text, msg_id=i, yolo=answer == "yolo", workspace="")
+    assert rpc.call.await_count == {"cancelled": 2, "yolo": 0}.get(answer, 1)
+    for call in rpc.call.await_args_list:
+        method, request = call.args
+        assert method == "session/request_permission"
+        assert request["toolCall"]["title"] == LOCAL_WORDS["chat.local_memory"][c.lang]
+        assert request["options"] == [
+            {"optionId": "allow-once", "name": LOCAL_WORDS["chat.local_yes"][c.lang], "kind": "allow_once"},
+            {"optionId": "reject-once", "name": LOCAL_WORDS["chat.local_no"][c.lang], "kind": "reject_once"}]
+    assert [c.secret in str(call) for call in c.client.chat.await_args_list] == [answer == "allow-once"] * 2
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("choice", ["yes", "no"])
 async def test_answer(case, choice):

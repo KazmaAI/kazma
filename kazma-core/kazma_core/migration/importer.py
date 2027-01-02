@@ -754,6 +754,7 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
         return
     from kazma_core.config_store import get_config_store
     from kazma_core.mcp.command_key import initialize
+    from kazma_core.security.key_places import from_a_file
     from kazma_core.settings_validation import base_key, import_leaves, validate_import_rows
 
     def refused(key: str) -> None:
@@ -795,8 +796,9 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
         store = get_config_store()
         if any(base_key(key) == "mcp.servers" for key, _, _ in items):
             initialize(store)
-        n = store.batch_set(validate_import_rows(
-            items, refused, with_passwords=paired, missing_folder=missing_folder, missing_engine=missing_engine))
+        with from_a_file():
+            n = store.batch_set(validate_import_rows(
+                items, refused, with_passwords=paired, missing_folder=missing_folder, missing_engine=missing_engine))
         if left is None:
             log(f"  imported {n} config keys")
         else:

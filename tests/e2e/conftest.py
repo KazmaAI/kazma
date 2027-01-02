@@ -58,6 +58,32 @@ def _reseed_unified_turn_provider():
     yield
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _pages_ask_the_test_first():
+    """A page of a browser test runs without Kazma's service worker.
+
+    When the worker takes a page over while a test acts, the page's requests
+    can pass the test's ``route`` by: the real server answers where the test
+    faked an error (2 Jan 2027: the X page's script was to answer 502, and
+    loaded). A test of the worker asks for it: ``service_workers="allow"``.
+    """
+    try:
+        from playwright.sync_api import Browser
+    except ImportError:
+        yield
+        return
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("new_context", "new_page"):
+            made = getattr(Browser, name)
+
+            def without_worker(self, *args, _made=made, **kwargs):
+                kwargs.setdefault("service_workers", "block")
+                return _made(self, *args, **kwargs)
+
+            patch.setattr(Browser, name, without_worker)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _no_real_model_or_voice_service(monkeypatch):
     """No browser test loads the real embedder or asks Microsoft for voices.

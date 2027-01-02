@@ -2881,6 +2881,11 @@ def get_vault() -> SecretVault | None:
     return built
 
 
+def vault_opens_later() -> bool:
+    """Whether :func:`get_vault` gave None because the vault could not be opened yet, not because there is none."""
+    return _vault_building or _vault_retry_at > 0
+
+
 def reset_vault() -> None:
     """Reset the singleton (for tests). Closes the existing connection first."""
     global _vault, _vault_init_attempted, _vault_retry_at, _vault_retry_wait

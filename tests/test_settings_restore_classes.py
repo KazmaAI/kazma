@@ -21,13 +21,16 @@ the scan cannot read, are both reported.
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
-from kazma_core.settings_restore import KEY_RULES, _rule_for
+from kazma_core.settings_names import takes_free_names
+from kazma_core.settings_restore import KEY_RULES, SETTING, _flatten, _rule_for, _setting_names, classify
+from kazma_core.settings_validation import SettingRejected, validate_setting
 from kazma_core.settings_validation import _rules as validated_rules
 
 REPO = Path(__file__).resolve().parents[1]
@@ -413,7 +416,7 @@ class _Reader:
         return found
 
 
-def settings_writes(sources: dict[str, str]) -> tuple[dict[str, set[str]], set[str]]:
+def settings_writes(sources: dict[str, str], methods: frozenset[str] = _WRITE_METHODS) -> tuple[dict[str, set[str]], set[str]]:
     """(``path::function`` -> key patterns it writes, sites the scan cannot read)."""
     reader = _Reader(sources)
     found: dict[str, set[str]] = {}
@@ -426,7 +429,7 @@ def settings_writes(sources: dict[str, str]) -> tuple[dict[str, set[str]], set[s
                 continue
             if (
                 isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
-                and child.func.attr in _WRITE_METHODS and child.args
+                and child.func.attr in methods and child.args
                 and ast.unparse(child.func.value) in _STORE_RECEIVERS
             ):
                 site = f"{path}::{qual}"
@@ -478,6 +481,39 @@ def test_every_key_the_code_writes_is_named_by_a_rule() -> None:
         "Settings writes whose key the scan cannot read; add each to DYNAMIC_WRITES "
         "with the keys it writes (or why it needs none):\n  " + "\n  ".join(undeclared)
     )
+
+
+#: Whole blocks read at once, and the health check's own row: no setting has one of these names.
+_BLOCKS = frozenset({"agent.nonstop", "connectors.enabled", "gateway.rate_limits", "health.check", "llm.gateway", "memory.embedding"})
+
+
+def _names_nobody_declared(sources: dict[str, str]) -> set[str]:
+    """What *sources* read or write of the settings by a name that a restore would refuse."""
+    found, _unread = settings_writes(sources, _WRITE_METHODS | {"get", "stored"})
+    names = _setting_names()
+    read = {key for keys in found.values() for key in keys if "." in key and classify(key) == SETTING}
+    return {key for key in read - _BLOCKS if not (
+        key in names or takes_free_names(key) or key.endswith(".") and any(n.startswith(key) for n in names))}
+
+
+def test_every_setting_the_code_reads_is_one_a_restore_takes() -> None:
+    assert _names_nobody_declared(dict(_product_sources())) == set(), "add the name to kazma_core/settings_names.py"
+    planted = "def f(store):\n    store.get('search.searxng_url')\n    store.get('search.new_name')\n"
+    assert _names_nobody_declared({"kazma-core/kazma_core/new.py": planted}) == {"search.new_name"}
+
+
+def test_every_default_of_memory_is_one_a_restore_takes() -> None:
+    from kazma_core.memory.config import DEFAULT_MEMORY_CFG
+
+    defaults = {f"memory.{key}" for key, _value in _flatten(DEFAULT_MEMORY_CFG, set())}
+    assert len(defaults) > 40 and defaults - _setting_names() == set(), "add the name to kazma_core/settings_names.py"
+
+
+@pytest.mark.parametrize("name", sorted(validated_rules()))
+def test_a_value_a_setting_cannot_hold_is_refused_by_name(name) -> None:
+    for value in ("x", "", None, True, -1, float("inf"), [1], [{"a": 1}], {"x": "1"}, {"x": None}, '{"x": "1"}'):
+        with contextlib.suppress(SettingRejected):  # the one answer a page and a restore's preview know
+            validate_setting(name, value)
 
 
 _DURABLE_STATE = "kazma_core.web_acquire.durable_state"

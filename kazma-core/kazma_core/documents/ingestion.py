@@ -2231,16 +2231,21 @@ class DocumentIngestionService:
         # retry key, the queue's budgets charged inside it (recheck 3, Y3 and
         # X11): another press's successor is answered only once it is
         # committed, and a press that fails leaves nothing anyone was told of.
+        def admit(cursor):
+            # A split catalog can have committed while Retry waited for the queue.
+            if (hasattr(self.jobs, "_pool") != hasattr(self.repository, "_pool")
+                    and self.repository.get_version(tenant_id=tenant, version_id=job.version_id) is None):
+                raise JobNotFoundError("document version is unavailable")
+            self.admissions.charge_successor(cursor, tenant_id=tenant, request_key=key, request_digest=digest,
+                                             job_id=str(identifier), config=config)
+
         fresh = self.jobs.enqueue(
             tenant_id=tenant, workspace_id=job.workspace_id,
             document_id=job.document_id, version_id=job.version_id,
             idempotency_key=key, job_id=identifier, max_attempts=job.max_attempts,
             actor_id=actor_text, request_digest=digest, force_ocr=force,
             successor_of=job.id,
-            admit=lambda cursor: self.admissions.charge_successor(
-                cursor, tenant_id=tenant, request_key=key, request_digest=digest,
-                job_id=str(identifier), config=config,
-            ),
+            admit=admit,
         )
         if str(fresh.id) != str(identifier):
             return self._job_dict(fresh)  # made by another press; it advances it
@@ -3267,9 +3272,10 @@ class DocumentIngestionService:
     def run_maintenance(
         self, *, dry_run: bool = False, actor_id: str | None = None
     ) -> dict[str, Any]:
-        """Run one garbage-collection pass (dry-run or real) and audit it."""
-        if not dry_run:
-            self._require_writes_enabled()
+        """Preview without writes, or run and audit one garbage-collection pass."""
+        if dry_run:
+            return self.gc.collect(dry_run=True).to_dict()
+        self._require_writes_enabled()
         report = self.gc.collect(dry_run=dry_run)
         data = report.to_dict()
         # Audit under a system tenant so operator GC actions are recorded.
@@ -3277,7 +3283,7 @@ class DocumentIngestionService:
             self.audit.record(
                 tenant_id="system",
                 event_type="gc",
-                action="dry_run" if dry_run else "collect",
+                action="collect",
                 outcome="failure" if report.errors else "success",
                 actor_id=actor_id,
                 detail={

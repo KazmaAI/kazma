@@ -16,6 +16,7 @@ from kazma_core.agent.graph_helpers import (
 )
 from kazma_core.agent.plan_fence import (
     is_plan_only,
+    latest_person_text,
     normalize_plan_fence,
     rewrite_terminal_assistant_message,
     running_turn,
@@ -26,6 +27,7 @@ from kazma_core.agent.task_ledger import asks_at_the_end
 from kazma_core.llm_stream import invoke_llm_chat
 from kazma_core.memory.local_model import mark_used, saw_turn, turn_route
 from kazma_core.observability.log_words import error_for_log
+from kazma_core.retry import failure_words, retry_hint
 from kazma_core.summarizer import _normalize_msg
 
 
@@ -71,12 +73,13 @@ from kazma_core.spaces.scope import bound_asker, space_of_state
 logger = logging.getLogger(__name__)
 
 
-def _what_ran(state: SupervisorState, messages: list[dict[str, Any]]) -> str:
+def _what_ran(state: SupervisorState, messages: list[dict[str, Any]], done: set[str] | None = None) -> str:
     """One sentence on the tools of the RUNNING turn: which ran, which were
     refused before running (FA-211: the fallback listed every tool call the
     model had ever asked for in the chat, and said "used tools (file_write)"
     over a cut-off call that never ran)."""
     from kazma_core.agent.tool_loop_breaker import ToolOutcome, classify_tool_result
+    from kazma_core.errors import redact_secrets
 
     names: dict[str, str] = {}
     turn = running_turn(messages)
@@ -99,19 +102,23 @@ def _what_ran(state: SupervisorState, messages: list[dict[str, Any]]) -> str:
         result["name"] = name
         outcome = classify_tool_result(result)
         not_run = (ToolOutcome.POLICY, ToolOutcome.USER_DENY, ToolOutcome.TERMINAL, ToolOutcome.REFUSED)
-        (refused if outcome in not_run else ran).append(name)
+        if name.replace("-", "_").isidentifier() and (not done or name not in done or outcome in not_run):
+            (refused if outcome in not_run else ran).append(redact_secrets(name[:100]))
+    prompt = latest_person_text(messages)
     parts = []
     if ran:
-        parts.append(f"This turn ran: {', '.join(sorted(set(ran))[:12])}.")
-    else:
-        parts.append("No tool ran this turn.")
+        tools = ", ".join(sorted(set(ran))[:12])
+        parts.append(failure_words(prompt, f"This turn ran: {tools}.", f"الأدوات التي عملت في هذه الدورة: {tools}."))
+    elif not done:
+        parts.append(failure_words(prompt, "No tool ran this turn.", "لم تعمل أي أداة في هذه الدورة."))
     if refused:
-        parts.append(f"Not run (refused or declined): {', '.join(sorted(set(refused))[:12])}.")
+        tools = ", ".join(sorted(set(refused))[:12])
+        parts.append(failure_words(prompt, f"Not run (refused or declined): {tools}.", f"أدوات رُفض تشغيلها: {tools}."))
     return " ".join(parts)
 
 
 def _stop_cause(state: SupervisorState, *, max_hit: bool, junk_final: bool) -> tuple[str, str]:
-    """Why the turn ended without a finished answer, and what the user can do.
+    """Why the turn ended without a finished answer, in both languages.
 
     Said from what happened (FA-211): every ending was "the tool-round limit"
     / "the step limit", and "Send continue" re-ran a provider's failure.
@@ -120,21 +127,21 @@ def _stop_cause(state: SupervisorState, *, max_hit: bool, junk_final: bool) -> t
         steps = int(state.get("max_iterations", 15) or 15)
         return (
             f"I reached this turn's step limit ({steps} steps)",
-            "Send **continue** to carry on, or a narrower request.",
+            f"بلغت الحد الأقصى لخطوات هذه الدورة ({steps})",
         )
     if state.get("_last_finish_reason") == "length":
         return (
             "the model's answer was cut off by its output limit",
-            "Ask for a shorter answer, or for the work in smaller pieces.",
+            "توقّفت إجابة النموذج عند حدّ الإخراج",
         )
     if junk_final:
         return (
             "the model's last answer was not usable text (tool markup or an unfinished stub)",
-            "Send **continue**, or ask again.",
+            "أرسل النموذج تعليمات أداة أو نصًا غير مكتمل بدل الإجابة",
         )
     return (
-        "the model ended without a written answer",
-        "Send **continue**, or ask again.",
+        "the model returned an empty answer",
+        "أعاد النموذج إجابة فارغة",
     )
 
 
@@ -149,9 +156,22 @@ def _partial_notice(
     """The one wording of a turn that ended without a finished answer."""
     if state.get("approval_stop"):
         return str(state["approval_stop"])  # the question its approvals ended with (approval_stop)
-    cause, remedy = _stop_cause(state, max_hit=max_hit, junk_final=junk_final)
-    summary = f", and {summary}" if summary else ""
-    return f"⚠️ Partial result: {cause}{summary}. {_what_ran(state, messages)} {remedy}"
+    from kazma_core.agent.answer_receipts import completed_work
+
+    prompt = latest_person_text(messages)
+    lead, done = completed_work(state, running_turn(messages), prompt)
+    en, ar = _stop_cause(state, max_hit=max_hit, junk_final=junk_final)
+    cause = failure_words(prompt, f"Partial result: {en}.", f"نتيجة جزئية: {ar}.")
+    remedy = failure_words(prompt, "Send **continue** to finish.", "أرسل «كمّل» لإتمام العمل.")
+    retry = retry_hint(prompt)
+    if not max_hit and state.get("_last_finish_reason") == "length":
+        shorter = failure_words(prompt, "Ask for a shorter answer, or for the work in smaller pieces.",
+                                "اطلب إجابة أقصر أو قسّم العمل إلى أجزاء أصغر.")
+        remedy = f"{remedy} {shorter}" if done else shorter
+    elif not done and summary.endswith(retry):
+        remedy = retry.strip()
+    header = f"⚠️ {lead}\n\n{cause}" if lead else f"⚠️ {cause}"
+    return " ".join(filter(None, (header, summary.removesuffix(retry), _what_ran(state, messages, done), remedy)))
 
 
 async def _apply_task_runtime_reply(state: SupervisorState, messages: list[dict[str, Any]]) -> None:
@@ -171,7 +191,6 @@ async def _apply_task_runtime_reply(state: SupervisorState, messages: list[dict[
     tid = str(state.get("thread_id") or "").strip()
     if not tid:
         return
-    from kazma_core.agent.plan_fence import latest_person_text
     from kazma_core.agent.turn_tasks import ended_notice, ended_this_turn, live_this_turn
 
     live, ended = live_this_turn(state), ended_this_turn(state)
@@ -234,6 +253,15 @@ def _add_line(messages: list[dict[str, Any]], line: str) -> None:
         messages[-1] = {**messages[-1], "content": f"{prev}\n\n{line}" if prev else line}
     else:
         messages.append({"role": "assistant", "content": line})
+
+
+def _say_local_omitted(state: SupervisorState, messages: list[dict[str, Any]]) -> None:
+    """Nobody could answer the question about local memories: the answer says what it left out."""
+    from kazma_core.safety.card_notes import LOCAL_WORDS, card_language
+
+    if state.get("local_memory_notice"):
+        words = LOCAL_WORDS["chat.local_omitted"]
+        _add_line(messages, words.get(card_language(str(messages[-1].get("content"))), words["en"]))
 
 
 async def _say_task(led: Any, messages: list[dict[str, Any]], user_txt: str) -> None:
@@ -529,7 +557,8 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                     )
                     messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
                         state, messages, max_hit=_max_hit, junk_final=_junk_final,
-                        summary="the final summary came back as tool markup instead of text",
+                        summary=failure_words(latest_person_text(messages), "The summary contained only tool markup.",
+                                                  "لم يتضمّن الملخّص سوى تعليمات أداة."),
                     )})
                 else:
                     logger.warning(
@@ -540,17 +569,20 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                     )
                     messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
                         state, messages, max_hit=_max_hit, junk_final=_junk_final,
-                        summary="asking for a final summary got an empty answer",
+                        summary=failure_words(latest_person_text(messages), "I got an empty answer to the summary request.",
+                                                  "تلقيت ردًا فارغًا على طلب الملخّص."),
                     )})
             except Exception as exc:
                 logger.warning("[Respond] Could not synthesize final answer: %s", error_for_log(exc))
-                from kazma_core.agent.content_refusal import person_text
                 from kazma_core.retry import friendly_llm_error
 
-                failed = friendly_llm_error(exc, user_text=person_text(messages)).removeprefix("⚠️").strip()
+                prompt = latest_person_text(messages)
+                config = getattr(_llm, "config", None)
+                failed = friendly_llm_error(exc, user_text=prompt, model=str(getattr(config, "model", "")),
+                                            base_url=str(getattr(config, "base_url", ""))).removeprefix("⚠️").strip()
                 messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
                     state, messages, max_hit=_max_hit, junk_final=_junk_final,
-                    summary=f"the final summary could not be written ({failed})",
+                    summary=failure_words(prompt, "I couldn't finish the summary.", "تعذّر عليّ إكمال الملخّص.") + " " + failed,
                 )})
         else:
             logger.warning(
@@ -578,7 +610,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
         )
         messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
             state, messages, max_hit=_max_hit, junk_final=_junk_final,
-            summary="no clean final answer could be written",
+            summary=failure_words(latest_person_text(messages), "I couldn't finish the answer.", "تعذّر عليّ إكمال الإجابة."),
         )})
 
     # Spec section 4.2 & 5: stopped task gets honest summary (replacing model's
@@ -631,12 +663,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
             await asyncio.to_thread(judge_used, recall_turn_key(state.get("thread_id"), messages),
                                     answer=_answer, question=extract_latest_user_text(messages))
 
-    if state.get("local_memory_notice"):
-        from kazma_core.safety.card_notes import LOCAL_WORDS, card_language
-
-        words = LOCAL_WORDS["chat.local_omitted"]
-        _add_line(messages, words.get(card_language(str(messages[-1].get("content"))), words["en"]))
-
+    _say_local_omitted(state, messages)
     # Post-turn memory: mark this turn as finished so the turn's closer
     # (kazma_ui.turn_runtime.close_turn, which every transport runs) hands
     # it to memory AFTER the graph is terminal -- memory writes never run
@@ -648,6 +675,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
     mark_used(route, state.get("local_memory_used", False))
     return {
         "messages": messages,
+        **({"error_message": messages[-1]["content"]} if state.get("turn_failed") else {}),
         "checked_answer": "",
         "iteration": iteration,
         "tool_calls_pending": [],

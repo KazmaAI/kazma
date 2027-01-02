@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kazma_core.cli.ask import LocalMemoryQuestion
 from kazma_core.security.approval_args import redact_arguments, redact_text
 from kazma_tui.i18n import word, handoff
 
@@ -41,7 +42,7 @@ def card_notes_for(item: dict[str, Any]) -> tuple[list[str], str]:
     return note_lines(notes, lang, reasons=False), receipt
 
 
-class HitlApprovalScreen(ModalScreen[bool | None]):
+class HitlApprovalScreen(ModalScreen[bool | str | None]):
     """A close, expiry or escape never sends a human decision."""
 
     DEFAULT_CSS = """
@@ -134,6 +135,10 @@ class HitlApprovalScreen(ModalScreen[bool | None]):
         min-width: 18;
         margin: 0 2;
     }
+    .hitl-actions.memory Button {
+        min-width: 8;
+        margin: 0 1;
+    }
     """
 
     def __init__(
@@ -147,6 +152,7 @@ class HitlApprovalScreen(ModalScreen[bool | None]):
         *,
         gate_key: str = "",
         actionable: bool = False,
+        question: LocalMemoryQuestion | None = None,
     ) -> None:
         super().__init__()
         self.thread_id = thread_id
@@ -160,11 +166,21 @@ class HitlApprovalScreen(ModalScreen[bool | None]):
         self.reasons = list(reasons or [])
         self.gate_key = gate_key
         self.actionable = actionable
+        self.question = question if actionable else None
+        if self.question:
+            self.title = redact_text(self.question.text)
 
     def compose(self) -> ComposeResult:
         import json
 
         with Container():
+            if self.question:
+                yield Static(self.title, classes="hitl-title hitl-subtitle", markup=False)
+                with Horizontal(classes="hitl-actions memory"):
+                    yield Button(word("common.close"), id="hitl-close")
+                    yield Button(self.question.no, id="hitl-btn-no")
+                    yield Button(self.question.yes, id="hitl-btn-yes")
+                return
             yield Static(word("chat.waiting_approval"), classes="hitl-title")
             yield Static(self.message if self.actionable else handoff("gate.web"),
                          classes="hitl-subtitle", markup=False)
@@ -192,7 +208,8 @@ class HitlApprovalScreen(ModalScreen[bool | None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        choice = {"hitl-btn-approve": True, "hitl-btn-deny": False}.get(event.button.id)
+        choice = {"hitl-btn-approve": True, "hitl-btn-deny": False,
+                  "hitl-btn-yes": "yes", "hitl-btn-no": "no"}.get(event.button.id)
         self.dismiss(choice if self.actionable else None)
 
     def key_escape(self) -> None:

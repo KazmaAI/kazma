@@ -45,6 +45,7 @@ __all__ = [
     "say",
     "say_key",
     "word",
+    "worker_card_words",
 ]
 
 #: The languages a chat app's words are written in.
@@ -150,6 +151,22 @@ def repeat_options(lang: str, effect: dict[str, Any]) -> list[dict[str, str]]:
         if key:
             out.append({"id": str(answer), "label": word(key, one)})
     return out
+
+
+def worker_card_words(approval: Any, timeout: float) -> dict[str, str]:
+    """A worker's task language travels with the call. Direct requests supply their own description."""
+    from kazma_core.safety.card_notes import card_language
+
+    lang = _button_lang(approval.card_lang or card_language(approval.task_description))
+    return {
+        **button_labels(lang),
+        "heading": word("gateway.hitl.approval_required", lang),
+        "worker": word("swarm.diag_worker", lang),
+        "task": word("swarm.task_title_prefix", lang).rstrip(),
+        "call": word("swarm.approval.arguments", lang),
+        "open": word("common.open", lang),
+        "timeout": word("gateway.hitl.worker_timeout", lang, duration=count("task.turn_seconds", int(timeout))),
+    }
 
 
 def button_words(labels: dict[str, Any]) -> dict[str, str]:

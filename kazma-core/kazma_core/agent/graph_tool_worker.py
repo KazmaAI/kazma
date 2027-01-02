@@ -1041,7 +1041,10 @@ async def tool_worker_node(
     from kazma_core.agent.task_runtime_config import task_runtime_enabled as _tw_rt_fn
 
     _tw_rt_on = await asyncio.to_thread(_tw_rt_fn)
-    pending = state.get("tool_calls_pending", [])
+    from kazma_core.agent.tool_registry import typed_tool_arguments
+
+    pending = [PendingToolCall(**{**tc, "arguments": typed_tool_arguments(
+        tool_executor, tc["name"], tc.get("arguments") or {})}) for tc in state.get("tool_calls_pending", [])]
     if not pending:
         logger.warning("[ToolWorker] No pending tool calls — routing back")
         return {"next_node": NodeName.SUPERVISOR}
@@ -1344,6 +1347,9 @@ async def tool_worker_node(
             _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked,
             choice_words=choice_words, held=_held,
         )
+        # A semantic answer can supply fresh arguments before the security card.
+        for tc in pending:
+            tc["arguments"] = typed_tool_arguments(tool_executor, tc["name"], tc.get("arguments") or {})
         pending, unstartable = await asyncio.to_thread(_refuse_unstartable_calls, pending, tool_executor)
         semantic_blocked = [*preflight_refused, *semantic_blocked, *unstartable]
 
@@ -2369,11 +2375,18 @@ async def tool_worker_node(
         # ── Execute/deny danger tools ─────────────────────────────────
         if danger_tools:
             from kazma_core.agent.tool_registry import _hitl_approved_ctx, call_authority
+            from kazma_core.safety.commitment.resume import card_binding
+            from kazma_core.security.secret_compare import same_secret
 
             marks = dict(approval.get("file_marks") or {}) if isinstance(approval, dict) else {}
+            changed_card = approved and "card_binding" in approval and not same_secret(
+                approval["card_binding"], card_binding(approval_input))
             for index, tc in enumerate(danger_tools):
                 tc_id = str(tc.get("id") or "")
                 allow = approved and (approved_ids is None or tc_id in approved_ids)
+                if changed_card:
+                    results.append(_not_on_the_card(tc))
+                    continue
                 if allow and (tc_id in _unread or (tc_id in _repeat and not _card_named(approval, tc))):
                     # Never run on an answer to a card that did not say it
                     # might repeat an earlier action (its receipts unread now,

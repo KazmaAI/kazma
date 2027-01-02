@@ -4,6 +4,7 @@ readable. A card whose mask covers more than a value says so and can only be den
 from __future__ import annotations
 
 import json
+from importlib import import_module
 from typing import Any
 
 import pytest
@@ -221,6 +222,38 @@ def test_the_chat_app_card_offers_deny_alone_and_a_press_is_refused(worker, monk
         said, recorder = _typed(monkeypatch, "/hitl approve thread~gate-1", card)
         assert said == [NOTE_TEXT["text_missing"][lang]]
         recorder.assert_not_awaited()
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("fault", ["security.approval_args.visible_marks", "security.approval_args.covered_notes",
+    "safety.card_notes.text_missing", "safety.card_notes.note_lines", "safety.card_notes.forget_card_fits",
+    "safety.github_follow.approval_text", "tools.code_exec.jail_note_for_tool"])
+def test_missing_card_text(monkeypatch, caplog, lang, fault):
+    from kazma_ui.hitl_gate_bridge import _deny_only
+
+    card = _card("shell_exec", {"command": "ls"}, lang, also=[("github_follow", {"users": ["ali"]})])
+    card["tools"].append({"name": "x_post", "proposal": {"items": [{"text": "draft"}]}})
+    assert _offers_approve(_prompt(card)) and not _deny_only(card)
+    module, name = fault.rsplit(".", 1)
+    original = getattr(import_module("kazma_core." + module), name)
+    only = {"visible_marks": "draft", "approval_text": "github_follow"}.get(name)
+
+    def broken(*args, **kwargs):
+        if not only or args[0] == only:
+            raise ArithmeticError("private words")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr("kazma_core." + fault, broken)
+    prompt, missing = _prompt(card), NOTE_TEXT["text_missing"][lang]
+    assert missing in prompt["text"] and "hitl approve" not in prompt["text"]
+    assert "hitl:deny:" in str(prompt["markup"]) and "hitl:approve" not in str(prompt["markup"])
+    assert "ArithmeticError" in caplog.text and "private words" not in caplog.text
+    if name in ("text_missing", "covered_notes"):
+        assert _deny_only(card)
+    said, recorder = _typed(monkeypatch, "/hitl approve thread~gate-1", card)
+    assert said == [missing]
+    recorder.assert_not_awaited()
+    assert _typed(monkeypatch, "/hitl deny thread~gate-1", card)[1].await_args.kwargs["decision"] == "denied"
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])

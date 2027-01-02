@@ -2042,6 +2042,8 @@ async def supervisor_node(
         except ImportError:
             pass
 
+        from kazma_core.agent.resilient_chat import Failover, backup_name, backup_shown
+        failover = Failover(turn_llm, routed_model, _failover_clients, _failover_cooldowns, _follow_registry)
         _llm_attempts = 0
         _served_by: list[str] = []  # failover bookkeeping: [model] when a chain model answered
         # ... and the client that answered: the ledger names ITS provider
@@ -2081,21 +2083,17 @@ async def supervisor_node(
                 _reasoning = await chat_reasoning_kwargs(turn_llm)
             for attempt in range(1, cfg["max_attempts"] + 1):
                 try:
-                    saw_turn(memory_route, turn_llm, routed_model)
-                    mark_used(memory_route, {**state, **sharing}.get("local_memory_used", False))
-                    return await invoke_llm_chat(
-                        turn_llm,
-                        messages=with_source_grounding(_llm_messages),
-                        tools=effective_tool_definitions if effective_tool_definitions else None,
-                        model=routed_model,
-                        max_tokens=_call_max_tokens,
-                        **_reasoning,
-                        # S3-2: only the FIRST attempt streams live deltas —
-                        # a retry after partial deltas would re-emit from
-                        # token 0 and paint the duplicated-prefix incident.
-                        emit_deltas=(attempt == 1 and not checking_answer and not checked),
-                        thread_id=str(state.get("thread_id") or ""),
-                    )
+                    with failover.primary_call():
+                        saw_turn(memory_route, turn_llm, routed_model)
+                        mark_used(memory_route, {**state, **sharing}.get("local_memory_used", False))
+                        return await invoke_llm_chat(
+                            turn_llm, messages=with_source_grounding(_llm_messages),
+                            tools=effective_tool_definitions or None,
+                            model=routed_model, max_tokens=_call_max_tokens, **_reasoning,
+                            # Never replay the prefix of a partial answer (S3-2).
+                            emit_deltas=(attempt == 1 and not checking_answer and not checked),
+                            thread_id=str(state.get("thread_id") or ""),
+                        )
                 except retryable_exc as exc:
                     last_exc = exc
                     _llm_attempts = attempt
@@ -2185,48 +2183,17 @@ async def supervisor_node(
             refused = is_content_refused(last_exc)
             if not is_transient and not refused:
                 return None
-            try:
-                from kazma_core.agent.nonstop import get_nonstop_config
-
-                ns = await asyncio.to_thread(get_nonstop_config)
-            except Exception:
-                return None
-            if not ns.failover.enabled or not ns.failover.chain:
-                return None
-            from kazma_core.agent.resilient_chat import backup_name, backup_shown, is_the_primary
-
-            try:
-                from kazma_core.model_registry import get_model_registry
-
-                registry = get_model_registry()
-            except Exception:
-                return None
-            _follow_registry(registry)
-            now = time.monotonic()
-            for fb_model in ns.failover.chain:
-                if not fb_model or fb_model == routed_model:
-                    continue
-                cooled_until = _failover_cooldowns.get(fb_model, 0.0)
-                if now < cooled_until:
-                    logger.info(
-                        "[Failover] %s in cooldown (%.0fs left) — skipping",
-                        fb_model,
-                        cooled_until - now,
-                    )
-                    continue
+            chain, cooldown_seconds, registry = await failover.route()
+            for fb_model in chain:
+                now = time.monotonic()
                 try:
-                    client = _failover_clients.get(fb_model)
-                    if client is None:
-                        client = registry.get_client(fb_model)
-                        _failover_clients[fb_model] = client
+                    client = await failover.candidate(registry, fb_model)
+                    if client is None or (refused and not other_vendor(turn_llm, client)):
+                        continue
                     if sharing["local_memory_mode"] == "open" and not await asyncio.to_thread(
                         may_retry_open, client, state, sharing
                     ):
                         continue
-                    if refused and not other_vendor(turn_llm, client):
-                        continue  # the same filter would refuse it again
-                    if is_the_primary(turn_llm, _primary_model_name(), client, fb_model):
-                        continue  # it is the model that just failed
                     logger.warning(
                         "[Failover] Primary model '%s' %s — "
                         "trying failover model '%s'",
@@ -2274,12 +2241,12 @@ async def supervisor_node(
                     if refused:
                         last_exc.backup_tried = True
                     if not is_content_refused(fb_exc):  # refusing one message is not being down
-                        _failover_cooldowns[fb_model] = now + ns.failover.cooldown_seconds
+                        _failover_cooldowns[fb_model] = now + cooldown_seconds
                     logger.warning(
                         "[Failover] model '%s' also failed: %s (cooldown %.0fs)",
                         fb_model,
                         error_for_log(fb_exc),
-                        ns.failover.cooldown_seconds,
+                        cooldown_seconds,
                     )
             return None
 

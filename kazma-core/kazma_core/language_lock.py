@@ -39,11 +39,45 @@ _QUOTED_MATERIAL = (
 )
 
 
+_CODE_MARK = re.compile(r"`+|^~{3,}", re.MULTILINE)
+_OBJECT = re.compile(r"[/\\_@\d]|\w\.\w")
+_QUOTED = re.compile(r'''"[^"\n]*"|(?<!\w)'[^'\n]*'(?!\w)|«[^«»\n]*»|“[^“”\n]*”''')
+
+
+def _sentence_words(text: str) -> list[str]:
+    """Keep the prose around code, file names, addresses and identifiers."""
+    # Scan delimiter runs once. A lone backtick inside a fence cannot end it, and one
+    # that nothing closes before a fence opens was an ordinary character.
+    pieces = []
+    start, marker = 0, ""
+    for match in _CODE_MARK.finditer(text):
+        fence = len(marker) >= 3
+        if not marker or (not fence and len(match[0]) >= 3):
+            pieces.append(text[start:match.start()])
+            marker, start = match[0], match.end()
+        elif match[0] == marker or (fence and match[0].startswith(marker)):
+            marker, start = "", match.end()
+    if len(marker) < 3:  # An unclosed block continues to the end.
+        pieces.append(text[start:])
+
+    def quoted(match: re.Match[str]) -> str:
+        # A quoted path can contain spaces. Keep ordinary quoted sentences.
+        name = match[0][1:-1]
+        if match.start() == 0 and match.end() == len(match.string):
+            return name
+        return " " if "/" in name or "\\" in name or re.search(r"\w\.\w+$", name) else name
+
+    prose = _QUOTED.sub(quoted, " ".join(pieces).strip())
+    return [w for w in prose.split() if not _OBJECT.search(w) and any(c.isalpha() for c in w)]
+
+
 def language_by_words(text: str) -> str:
     """``'ar'`` or ``'en'`` by which has more words in *text*, Arabic when they
     are even, or ``""`` with no words: "شنو Harbor؟" is an Arabic question,
     however long the name. Handles and links are not words."""
-    words = [word for word in (text or "").split() if not word.startswith("@") and "://" not in word]
+    words = _sentence_words(text or "")
+    if not words:  # Preserve the original vote for a message with no prose.
+        words = [w for w in (text or "").split() if not w.startswith("@") and "://" not in w]
     arabic = sum(bool(_ARABIC_RE.search(word)) for word in words)
     latin = sum(bool(_LATIN_RE.search(word)) and not _ARABIC_RE.search(word) for word in words)
     return "" if not arabic and not latin else "ar" if arabic >= latin else "en"
@@ -58,6 +92,7 @@ def detect_user_language(text: str) -> str:
     t = (text or "").strip()
     if not t:
         return "unknown"
+    t = " ".join(_sentence_words(t)) or t
     ar = len(_ARABIC_RE.findall(t))
     la = len(_LATIN_RE.findall(t))
     if ar == 0 and la == 0:
