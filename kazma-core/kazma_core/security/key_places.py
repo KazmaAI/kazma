@@ -190,22 +190,27 @@ def _places(store: Any, keys: Iterable[str]) -> dict[str, str]:
     return found
 
 
+def _with_keys(names: Iterable[str]) -> list[str]:
+    """Those of the settings *names*, a space's own among them, that name a key or the address of one."""
+    from kazma_core.settings_validation import base_key
+
+    return [name for name in names if (base := base_key(name)) in ENTRIES or base.startswith(_PROFILES) or group_of(base)]
+
+
 def note_saved(store: Any, keys: Iterable[str] | None) -> None:
     """After a save of the settings *keys*: remember where the keys that they name are used."""
     from kazma_core.security.vault import get_vault
-    from kazma_core.settings_validation import base_key
 
-    concerned = [key for key in keys or () if (base := base_key(key)) in ENTRIES or base.startswith(_PROFILES) or group_of(base)]
-
+    concerned = _with_keys(keys or ())
     if concerned and not _FILES_ROWS.get() and (places := _places(store, concerned)) and (vault := get_vault()) is not None:
         vault.note_places(places)
 
 
 def note_at_start(store: Any) -> None:
-    """Once per vault: remember it for the keys that the install already holds."""
+    """Once per vault: remember it for the keys that the install and its spaces already hold.
+    Not while no setting can be read: that would use up the one time."""
     from kazma_core.security.vault import get_vault
 
-    if (vault := get_vault()) is not None:
-        profiles = [key for key in store.get_category("models") if key.startswith(_PROFILES)]
-        keys = [*ENTRIES, *profiles, *(settings[0] for settings, _keys in GROUPS)]
-        vault.note_places(_places(store, keys), at_start=True)
+    names = [name for rows in store.get_all().values() for name in rows]
+    if names and (vault := get_vault()) is not None:
+        vault.note_places(_places(store, _with_keys(names)), at_start=True)

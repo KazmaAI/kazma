@@ -449,7 +449,8 @@ def test_the_chats_key_stays_with_the_address_it_was_typed_for(store):  # noqa: 
 
 
 AMAZON = {"name": "bedrock", "region": "eu-west-1", "aws_access_key_id": "made-up-id", "aws_secret_access_key": "made-up", "enabled": True}
-GOOGLE = {"name": "google", "google_mode": "vertex_ai", "project_id": "my-project-1", "location": "europe-west4", "enabled": True}
+GOOGLE = {"name": "google", "google_mode": "vertex_ai", "project_id": "my-project-1", "location": "europe-west4", "enabled": True,
+          "api_key": "made-up"}
 
 
 @pytest.mark.parametrize("row,place,host", [(AMAZON, {"region": "us-east-1"}, "bedrock-runtime.eu-west-1.amazonaws.com"),
@@ -462,8 +463,19 @@ def test_a_region_comes_back_with_its_keys_and_is_named(store, row, place, host)
     plan = sr.restore(text, store, dry_run=True)["plan"]
     assert {"host": host, "name": name} in plan["messages"] and not plan["refused"]
     assert f"providers.list:{name}" in _restore(store, {"providers.list": [{**held, **place}]})["refused"] and name not in _rows(store)
+    assert not plan["new_computer"]  # its keys are in the vault
     restore(text, store)
-    assert {**_rows(store)[name], "api_key": ""} == {"api_key": "", **held}
+    assert {"api_key": "", **_rows(store)[name]} == {"api_key": "", **held}
+
+
+@pytest.mark.parametrize("row", [AMAZON, GOOGLE])
+def test_a_cloud_row_that_signs_in_with_the_computers_own_credentials_is_added_by_hand(store, monkeypatch, row):  # noqa: F811
+    bare = {key: value for key, value in row.items() if "key" not in key}
+    for known in ({}, {"AWS_ACCESS_KEY_ID": "made-up-id", "AWS_SECRET_ACCESS_KEY": "made-up"}):
+        for name, value in known.items():
+            monkeypatch.setenv(name, value)
+        plan = _restore(store, {"providers.list": [bare]})
+        assert f"providers.list:{row['name']}" in plan["refused"] and not plan["messages"] and row["name"] not in _rows(store)
 
 
 def test_undo_holds_only_the_pointer_and_a_failed_batch_keeps_no_key(store, monkeypatch):  # noqa: F811

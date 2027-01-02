@@ -1030,7 +1030,6 @@ class _Planner:
     def _keys_lead_elsewhere(self, label: str, filled: dict[str, Any], now: dict[str, Any], place: str, ours: frozenset[str]) -> bool:
         """Whether a key of the provider *filled* was typed for another address than *place*."""
         from kazma_core.provider_check import STORED_SECRET_FIELDS
-        from kazma_core.providers import is_vertex_key
 
         names = [name for name in STORED_SECRET_FIELDS if is_vault_ref(filled.get(name))] or ["api_key"]
         slots = {name: f"cfg:{self._reference(label)}.{name}" for name in names}
@@ -1038,11 +1037,8 @@ class _Planner:
                  if self.remembered(slot) or self.vault_has(slot) is not False or self._holds_key(now.get(name))]
         if ours:  # nor does it go to the provider's own
             return not ours.issuperset(filter(None, notes))
-        if notes:
-            return any(note != place for note in notes)
-        # Without a key: a server of this PC, or a cloud row that signs in by itself.
-        vertex_key = is_vertex_key(str(filled.get("preset") or filled.get("name")).lower())
-        return not (url_is_this_pc(filled.get("base_url")) or cloud_host(filled) and not vertex_key)
+        # Without a key only a server of this PC comes back: a cloud row would sign in with the computer's own.
+        return any(note != place for note in notes) if notes else not url_is_this_pc(filled.get("base_url"))
 
     def _settled(self, base: str, label: str, item: dict[str, Any], now: dict[str, Any]) -> dict[str, Any] | None:
         """*now*, the entry held here, as *item* of the file is merged into it: without the keys that do not belong to
