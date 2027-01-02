@@ -156,7 +156,8 @@ def test_the_programs_keep_the_secret_as_their_key(app, monkeypatch, tmp_path: P
             raise AssertionError(f"the deploy check was refused: {got.status_code} {got.text}")
         return _Opened(got)
 
-    monkeypatch.setattr(deploy_live.urllib.request, "urlopen", urlopen)
+    peer = deploy_live.DEV / "kazma-core/kazma_core/security/peer_integrity.py"
+    monkeypatch.setattr(deploy_live._load_by_path("_kazma_peer", peer), "open_server", urlopen)
     status, body = deploy_live.Server(tmp_path).json("GET", "/api/account/second-factor")
     assert status == 200 and body["on"] is True
 

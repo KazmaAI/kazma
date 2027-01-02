@@ -365,7 +365,8 @@ class Server:
             req.add_header("Authorization", f"Bearer {self.token}")
         elif self.secret:
             req.add_header("X-Kazma-Secret", self.secret)
-        return urllib.request.urlopen(req, timeout=timeout)  # noqa: S310 -- loopback, fixed scheme
+        path = DEV / "kazma-core/kazma_core/security/peer_integrity.py"
+        return _load_by_path("_kazma_peer", path).open_server(req, timeout=timeout)
 
     def request(self, method: str, path: str, body: dict | None = None, timeout: float = 30.0):
         try:
