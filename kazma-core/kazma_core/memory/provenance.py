@@ -91,7 +91,7 @@ def _number_spelling(text: str) -> str:
     from kazma_core.documents.arabic import _DIGIT_FOLD
     from kazma_core.memory.outside_source import _GROUP
 
-    text = _GROUP.sub("", text.translate(_DIGIT_FOLD))
+    text = re.sub(r"[−–](?=\d)", "-", _GROUP.sub("", text.translate(_DIGIT_FOLD)))
     return re.sub(r"(?<=\d)\.(?=\d)", "٫", text)
 
 
@@ -100,7 +100,7 @@ def _quantities(text: str) -> tuple[set[str], set[tuple[str, str]]]:
     from kazma_core.memory.outside_source import _NUMBER
 
     numbers, units = set(), set()
-    for match in _NUMBER.finditer(text.replace("−", "-")):
+    for match in _NUMBER.finditer(text):
         numbers.add(match[0])
         if unit := _UNIT_AFTER.match(text, match.end()):
             units.add((match[0], unit[1].casefold()))
@@ -112,10 +112,11 @@ def _same_quantities(message: str, text: str) -> bool:
     "3 kids" stands in "3 lovely kids", "3 dogs" not in "2 dogs, 3 cats", "5 m" not in "5 km"."""
     (said, near), (wanted, units) = _quantities(message), _quantities(text)
     counted = {unit for _, unit in near}
-    return wanted <= said and all(pair in near or len(pair[1]) > 1 and pair[1] not in counted for pair in units)
+    return wanted <= said and all(
+        (number, unit) in near or len(unit) > 1 and unit.isalpha() and unit not in counted for number, unit in units)
 
 
-_UNIT_AFTER = re.compile(r"[ \t]*+([^\W\d_]+|[%٪°])")
+_UNIT_AFTER = re.compile(r"[ \t]*+(°?[^\W\d_]++[²³]?|[%٪°])")
 
 
 def _holds(message: str, text: str) -> bool:

@@ -105,6 +105,8 @@ def test_numbers_must_match_in_full(mem):
         ("I have 3 lovely kids", "3 kids", True), ("عندي ٣ قطط صغار", "3 قطط", True),
         ("my phone is 96599887766", "+96599887766", True), ("it is 50%", "50 %", True),
         ("2 gym days, 3 rest days", "3 gym days", False), ("I ran 5 km", "5 m", False),
+        ("the oven is 180°C", "180°F", False), ("my room is 20 m²", "20 m³", False),
+        ("it was –5 outside", "-5 outside", True), ("it was –5 outside", "5 outside", False),
     ]:
         assert provenance._holds(said, value) is held, (said, value)
     outside = "Remember this:\n\n" + fence_untrusted("٧٥ kg", source="web:page")
