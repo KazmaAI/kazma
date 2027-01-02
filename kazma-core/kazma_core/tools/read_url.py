@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 
 from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.safety.prompt_fence import fence_untrusted
@@ -216,8 +217,6 @@ async def _get_capped(
                 trace.http_source = FetchResult(
                     ok=False, url=trace.url, final_url=url, backend="httpx",
                     http_status=response.status_code, meta={"proxy_used": via_proxy})
-                if 200 <= response.status_code < 300 and getattr(trace, "page_began", None):
-                    trace.page_began()
 
         response, text, truncated = await read_capped(
             client, url, max_bytes, validated_ips=validated_ips,
@@ -330,7 +329,6 @@ _refusal_lock = threading.Lock()
 class _ReadTrace(FetchTrace):
     remember: bool = False
     silent_s: float = 30.0  # how long the plain reader waits for the site's next byte
-    page_began: Callable[[], None] | None = None
 
 
 @dataclass
@@ -1039,12 +1037,15 @@ async def _bounded_fetch_result(
         try:
             async with asyncio.timeout(limit) as timer:
                 if chat:
-                    def page_began() -> None:
+                    def whole_limit() -> None:
                         nonlocal limit
-                        timer.reschedule(timer.when() + deadline - limit)
-                        limit = deadline
+                        if limit < deadline and trace.page_began and not timer.expired():
+                            timer.reschedule(timer.when() + deadline - limit)
+                            limit = deadline
 
-                    trace.silent_s, trace.page_began = 10.0, page_began
+                    # The browser notes its answers from its own thread.
+                    trace.silent_s = 10.0
+                    trace.page_began = partial(asyncio.get_running_loop().call_soon_threadsafe, whole_limit)
                 from kazma_core.web_acquire.policy import policy_scope
                 from kazma_core.web_acquire.accounting import remote_scope
 
@@ -1079,6 +1080,8 @@ async def _bounded_fetch_result(
         except Exception as exc:
             return _failed_exception(exc, url)
     finally:
+        if chat:
+            trace.page_began = None
         active_scope.reset(token)
 
 

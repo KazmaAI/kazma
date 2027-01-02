@@ -6,6 +6,7 @@ import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from kazma_core.playwright_loop import run_in_browser_loop
@@ -69,7 +70,8 @@ async def test_chat_deadline_joins_the_render(ladder, monkeypatch, configured, l
     owner.context = SimpleNamespace(new_page=AsyncMock(return_value=page))
     monkeypatch.setattr(owner, "_start_impl", AsyncMock())
     monkeypatch.setattr(browser, "BrowserNetwork", lambda *a, **kw: broker)
-    monkeypatch.setattr(ru, "asyncio", SimpleNamespace(timeout=timeout, to_thread=asyncio.to_thread))
+    monkeypatch.setattr(ru, "asyncio", SimpleNamespace(
+        timeout=timeout, to_thread=asyncio.to_thread, get_running_loop=asyncio.get_running_loop))
 
     async def render(url):
         await run_in_browser_loop(browser._render_once(owner, url, challenge=None, profile="generic"))
@@ -87,9 +89,10 @@ async def test_chat_deadline_joins_the_render(ladder, monkeypatch, configured, l
     assert "again now" in answer and "الآن" in answer
 
 
+@pytest.mark.parametrize("reader", ["plain", "browser"])
 @pytest.mark.parametrize("purpose,status,whole,silent", [
     ("chat", 403, 30, 10), ("chat", 200, 90, 10), ("research", 403, 90, 30)])
-async def test_only_a_silent_site_gets_the_short_limit(ladder, monkeypatch, purpose, status, whole, silent):
+async def test_only_a_silent_site_gets_the_short_limit(ladder, monkeypatch, purpose, status, whole, silent, reader):
     """A page that has begun to arrive keeps the whole limit, and a plain
     reader left hanging leaves the browser its turn."""
     from kazma_core.proxy import client
@@ -105,15 +108,30 @@ async def test_only_a_silent_site_gets_the_short_limit(ladder, monkeypatch, purp
     async def answers(*args, observe_response, **kwargs):
         found = page(status, '{"a":1}', **{"content-type": "application/json"})
         observe_response(found[0])
-        began, timer = timers[0]
-        ends.append(timer.when() - began)
+        await limits()
         return found
 
+    async def limits():
+        await asyncio.sleep(0)
+        began, timer = timers[0]
+        ends.append(timer.when() - began)
+
+    async def renders(url):
+        async def document():  # the browser works in its own loop, in another thread
+            with ru.AttemptSpan("httpx", url) as attempt:
+                attempt.response(status, final_url=url)
+
+        await run_in_browser_loop(document())
+        await limits()
+
     ends: list[float] = []
-    ladder[0].side_effect = answers
-    monkeypatch.setattr(ru, "asyncio", SimpleNamespace(timeout=timeout, to_thread=asyncio.to_thread))
+    ladder[0].side_effect = answers if reader == "plain" else httpx.ReadTimeout("silent")
+    if reader == "browser":
+        ladder[1].side_effect = renders
+    monkeypatch.setattr(ru, "asyncio", SimpleNamespace(
+        timeout=timeout, to_thread=asyncio.to_thread, get_running_loop=asyncio.get_running_loop))
     await ru.fetch_result(SITE + "begun", purpose=purpose)
-    assert ends == [pytest.approx(whole, abs=1)]
+    assert ends[0] == pytest.approx(whole, abs=1)
     assert client.get_scraping_client.call_args.kwargs["timeout"] == silent
 
 
