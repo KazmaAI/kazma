@@ -71,7 +71,7 @@ def test_titles():
 def test_other_outputs(kind, tmp_path, monkeypatch):
     monkeypatch.setattr("kazma_core.workspace.binding.resolve_active_root", lambda: tmp_path)
     monkeypatch.setattr(research, "_get_ws_root", lambda: tmp_path)
-    monkeypatch.setattr("kazma_core.paths.data_dir", lambda: tmp_path)
+    monkeypatch.setattr("kazma_core.paths.data_dir", lambda **_: tmp_path)
     monkeypatch.setattr(problem_report, "time", NS(strftime=lambda _: "now"))
     old = tmp_path / "downloads/images/بحر.png.partial"
     old.parent.mkdir(parents=True)
