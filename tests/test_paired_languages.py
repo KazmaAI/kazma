@@ -2507,6 +2507,8 @@ DECLARED: dict[str, str] = {
     "kazma-ui/kazma_ui/app.py": "First sign-in instructions in both languages together.",
     M + "tools/code_exec.py": "Docker approval wording only, selected by card language. Both translations "
                               "are checked in tests/test_file_work_preflight.py.",
+    M + "tools/read_url.py": "why a page could not be read, both languages in each message; tests/test_web_away.py",
+    M + "tools/web_search.py": "why a search has no results, both languages in each message; tests/test_web_away.py",
     M + "guide/answers.py": "the Arabic comma that joins a list of values inside an Arabic answer, beside the "
                             "English comma; the answer's language comes from answer_language, never from "
                             "reading Arabic text; tests/test_guide_checks.py",
