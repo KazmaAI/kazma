@@ -104,7 +104,9 @@ def _size(held: Any) -> int:
 
 
 def _hides(payload: dict[str, Any]) -> bool:
-    """Whether a secret of a call of this card is hidden, in the text above it too. Blocking."""
+    """Whether a secret of a call or a draft of this card is hidden, in the text above it too. Blocking."""
+    if any(isinstance(note, dict) and note.get("code") == "hidden_parts" for note in payload.get("card_notes") or ()):
+        return True  # counted when the card was made: a draft's secrets are hidden only then
     calls = [(name, call.get("args") or call.get("arguments") or {}) for name, call, _room in hitl._card_calls(payload)]
     return any(hitl.redact_arguments(name, args) != args for name, args in calls)
 
@@ -223,10 +225,10 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
                     why = why if parts else say_key("gateway.hitl.whole_file_refused", lang)
                     outcome = await _all_arrived(manager, parts) if parts else outcome
             if parts and outcome == "sent":
+                hides = await asyncio.to_thread(_hides, payload)  # before the note: a card that fails here is Deny only
                 _keep(_PART_IDS, gate, ids)  # with the note: of the last time the chat was shown all of it
                 if not part_was_lost(manager, payload) and await asyncio.to_thread(
                         was_shown, payload, target_id, ctx, keep=True):
-                    hides = await asyncio.to_thread(_hides, payload)
                     above = say_key("gateway.hitl.whole_above_hidden" if hides else "gateway.hitl.whole_above", lang, mark=mark)
         except Exception as exc:  # noqa: BLE001 -- a card that does not come cannot be answered
             logger.warning("[HITL] the whole text of a long command was not sent: %s", type(exc).__name__)

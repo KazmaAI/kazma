@@ -15,6 +15,7 @@ from kazma_ui.hitl_gate_bridge import gate_pending_from_payload
 from langgraph.checkpoint.memory import InMemorySaver
 
 from kazma_core.safety import hitl_gates
+from kazma_core.security.approval_args import mask_notes
 from kazma_gateway.adapters.platform_callbacks import parse_callback_data
 from kazma_gateway.adapters.whatsapp_parse import WaStatus
 from kazma_gateway.agent_handler import whole_command
@@ -251,6 +252,24 @@ def test_a_cut_card_nobody_can_judge_is_only_denied(chat, monkeypatch, trouble):
     bodies, _ident, pressed = chat.card("telegram", LATE)
     assert (len(bodies), _says("telegram", bodies, "command_cut"), [b.split(":")[1] for b in pressed]) == (1, True, ["deny"])
     assert hitl_gates.gate_for("gate-1").state == "pending"
+
+
+def test_a_card_that_offers_only_deny_takes_no_typed_approve(chat, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(whole_command, "_hides", Mock(side_effect=ValueError("x")))
+    _bodies, ident, pressed = chat.card("telegram", LATE)
+    assert [b.split(":")[1] for b in pressed] == ["deny"]
+    assert _says("telegram", asyncio.run(chat.say("telegram", f"/hitl approve {ident}", LATE)), "command_cut_refused")
+    assert hitl_gates.gate_for("gate-1").state == "pending"
+
+
+@pytest.mark.parametrize("length", [1_500, 5_000])
+def test_the_card_says_that_a_secret_of_the_draft_above_is_hidden(chat, files, length):  # noqa: F811
+    card = {**_post("password=apple1 " + "word " * length), "card_lang": "ar"}
+    card["card_notes"] = mask_notes(card)
+    bodies, _ident, _pressed = chat.card("telegram", card)
+    assert [_says("telegram", bodies, key) for key in ("whole_above_hidden", "whole_above")] == [True, False]
+    assert _says("telegram", bodies, "whole_file_hidden") is bool(files.sent) is (length == 5_000)
+    assert "apple1" not in "".join(map(str, bodies)) and b"apple1" not in b"".join(files.sent)
 
 
 @pytest.mark.parametrize("calls", [[{"command": "x" * (200 * 1024 + 1)}], [{"data": ["x" * 60_000, {"y": "y" * 60_000}]}] * 2])
