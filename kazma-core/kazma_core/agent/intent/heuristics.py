@@ -14,7 +14,7 @@ from kazma_core.agent.intent.types import (
 from kazma_core.documents.arabic import fold_for_search
 from kazma_core.memory.query_terms import closed_word, closed_words_apart
 
-__all__ = ["detect_acts", "has_several_asks", "order_kind", "unquoted_request"]
+__all__ = ["detect_acts", "has_doing_order", "has_several_asks", "only_reads", "unquoted_request"]
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +121,7 @@ _DOES = re.compile(r"(?:send|e?mail|save|write|edit|fix|correct|rewrite|delete|r
                    r"|create|make|add|book|buy|order|call|close|clean|unzip|convert|turn|draft|forward|reply|set|install)\b"
                    r"|و?ت?(?:ا?رسل|دز|طرش|ا?بعث|ا?حفظ|عدل|صحح|ا?طبع|ا?مسح|ا?حذف|ا?نسخ|ا?نقل|ا?رفع|نزل|حمل|ا?كتب|سو|ا?عمل|ا?ضي?ف|ا?حجز|ا?شتر|ا?تصل|كلم|حول|قفل|سكر|شغل|ا?نشر|حط|غير"
                    r"|خل|ا?جعل|ا?عط|ركب|شارك|ا?نشي|ا?صنع|جهز|حضر|ا?ضبط|صدر|نفذ|ارشف|رتب|نظم|فعل|وزع|ضع|حدث|ارسم|ثبت|امنح"
-                   r"|ذكرني|نبهني|فكرني|نسق|سجل|خزن|وثق|اعد|سلم|صمم|انجز|ابعت|ارفق|بدل|استبدل|انشا|اعيد|انزل|اطلق)")
+                   r"|ذكرني|نبهني|فكرني|رد|جاوب|ا?غلق|ا?قفل|ا?صلح|ا?دمج|ا?لغ|ا?عتمد|قدم|شيل|سدد|ا?دفع|نسق|سجل|خزن|وثق|اعد|سلم|صمم|انجز|ابعت|ارفق|بدل|استبدل|انشا|اعيد|انزل|اطلق)")
 _START_ORDER = re.compile(r"^(?:(?:can|could|would|will) you )?(?:(?:please|kindly|ممكن|لو سمحتي?|من فضلك) )?")
 _TIME_QUESTION = re.compile(r"^(?:what|who|when|where|which|how|why|did|was|were|had|has|is|are|do (?:you|they|we|i)"
                             r"|و?(?:ما|ماذا|من|منو|هل|اين|وين|متي|كيف|ليش|لماذا|شنو|وش|شصار|شلون|ايش))\b")
@@ -314,7 +314,8 @@ _JOINED_FORMS = {
     verb + ending + obj
     for verb in _AR_ALSO_TOLD.union(_AR_VERBS, (
         "اقرا اقري افتح لخص ترجم اشرح راجع دقق صحح اطبع حدث عدل نزل ارفع قفل سكر اختصر حمل افحص جاوب "
-        "اجعل ركب شارك انشر اضف اضيف ابعث احجز اشتر اتصل كلم ثبت امنح نسق سجل خزن وثق سلم صمم ابعت ارفق بدل استبدل انشا انزل"
+        "اجعل ركب شارك انشر اضف اضيف ابعث احجز اشتر اتصل كلم ثبت امنح نسق سجل خزن وثق سلم صمم ابعت ارفق بدل استبدل انشا انزل "
+        "رد اغلق اقفل صلح ادمج الغ اعتمد قدم شيل سدد ادفع"
     ).split())
     for ending in ("", "ي", "وا", "و", "ا", "ن")
     for obj in ("", "ه", "ها", "هم", "هما", "هن", "ني", "نا", "لي", "له", "لها", "لهم")
@@ -706,14 +707,25 @@ def _has_document_attachment(attachments: list[dict] | None) -> tuple[bool, str]
     return False, ""
 
 
-def order_kind(body: str) -> str:
-    """"does" when the person orders an action, "looks" when they only order a reading, "" for no order."""
-    kind = ""
+#: The openings of a part that asks for a reading or an answer in the chat, and of one that asks for nothing.
+_POLITE = r"لو سمحت(?:ي|وا?)?|من فضلكم?|رجاءا?|فضلا|شكرا|فقط|طيب|تمام|هلا|مرحبا|يا|كاظمه|kazma|الان|الحين|اليوم"
+_READS = re.compile(rf"(?:(?:{_POLITE}|ابيك|ابغاك|اريدك|ممكن|تقدر) )*+(?:"
+                    + _LOOKS.pattern + r"|ت?(?:حلل|لخص|ا?شرح|قارن|ترجم|قيم|قول|وضح|فسر|تاكد|تحقق|ا?نظر|خبرني|ا?ذكر لي)"
+                    r"|خذ(?:ي|وا)? (?:نظره|فكره)|(?:ابي|ابغي|اريد) (?:راي|ملاحظ|ملخص|شرح))")
+_ASKS_NOTHING = re.compile(rf"(?:(?:{_POLITE})\b ?)*|لا ت(?!نس)\w+.*")
+
+
+def only_reads(rest: str) -> bool:
+    """Whether every part of *rest* asks for a reading, or for nothing. An unknown word is an action."""
+    return all(_ASKS_NOTHING.fullmatch(part) or _READS.match(part) for part in (
+        found.strip().removeprefix("و") for found in re.split(r"[^\w\s]|\s(?=و)|\b(?:ثم|بعدين|بس|لكن)\b", rest)))
+
+
+def has_doing_order(body: str) -> bool:
+    """A separate action makes "don't change anything" a condition on that action."""
     for match in re.finditer(r"\w+", body):
         word = match[0]
         if not _DOES.match(word) or _LOOKS.match(body, match.start()):
-            # "طلع لي" can mean find it or make it: no clear reading.
-            kind = kind or ("looks" if _order(word)[1] and "طلع" not in word else "")
             continue
         front = _PART.split(_SENTENCE.split(body[max(0, match.start() - 80):match.start()])[-1])[-1]
         joined, order = _order(word)
@@ -726,8 +738,8 @@ def order_kind(body: str) -> str:
             if word in _AR_ALSO_A_THING and before.isalpha() and not (_ASKS.search(front) or _FILLER.fullmatch(before)):
                 continue
         if order or (word.startswith("ت") and _ASKS.search(front)):
-            return "does"
-    return kind
+            return True
+    return False
 
 
 def unquoted_request(text: str, *, newline: str) -> str:

@@ -1036,16 +1036,21 @@ def _has_global_audit_instruction(text: str, full_message: str | None = None) ->
     message = text if full_message is None else full_message
     if message.isascii():
         return False
-    from kazma_core.agent.intent.heuristics import order_kind, unquoted_request
+    from kazma_core.agent.intent.heuristics import has_doing_order, only_reads, unquoted_request
 
     words = unquoted_request(message, newline="؛")
+    rest = _AR_AUDIT_ONLY_RE.sub(" ", words)
+    acts, reads = has_doing_order(rest), only_reads(rest)
     for match in _AR_AUDIT_ONLY_RE.finditer(words):
         if _AUDIT_EXAMPLE.search(words[max(0, match.start() - 80):match.start()]):
             continue
-        asked = order_kind(_AR_AUDIT_ONLY_RE.sub(" ", words))
-        # "A file, read only" describes the file, unless the person asks for a reading or says just that.
-        alone = words[:match.start()].rstrip()[-1:] in ("", *"،,.:؛;!?؟…")
-        return asked != "does" and bool(match["only"] or match["told"] or asked or alone)
+        # "Don't change anything" holds beside all but an action. "Without changes" and "read only" can also
+        # describe a thing or an action: they hold only when the whole message asks for a reading.
+        if match["only"] or match["told"]:
+            if not acts:
+                return True
+        elif reads and words[match.end():].lstrip()[:1] not in ("؟", "?"):
+            return True
     return False
 
 # MCP tools that write/exec — blocked under audit_only.
