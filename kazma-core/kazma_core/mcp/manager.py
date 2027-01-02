@@ -50,7 +50,7 @@ import threading
 import time
 from collections import OrderedDict, defaultdict
 from concurrent.futures import Future
-from contextlib import contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -61,7 +61,7 @@ from kazma_core import shutdown
 from kazma_core.background import spawn_background
 from kazma_core.bounded_cancel import cancel_all_and_wait, wait_then_cancel
 from kazma_core.chaos import InjectionTarget, chaos_injection
-from kazma_core.errors import redact_secrets
+from kazma_core.errors import described_error, redact_secrets
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.mcp.command_key import CommandKeyRequired, checked_command
 from kazma_core.mcp.child_env import MCP_CHILD_ENV_ALLOWLIST, mcp_child_env
@@ -640,7 +640,20 @@ class MCPBridgeError(Exception):
 
 
 class _NotSent(MCPBridgeError):
-    """The server was saved anew or ended while this request waited for its turn: none of it left Kazma."""
+    """The call ended before it could be dispatched."""
+
+
+class _ReplyLimit(MCPBridgeError):
+    """Kazma's own explanation of a missing answer, safe to include in a receipt."""
+
+
+def _message_limit() -> int:
+    """Use the stdio frame budget for a complete HTTP reply too."""
+    try:
+        limit = int(os.environ.get("KAZMA_MCP_STDIO_LIMIT", ""))
+    except ValueError:
+        limit = 16 * 1024 * 1024
+    return max(256 * 1024, min(limit, 64 * 1024 * 1024))
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -695,6 +708,36 @@ class MCPServerHandle:
     # in_flight also includes path checks that have yet to send anything.
     sending: int = 0
     drained: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@asynccontextmanager
+async def _http_deadline(handle: MCPServerHandle, *, serialize: bool = False):
+    """As on stdio, progress notifications do not renew the request's time."""
+    seconds = handle.timeout
+    waiting = serialize
+    try:
+        async with asyncio.timeout(seconds), (handle.read_lock if serialize else nullcontext()):
+            waiting = False
+            yield
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        if waiting:
+            raise _NotSent(f"server '{handle.name}' was busy with another call for {seconds:g}s") from exc
+        raise _ReplyLimit(f"MCP server '{handle.name}' timed out after {seconds:g}s.") from exc
+
+
+async def _post(handle: MCPServerHandle, url: str, raw: str, headers: dict[str, str]) -> tuple[httpx.Response, str]:
+    """Count decoded bytes as they arrive, including on errors and lengthless streams."""
+    if handle.http is None:
+        client = "SSE" if handle.transport == "sse" else "Streamable HTTP"
+        raise MCPBridgeError(f"{client} client '{handle.name}' not initialized")
+    limit = _message_limit()
+    body = bytearray()
+    async with handle.http.stream("POST", url, content=raw, headers=headers) as response:
+        async for part in response.aiter_bytes():
+            if len(body) + len(part) > limit:
+                raise _ReplyLimit(f"The response from MCP server '{handle.name}' is too large (limit {limit} bytes).")
+            body.extend(part)
+        return response, body.decode(response.encoding or "utf-8", errors="replace")
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1868,6 +1911,12 @@ class AsyncMCPManager:
             return {"content": f"Nothing was sent to MCP server '{server_name}': {exc}. "
                                "Call the tool again if it is still needed.",
                     "is_error": True, "refused": True, "not_run": True}
+        except _ReplyLimit as exc:
+            # Only our own limit message may become the reason in an unknown-outcome answer.
+            cause = TimeoutError() if isinstance(exc.__cause__, (TimeoutError, httpx.TimeoutException)) else exc
+            reason = described_error(await self._failure(handle, exc), cause, level=logging.WARNING)
+            return {"content": f"MCP error:{_servers_words(reason, server_name, raw_tool_name)}",
+                    "safe_error": reason, "is_error": True, "outcome": "hard"}
         except MCPBridgeError as exc:
             duration_ms = (time.monotonic() - start) * 1000
             said = await self._failure(handle, exc)
@@ -2051,13 +2100,7 @@ class AsyncMCPManager:
         # JSON line. asyncio's default StreamReader limit is 64 KiB, which
         # raises: "Separator is not found, and chunk exceed the limit" and
         # poisons the pipe for all later calls. Raise the limit for MCP only.
-        try:
-            stdio_limit = int(
-                (os.environ.get("KAZMA_MCP_STDIO_LIMIT") or str(16 * 1024 * 1024)).strip()
-            )
-        except ValueError:
-            stdio_limit = 16 * 1024 * 1024
-        stdio_limit = max(256 * 1024, min(stdio_limit, 64 * 1024 * 1024))  # 256 KiB–64 MiB
+        stdio_limit = _message_limit()
 
         try:
             # Windows fix: asyncio.create_subprocess_exec does NOT resolve
@@ -2242,7 +2285,7 @@ class AsyncMCPManager:
         try:
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            async with asyncio.timeout(timeout):  # the whole answer, not each read of it
+            async with _http_deadline(handle):
                 await self._send(handle, "initialize", client_initialize_params("2024-11-05"))
                 await self._notify(handle, "notifications/initialized", {})
         except Exception as exc:
@@ -2252,8 +2295,7 @@ class AsyncMCPManager:
         try:
             # Discovering tools is part of connection setup.  Close the HTTP
             # pool on a malformed/erroring tools/list response.
-            async with asyncio.timeout(timeout):
-                result = await self._send(handle, "tools/list", {})
+            result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
@@ -2422,8 +2464,7 @@ class AsyncMCPManager:
                     f"Server '{handle.name}' is not reading stdin (write timeout)"
                 )
         elif handle.transport == "sse" and handle.http is not None:
-            await handle.http.post(request_address(handle.url, "/notifications"), content=raw,
-                                   headers={"Content-Type": "application/json"})
+            await _post(handle, request_address(handle.url, "/notifications"), raw, {"Content-Type": "application/json"})
         elif handle.transport == "streamable_http" and handle.http is not None:
             # Streamable HTTP accepts notifications as POSTs that expect no
             # JSON-RPC result (HTTP 202). Best-effort.
@@ -2432,7 +2473,7 @@ class AsyncMCPManager:
                 headers["Mcp-Session-Id"] = handle.session_id
             try:
                 async with asyncio.timeout(handle.timeout):  # some servers hold this answer open
-                    await handle.http.post(handle.url, content=raw, headers=headers)
+                    await _post(handle, handle.url, raw, headers)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[MCP] streamable_http notify failed for '%s': %s", handle.name,
                              await self._failure(handle, exc))
@@ -2503,24 +2544,20 @@ class AsyncMCPManager:
 
     async def _send_sse(self, handle: MCPServerHandle, raw: str) -> Any:
         """Send a JSON-RPC message over SSE and read the response."""
-        if handle.http is None:
-            raise MCPBridgeError(f"SSE client '{handle.name}' not initialized")
-
+        body = ""
         try:
-            resp = await handle.http.post(
-                request_address(handle.url, "/jsonrpc"),
-                content=raw,
-                headers={"Content-Type": "application/json"},
-            )
+            async with _http_deadline(handle):
+                resp, body = await _post(handle, request_address(handle.url, "/jsonrpc"), raw,
+                                         {"Content-Type": "application/json"})
             resp.raise_for_status()
-            return _jsonrpc_parse(resp.text)
+            return _jsonrpc_parse(body)
         except httpx.HTTPError as exc:
             if isinstance(exc, _LOST_CONNECTION):
                 handle.connected = False
             detail = ""
             if isinstance(exc, httpx.HTTPStatusError):
                 try:
-                    detail = handle.mask.text(exc.response.text).strip().replace("\n", " ")[:400]
+                    detail = handle.mask.text(body).strip().replace("\n", " ")[:400]
                 except Exception:
                     pass
             suffix = f" — response: {detail}" if detail else ""
@@ -2591,8 +2628,7 @@ class AsyncMCPManager:
         try:
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            async with asyncio.timeout(timeout):  # the whole answer, not each read of it
-                await self._send(handle, "initialize", client_initialize_params("2025-03-26"))
+            await self._send(handle, "initialize", client_initialize_params("2025-03-26"))
             await self._notify(handle, "notifications/initialized", {})
         except Exception as exc:
             # MCP OAuth discovery: when the server answers 401 with a Bearer
@@ -2610,8 +2646,7 @@ class AsyncMCPManager:
             raise MCPBridgeError(f"Handshake failed for '{name}': {handle.mask.text(_why(exc))}") from None
 
         try:
-            async with asyncio.timeout(timeout):
-                result = await self._send(handle, "tools/list", {})
+            result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
@@ -2637,20 +2672,17 @@ class AsyncMCPManager:
         frames until the JSON-RPC result) or a plain JSON body. Captures and
         stores the ``Mcp-Session-Id`` header for subsequent requests.
         """
-        if handle.http is None:
-            raise MCPBridgeError(f"Streamable HTTP client '{handle.name}' not initialized")
-
         headers = {"Content-Type": "application/json"}
         if handle.session_id:
             headers["Mcp-Session-Id"] = handle.session_id
 
-        async with handle.read_lock:
-            resp = await handle.http.post(handle.url, content=raw, headers=headers)
+        async with _http_deadline(handle, serialize=True):
+            resp, body = await _post(handle, handle.url, raw, headers)
             # While connecting only: a tool call is never sent a second time.
             if initializing and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
-                again = await handle.http.post(other, content=raw, headers=headers)
+                again, other_body = await _post(handle, other, raw, headers)
                 if not not_here(again):
-                    handle.url, resp = other, again
+                    handle.url, resp, body = other, again, other_body
             # Persist the session id once we see it.
             sid = resp.headers.get("mcp-session-id")
             if sid and not handle.session_id:
@@ -2661,9 +2693,9 @@ class AsyncMCPManager:
 
             ctype = (resp.headers.get("content-type") or "").lower()
             if "text/event-stream" in ctype:
-                return self._parse_sse_stream(resp.text, handle)
+                return self._parse_sse_stream(body, handle)
             # Plain JSON response.
-            return _jsonrpc_parse(resp.text)
+            return _jsonrpc_parse(body)
 
     @staticmethod
     def _parse_sse_stream(body: str, handle: MCPServerHandle) -> Any:
