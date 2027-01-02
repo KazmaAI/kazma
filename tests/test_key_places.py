@@ -168,8 +168,21 @@ def test_at_a_start_a_spaces_older_keys_get_their_address_too(store, monkeypatch
     with monkeypatch.context() as away:
         away.setattr(store, "get_all", lambda: {})
         key_places.note_at_start(store)  # the settings can't be read now: the next start does it
-    key_places.note_at_start(store)
+    with monkeypatch.context() as half:
+        half.setattr(store, "_stored_raw", lambda _key: None)  # one reading decides, not a second one that may fail
+        key_places.note_at_start(store)
     assert dict(store.vault._conn.execute("SELECT key, value FROM vault_meta WHERE key LIKE 'place:%'")) == notes
+
+
+def test_a_key_that_moves_into_the_vault_at_a_later_start_gets_its_address(store):
+    _save(store, _provider())
+    store.vault._conn.execute("DELETE FROM vault_meta WHERE key LIKE 'place:%'")
+    key = store.vault._conn.execute("UPDATE secrets SET name = 'not yet' WHERE name = ?", (PROVIDER,)).rowcount
+    key_places.note_at_start(store, last=False)  # a key is still in the settings as plain text
+    assert key == 1 and store.vault.place_of(PROVIDER) == ""
+    store.vault._conn.execute("UPDATE secrets SET name = ? WHERE name = 'not yet'", (PROVIDER,))
+    key_places.note_at_start(store)
+    assert store.vault.place_of(PROVIDER) == _place()
 
 
 def test_it_is_a_digest_and_travels_with_the_vault(store, tmp_path):

@@ -83,7 +83,7 @@ from kazma_core.security.key_places import ENTRIES, GROUPS, entry_place, group_p
 from kazma_core.security.url_credentials import display_address, mask_url_credentials, same_address, url_has_credentials
 from kazma_core.settings_shown import plain, spelled
 from kazma_core.settings_names import FREE, READ, WHOLE, takes_free_names
-from kazma_core.settings_places import VaultUnreadable, at_its_mail_service, built_in, cloud_host, open_vault, own_places, remembered, shown_address
+from kazma_core.settings_places import VaultUnreadable, at_its_mail_service, built_in, open_vault, own_places, remembered, shown_address, signs_in_as_this_computer
 from kazma_core.settings_validation import OFFSITE_NEW_SERVER, SettingRejected, base_key, check_offsite_server, validate_setting
 from kazma_core.url_utils import url_is_this_pc
 
@@ -1037,7 +1037,9 @@ class _Planner:
                  if self.remembered(slot) or self.vault_has(slot) is not False or self._holds_key(now.get(name))]
         if ours:  # nor does it go to the provider's own
             return not ours.issuperset(filter(None, notes))
-        # Without a key only a server of this PC comes back: a cloud row would sign in with the computer's own.
+        if signs_in_as_this_computer(filled, self.vault_has(f"cfg:{self._reference(label)}.api_key") is True):
+            return True
+        # Without a key only a server of this PC comes back.
         return any(note != place for note in notes) if notes else not url_is_this_pc(filled.get("base_url"))
 
     def _settled(self, base: str, label: str, item: dict[str, Any], now: dict[str, Any]) -> dict[str, Any] | None:
@@ -1404,7 +1406,7 @@ def _destinations(plan: RestorePlan, effective: dict[str, Any]) -> None:
     """Report accepted chat addresses, including a row selected through a model reference."""
     from urllib.parse import urlsplit
 
-    from kazma_core.providers import get_base_url
+    from kazma_core.providers import get_base_url, is_vertex_key, vertex_key_base_url
 
     for key, value, _ in plan.waiting:
         base = base_key(key)
@@ -1428,7 +1430,10 @@ def _destinations(plan: RestorePlan, effective: dict[str, Any]) -> None:
             place, old = entry_place("providers.list", row), here.get(name)
             if built_in(row, place) or isinstance(old, dict) and entry_place("providers.list", old) == place:
                 continue
-            url = cloud_host(row) or str(row.get("base_url") or get_base_url(str(row.get("preset") or row.get("provider") or name).lower()))
+            preset = str(row.get("preset") or row.get("provider") or name).lower()
+            url = str(row.get("base_url") or get_base_url(preset))
+            if is_vertex_key(preset):
+                url = vertex_key_base_url(str(row.get("project_id") or ""), str(row.get("location") or ""))
             if url:
                 try:
                     host = urlsplit(url if "://" in url else "//" + url).hostname

@@ -163,12 +163,11 @@ def _entries(key: str, stored: Any) -> list[tuple[str, dict[str, Any]]]:
             if isinstance(entry, dict) and (name := _text(entry.get(ENTRIES[key])))]
 
 
-def _places(store: Any, keys: Iterable[str]) -> dict[str, str]:
-    """Each vault name that the settings *keys* refer to, and its address now."""
+def _places(store: Any, keys: Iterable[str], raw: Callable[[str], Any]) -> dict[str, str]:
+    """Each vault name that the settings *keys* refer to, and its address now; *raw* answers a setting as it is stored."""
     from kazma_core.settings_validation import base_key
 
     found: dict[str, str] = {}
-    raw = store._stored_raw
 
     def read(name: str) -> Any:
         return store.get(name) if (value := raw(name)) is None else value
@@ -202,15 +201,15 @@ def note_saved(store: Any, keys: Iterable[str] | None) -> None:
     from kazma_core.security.vault import get_vault
 
     concerned = _with_keys(keys or ())
-    if concerned and not _FILES_ROWS.get() and (places := _places(store, concerned)) and (vault := get_vault()) is not None:
+    if concerned and not _FILES_ROWS.get() and (places := _places(store, concerned, store._stored_raw)) and (vault := get_vault()) is not None:
         vault.note_places(places)
 
 
-def note_at_start(store: Any) -> None:
+def note_at_start(store: Any, *, last: bool = True) -> None:
     """Once per vault: remember it for the keys that the install and its spaces already hold.
-    Not while no setting can be read: that would use up the one time."""
+    Again at the next start when no setting could be read, or when this isn't the *last* time: a key is not in the vault yet."""
     from kazma_core.security.vault import get_vault
 
-    names = [name for rows in store.get_all().values() for name in rows]
-    if names and (vault := get_vault()) is not None:
-        vault.note_places(_places(store, _with_keys(names)), at_start=True)
+    held = {name: value for rows in store.get_all().values() for name, value in rows.items()}
+    if held and (vault := get_vault()) is not None:
+        vault.note_places(_places(store, _with_keys(held), held.get), at_start=True, last=last)

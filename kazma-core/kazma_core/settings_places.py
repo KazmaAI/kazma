@@ -6,7 +6,6 @@ import re
 import sqlite3
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlsplit
 
 from kazma_core.security.key_places import entry_place
 
@@ -59,22 +58,15 @@ def built_in(row: Mapping[str, Any], place: str) -> bool:
     return place in own_places(row)
 
 
-def cloud_host(row: Mapping[str, Any]) -> str:
-    """The host of an Amazon or Google Cloud row, which names a region in place of an address. "" for any other row."""
-    from kazma_core.provider_endpoints import FIELDS
-    from kazma_core.providers import capabilities, is_vertex_key, vertex_key_base_url
+def signs_in_as_this_computer(row: Mapping[str, Any], has_key: bool) -> bool:
+    """Whether the calls of a provider row may use the Amazon or Google Cloud credentials of this computer.
+    Amazon's do as soon as one of the row's own keys is missing; Google's in its cloud mode, or for a project without a key."""
+    from kazma_core.providers import capabilities
 
-    name = str(row.get("preset") or row.get("provider") or row.get("name") or "").strip().lower()
-    style, region = capabilities(name).get("api_style"), str(row.get("region") or "").strip()
-    if row.get("base_url"):
-        return ""
-    if style == "bedrock":
-        return f"bedrock-runtime.{region}.amazonaws.com" if re.fullmatch(FIELDS["region"]["pattern"], region) else ""
-    if not (is_vertex_key(name) or style == "google" and (row.get("project_id") or row.get("google_mode") == "vertex_ai")):
-        return ""
-    location = str(row.get("location") or ("global" if is_vertex_key(name) else "us-central1")).strip()
-    project = str(row.get("project_id") or ("" if is_vertex_key(name) else "any-project"))
-    return urlsplit(vertex_key_base_url(project, location)).hostname or ""
+    style = capabilities(str(row.get("preset") or row.get("name") or "").strip().lower()).get("api_style")
+    mode = str(row.get("google_mode") or "").strip().lower()
+    return style == "bedrock" or style == "google" and (
+        mode == "vertex_ai" or mode != "ai_studio" and bool(row.get("project_id")) and not has_key)
 
 
 def at_its_mail_service(account: Mapping[str, Any]) -> bool:

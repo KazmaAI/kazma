@@ -448,34 +448,33 @@ def test_the_chats_key_stays_with_the_address_it_was_typed_for(store):  # noqa: 
     assert store.get("llm.base_url") == HERE or not store.get("llm.api_key")
 
 
-AMAZON = {"name": "bedrock", "region": "eu-west-1", "aws_access_key_id": "made-up-id", "aws_secret_access_key": "made-up", "enabled": True}
-GOOGLE = {"name": "google", "google_mode": "vertex_ai", "project_id": "my-project-1", "location": "europe-west4", "enabled": True,
-          "api_key": "made-up"}
-
-
-@pytest.mark.parametrize("row,place,host", [(AMAZON, {"region": "us-east-1"}, "bedrock-runtime.eu-west-1.amazonaws.com"),
-                                            (GOOGLE, {"location": "x.example/?"}, "europe-west4-aiplatform.googleapis.com")])
-def test_a_region_comes_back_with_its_keys_and_is_named(store, row, place, host):  # noqa: F811
-    ModelRegistry(store).upsert_provider(row)
-    held, name = _rows(store)[row["name"]], row["name"]
-    text = sr.backup_text(store)
-    _lose_the_settings(store)
-    plan = sr.restore(text, store, dry_run=True)["plan"]
-    assert {"host": host, "name": name} in plan["messages"] and not plan["refused"]
-    assert f"providers.list:{name}" in _restore(store, {"providers.list": [{**held, **place}]})["refused"] and name not in _rows(store)
-    assert not plan["new_computer"]  # its keys are in the vault
-    restore(text, store)
-    assert {"api_key": "", **_rows(store)[name]} == {"api_key": "", **held}
+AMAZON = {"name": "bedrock", "region": "eu-west-1", "aws_access_key_id": "made-up-id", "aws_secret_access_key": "made-up"}
+GOOGLE = {"name": "google", "google_mode": "vertex_ai", "project_id": "my-project-1", "location": "europe-west4", "api_key": "made-up"}
 
 
 @pytest.mark.parametrize("row", [AMAZON, GOOGLE])
-def test_a_cloud_row_that_signs_in_with_the_computers_own_credentials_is_added_by_hand(store, monkeypatch, row):  # noqa: F811
-    bare = {key: value for key, value in row.items() if "key" not in key}
-    for known in ({}, {"AWS_ACCESS_KEY_ID": "made-up-id", "AWS_SECRET_ACCESS_KEY": "made-up"}):
-        for name, value in known.items():
-            monkeypatch.setenv(name, value)
-        plan = _restore(store, {"providers.list": [bare]})
-        assert f"providers.list:{row['name']}" in plan["refused"] and not plan["messages"] and row["name"] not in _rows(store)
+@pytest.mark.parametrize("change", [{}, {"base_url": "http://127.0.0.1:1234/v1"}, {"region": "us-east-1", "location": "us-east1"}])
+@pytest.mark.parametrize("bare", [True, False])
+def test_a_provider_that_may_sign_in_as_this_computer_is_added_by_hand(store, row, change, bare):  # noqa: F811
+    ModelRegistry(store).upsert_provider({**row, "enabled": True})
+    name, held = row["name"], _rows(store)[row["name"]]
+    assert not restore(sr.backup_text(store), store)["plan"]["refused"]  # the same one stays as it is
+    there = {key: value for key, value in {**held, **change}.items() if not bare or "key" not in key}
+    if change:
+        assert f"providers.list:{name}" in _restore(store, {"providers.list": [there]})["refused"] and _rows(store)[name] == held
+    _lose_the_settings(store)
+    plan = _restore(store, {"providers.list": [there]})
+    assert f"providers.list:{name}" in plan["refused"] and not plan["messages"] and name not in _rows(store)
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_google_project_comes_back_with_the_key_it_is_called_with(store, held):  # noqa: F811
+    ModelRegistry(store).upsert_provider({**GOOGLE, "google_mode": "", "enabled": True})
+    text = sr.backup_text(store)
+    _lose_the_settings(store)
+    if not held:
+        store.vault.delete("cfg:providers.list.google.api_key")
+    assert bool(restore(text, store)["plan"]["refused"]) is not held and ("google" in _rows(store)) is held
 
 
 def test_undo_holds_only_the_pointer_and_a_failed_batch_keeps_no_key(store, monkeypatch):  # noqa: F811

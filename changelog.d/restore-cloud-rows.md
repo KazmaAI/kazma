@@ -1,5 +1,5 @@
-## A restored cloud provider comes back with its region (2027-01-01)
+## Every key of a restored provider stays with its address (2027-01-02)
 
-**Security** · A restore brings back Amazon Bedrock and Google Cloud providers that have keys of their own, and names the host they use.
+**Security** · A restore brings back every key of a provider, secret headers among them, only to the address it was typed for, also in a space.
 
-Every key of a provider, secret headers among them, returns only to the address it was typed for, also in a space. A cloud provider that signs in with the computer's own credentials is added by hand. Undo keeps an address and its key together.
+Undo keeps an address and its key together. A provider that can sign in with the computer's own Amazon or Google Cloud credentials is added by hand.
