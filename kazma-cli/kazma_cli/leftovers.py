@@ -79,7 +79,10 @@ def plan(root: Path) -> _Plan:
     candidates: dict[str, str] = {}
     needs: dict[str, set[str]] = {}
     for dist in metadata.distributions():
-        name = canonicalize_name(dist.metadata["Name"], validate=True)
+        raw_name = (dist.metadata or {}).get("Name")
+        if not raw_name:
+            continue
+        name = canonicalize_name(raw_name, validate=True)
         if name in needs:
             raise ValueError(f"Ambiguous installed distribution: {name}")
         # Markers are not evaluated: even an unused extra may need a package.
