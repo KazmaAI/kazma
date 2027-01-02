@@ -148,6 +148,25 @@ def _ensure_generated_secrets() -> None:
         )
 
 
+def _warm_memory_model() -> None:
+    """Load the model that searches memory by meaning. Until it is there, a
+    search waits for it up to its own time limit and then uses words."""
+    from kazma_core.memory.embedder import get_embedder
+
+    emb = get_embedder()
+    if emb is None:
+        logger.warning("[Memory] V2 embedder is None — dense recall will degrade to FTS5. "
+                       "Install the rag extra: pip install -e '.[rag]'")
+        return
+    started = time.monotonic()
+    sample = emb.encode("kazma memory warmup")
+    if not sample:
+        logger.warning("[Memory] V2 embedder gave no vector: memory is searched by words for now")
+        return
+    logger.info("[Memory] V2 embedder ready after %.1f s (%s, dim=%s, sample=%d)", time.monotonic() - started,
+                type(emb).__name__, getattr(emb, "dim", "?"), len(sample))
+
+
 class KazmaAppBuilder:
     """Builder class for constructing and configuring the Kazma FastAPI application."""
 
@@ -521,43 +540,6 @@ class KazmaAppBuilder:
                 "[App] LLM profile from environment: provider=%r model=%r",
                 profile["provider"], profile["model"] or "(default)",
             )
-
-        # ── Pre-warm the V2 embedder BEFORE agent creation ──────────────
-        # V2 recall() uses the shared embedder (memory/embedder.py) for dense
-        # retrieval. Warming it at boot avoids a first-turn stall on the
-        # MiniLM download/load. The legacy VectorMemory / 4-layer adapter /
-        # integrity backfill were removed with the V1 stack.
-        # KAZMA_EMBEDDER_PREWARM=0 defers the load to the first recall: the
-        # test suite sets it, because every app a test built loaded the
-        # multi-gigabyte local model here (2026-10-15).
-        _demo_mode = env_flag("KAZMA_DEMO_MODE")
-        _prewarm_off = os.environ.get("KAZMA_EMBEDDER_PREWARM", "").strip().lower() in (
-            "0", "false", "no", "off",
-        )
-        if _demo_mode:
-            logger.info("[Memory] Skipped embedder pre-warm — KAZMA_DEMO_MODE is set")
-        elif _prewarm_off:
-            logger.info("[Memory] Skipped embedder pre-warm — KAZMA_EMBEDDER_PREWARM=0")
-        else:
-            try:
-                from kazma_core.memory.embedder import get_embedder
-
-                emb = get_embedder()
-                if emb is not None:
-                    vec = emb.encode("kazma memory warmup")
-                    logger.info(
-                        "[Memory] V2 embedder ready (%s, dim=%s, sample=%d)",
-                        type(emb).__name__,
-                        getattr(emb, "dim", "?"),
-                        len(vec or []),
-                    )
-                else:
-                    logger.warning(
-                        "[Memory] V2 embedder is None — dense recall will degrade to FTS5. "
-                        "Install the rag extra: pip install -e '.[rag]'"
-                    )
-            except Exception as e:
-                logger.warning("[Memory] V2 embedder pre-warm failed: %s", e)
 
         self.agent = KazmaAgent(self.config)
         try:
@@ -2869,7 +2851,15 @@ class KazmaAppBuilder:
         except Exception as e:  # noqa: BLE001
             logger.warning("[App] the start card was not scheduled: %s", e)
 
-        # (VectorMemory degradation-alert flush removed with the V1 stack.)
+        # ── The memory model, last and beside everything ─────────────
+        # Its library and its file take half a minute to load on an ordinary
+        # PC. Kazma answers meanwhile. The test suite switches it off.
+        if env_flag("KAZMA_DEMO_MODE"):
+            logger.info("[Memory] Skipped embedder pre-warm — KAZMA_DEMO_MODE is set")
+        elif os.environ.get("KAZMA_EMBEDDER_PREWARM", "").strip().lower() in ("0", "false", "no", "off"):
+            logger.info("[Memory] Skipped embedder pre-warm — KAZMA_EMBEDDER_PREWARM=0")
+        else:
+            spawn_background(asyncio.to_thread(_warm_memory_model), name="memory-model")
 
     async def _on_shutdown(self) -> None:
         """Release only after teardown finishes; process death fences failures."""
