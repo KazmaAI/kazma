@@ -202,3 +202,65 @@ def test_the_search_tool_says_degraded_never_empty(mem):
 
     mem.mp.setattr("kazma_core.memory.recall.recall", lambda *a, **k: RecallResult([], []))
     assert "No relevant memories found." in _search("what was the zanzibar plan")
+
+
+@pytest.mark.parametrize("step", ["_episode_dense", "_recall_beliefs", "_mark_outside"])
+def test_one_deadline_keeps_ranked_turns_while_a_read_is_still_blocked(mem, caplog, step):
+    from kazma_core.memory import recall as r
+
+    _use(mem, _Hanging(0))
+    mem.db.execute("INSERT INTO episodes (id, tenant_id, session_id, turn_number, user_text, tier, created_at) "
+                   "VALUES ('gone', 't', 'other', 1, 'Maya works here', 'forgotten', ?)", (time.time(),))
+    mem.db.commit()
+    mem.mp.setattr(r, "_recall_deadline_s", lambda: 0.5)
+    started, release, done = threading.Event(), threading.Event(), threading.Event()
+    workers = []
+
+    def held(*args, **kwargs):
+        workers.append(threading.current_thread())
+        started.set()
+        release.wait(2)
+        done.set()
+        return []
+
+    mem.mp.setattr(r, step, held)
+    try:
+        result = r.recall(QUESTION, tenant_id="t", local_only=True)
+        assert started.is_set() and not done.is_set()
+        assert [hit.id for hit in result.episodes] == ["e_maya"]
+        assert "deadline" in result.degraded and "incomplete" in r.recall_incomplete_note(result)
+        assert step in caplog.text and "ms" in caplog.text
+    finally:
+        release.set()
+        for worker in workers:
+            if worker is not threading.current_thread():
+                worker.join(3)
+        assert done.is_set()
+
+
+def test_six_overlapping_failures_open_once_and_a_failed_probe_doubles(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kazma_core.memory import embedder as e
+
+    clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+    monkeypatch.setattr(e, "time", clock)
+    now = 1000
+    model = e.OpenAICompatibleEmbedder("http://embed.invalid", "k", "m", 2)
+    gate = threading.Barrier(6, timeout=5)
+
+    def post(*args, **kwargs):
+        if now == 1000:
+            gate.wait()
+        if now < 1090:
+            raise ConnectionError("down")
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": [{"embedding": [1, 0]}]})
+
+    model._client = SimpleNamespace(post=post)
+    with ThreadPoolExecutor(6) as pool:
+        assert list(pool.map(model.encode, map(str, range(6)))) == [[]] * 6
+    assert model.breaker.state()["retry_in_s"] == 30
+    now += 30
+    assert model.encode("probe") == [] and model.breaker.state()["retry_in_s"] == 60
+    now += 60
+    assert model.encode("ready") == [1, 0] and model.breaker.state()["failures"] == 0

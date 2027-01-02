@@ -40,7 +40,7 @@ import time
 import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -237,8 +237,7 @@ def _memory_cfg() -> dict[str, Any]:
     if "cfg" not in memo:
         memo["cfg"] = config.read_memory_cfg() or {}
     return memo["cfg"]
-#: How long a recall waits for the question's embedding (``memory.v2.
-#: recall_deadline_s``). Past it, recall answers from keywords and says so.
+#: One budget for the answer's whole memory search (memory.v2.recall_deadline_s).
 _DEFAULT_DEADLINE_S = 5.0
 #: Embeddings recalls may have in flight at once, per embedder kind: one that
 #: hangs past its deadline keeps its slot until it returns, so a hung embedder
@@ -273,30 +272,43 @@ def _embed_within(embedder: Any, text: str, timeout: float) -> Any:
     Recall waits for a slot until its own deadline (FA-276): it gave up at
     once when two other recalls were embedding, so a third concurrent recall
     lost meaning search under ordinary load (2026-11 functional audit)."""
+    return _within(lambda: embedder.encode(text), _slots_for(embedder), time.monotonic() + timeout,
+                   "kazma-recall-embed")
+
+
+def _within(call: Callable[[], Any], slots: threading.BoundedSemaphore, deadline: float, name: str,
+            near_limit: Callable[[], None] | None = None) -> Any:
+    timeout = deadline - time.monotonic()
     if timeout <= 0:
         raise TimeoutError
-    deadline = time.monotonic() + timeout
-    slots = _slots_for(embedder)
     if not slots.acquire(timeout=timeout):
         raise _NoEmbeddingSlot
     box: dict[str, Any] = {}
 
     def run() -> None:
         try:
-            box["vec"] = embedder.encode(text)
+            box["value"] = call()
         except Exception as exc:  # noqa: BLE001 - handed to the caller below
             box["error"] = exc
         finally:
             slots.release()
 
-    worker = threading.Thread(target=run, name="kazma-recall-embed", daemon=True)
-    worker.start()
+    worker = threading.Thread(target=run, name=name, daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        slots.release()
+        raise
+    if near_limit:
+        worker.join(max(0.0, deadline - time.monotonic() - min(0.1, timeout / 5)))
+        if worker.is_alive():
+            near_limit()
     worker.join(max(0.0, deadline - time.monotonic()))
     if worker.is_alive():
         raise TimeoutError
     if "error" in box:
         raise box["error"]
-    return box.get("vec")
+    return box["value"]
 
 
 #: The most of a question recall reads, and the most of its words it searches
@@ -326,6 +338,80 @@ def _recall_deadline_s() -> float:
     return min(60.0, max(0.5, value))
 
 
+_SEARCH_SLOTS = threading.BoundedSemaphore(8)
+_KEYWORD_SLOTS = threading.BoundedSemaphore(2)
+_CUT = "recall deadline reached / انتهت مهلة البحث في الذاكرة"
+
+
+@dataclass
+class _Search:
+    deadline: float
+    keywords: bool = False
+    step: str = "worker slot"
+    since: float = field(default_factory=time.monotonic)
+    partial: RecallResult | None = None
+    label: Callable[[RecallResult], None] | None = None
+
+
+_SEARCH: contextvars.ContextVar[_Search | None] = contextvars.ContextVar("recall_search", default=None)
+
+
+class _Expired(TimeoutError):
+    """Stop between stages once a blocked operation returns."""
+
+
+def _step(name: str, found: RecallResult | None = None) -> None:
+    search = _SEARCH.get()
+    if search is None:
+        return
+    now = time.monotonic()
+    if now >= search.deadline:
+        raise _Expired
+    if found is not None:
+        # Publish only completed, filtered lanes. Later reads can mutate the
+        # hits. Until provenance has been checked assume outside sources.
+        def outside(hits: list[RecallHit]) -> list[RecallHit]:
+            return [replace(h, metadata={**h.metadata, "outside": True}) for h in hits]
+
+        search.partial = replace(found, episodes=outside(found.episodes), summaries=outside(found.summaries),
+                                 beliefs=[replace(h, metadata=dict(h.metadata)) for h in found.beliefs])
+    search.step, search.since = name, now
+
+
+def _bounded_recall(call: Callable[[], RecallResult], borrowed: bool) -> RecallResult:
+    search = _Search(time.monotonic() + _recall_deadline_s())
+    backup = _Search(search.deadline, keywords=True)
+
+    def run(state: _Search) -> RecallResult:
+        _SEARCH.set(state)
+        _step("setup")
+        return call()
+
+    def keywords() -> None:
+        # A stuck vector read owns its connection. Re-read keywords through
+        # the normal filters on another connection only if nearly out of time.
+        if search.step in ("_episode_dense", "_encode_query", "_episode_passages", "_rank_episodes_by_evidence"):
+            ctx = contextvars.copy_context()
+            with contextlib.suppress(TimeoutError):
+                _within(lambda: ctx.run(run, backup), _KEYWORD_SLOTS, search.deadline, "kazma-recall-words")
+
+    context = contextvars.copy_context()
+    try:
+        if borrowed:  # caller-owned SQLite connections are thread-affine
+            return context.run(run, search)
+        return _within(lambda: context.run(run, search), _SEARCH_SLOTS, search.deadline,
+                       "kazma-recall", keywords)
+    except TimeoutError:
+        logger.warning("[recall] deadline during %s after %.0f ms", search.step,
+                       (time.monotonic() - search.since) * 1000)
+        state = backup if search.partial is None and backup.partial is not None else search
+        result = state.partial or RecallResult([], [])
+        if state.label:
+            state.label(result)
+        result.degraded = _CUT
+        return result
+
+
 def _normalised_once(fn: Callable[..., RecallResult]) -> Callable[..., RecallResult]:
     """*fn* with every text and word it reads normalised once
     (``query_terms.normalised_once``, C4): the evidence ranking of each lane,
@@ -336,8 +422,13 @@ def _normalised_once(fn: Callable[..., RecallResult]) -> Callable[..., RecallRes
     def run(*args: Any, **kwargs: Any) -> RecallResult:
         from kazma_core.memory.query_terms import normalised_once
 
-        with normalised_once():
-            return fn(*args, **kwargs)
+        def call() -> RecallResult:
+            with normalised_once():
+                return fn(*args, **kwargs)
+
+        borrowed = kwargs.get("conn") is not None or isinstance(getattr(kwargs.get("vector_engine"), "conn", None),
+                                                                sqlite3.Connection)
+        return _bounded_recall(call, borrowed)
 
     return run
 
@@ -357,9 +448,7 @@ def recall(
     now: float | None = None,
     in_context: frozenset[str] | None = None,
 ) -> RecallResult:
-    """Unified V2 recall (:func:`_recall`) under a deadline for the question's
-    embedding, which is attempted once. A result that lacks meaning search
-    says so in ``degraded``.
+    """Unified V2 recall under one deadline. An incomplete search says so in ``degraded``.
 
     *asker* is the account asking (Spaces S1-11). In a shared space their own
     facts and turns read as ``user`` / ``User:`` and every other member's
@@ -402,7 +491,9 @@ def recall(
     # The space's people's names: no preposition comes off one in a
     # question's words (``query_terms.without_prefix``; the stage 2 third
     # review's M2).
-    memo: dict[str, Any] = {"vectors": {}, "deadline": time.monotonic() + _recall_deadline_s(),
+    search = _SEARCH.get()
+    assert search is not None
+    memo: dict[str, Any] = {"vectors": {}, "deadline": search.deadline,
                             "degraded": None, "names": frozenset(people.all_names())}
     ask = _time_ask(query, now)
     # At most RECALL_LIMIT_MAX of each kind, whatever the caller asks.
@@ -412,6 +503,17 @@ def recall(
     # Which came first, or how long between (step 4): both events' memories.
     paired = asks_order_or_span(query)
     shown = max(limit, LIST_LIMIT) if listing else max(limit, ORDER_LIMIT) if paired else limit
+    timed = bool(ask is not None and (ask.period or ask.history)) or paired or asks_about_time(query)
+
+    def label(partial: RecallResult) -> None:
+        if people.shared and not partial.failed:
+            _for_asker(partial, people, asker, query, shown)
+        partial.listing, partial.gathering = listing, gathering
+        partial.time_named = ask.named if ask is not None else ""
+        partial.time_question = timed
+
+    search.label = label
+    _step("open")
     token = _QUERY_MEMO.set(memo)
     names = _ENTRY_NAMES.set(people.ranking_names() if people.shared else None)
     # Another member's turn is shown under their name wherever a line is
@@ -433,8 +535,7 @@ def recall(
     try:
         result = _recall(query, conn=conn, vector_engine=vector_engine, tenant_id=tenant_id, limit=shown,
                          session_id=session_id, explain=explain, local_only=local_only)
-        if people.shared and not result.failed:
-            result = _for_asker(result, people, asker, query, shown)
+        label(result)
     finally:
         _IN_CONTEXT.reset(seen)
         _PARTS.reset(parts)
@@ -451,16 +552,15 @@ def recall(
         result.degraded = memo["degraded"] if result.degraded is None else f"{memo['degraded']}; {result.degraded}"
     if "rerank_read" in memo:
         result.rerank = "partial" if memo.get("rerank_unread") else "whole"
-    result.listing = listing
     result.beside_unread = bool(memo.get("beside_unread"))
-    result.gathering = gathering
-    result.time_named = ask.named if ask is not None else ""
-    result.time_question = (bool(ask is not None and (ask.period or ask.history)) or paired
-                            or asks_about_time(query))
     if not result.failed and not result.empty:
+        _step("_keep_sides")
         _keep_sides(result, query, conn=conn, tenant_id=tenant_id, names=memo["names"])
+        _step("_date_hits")
         _date_hits(result, conn=conn, tenant_id=tenant_id, now=now, ask=ask)
+        _step("_mark_outside")
         _mark_outside(result, conn=conn, tenant_id=tenant_id)
+    _step("complete")
     return result
 
 
@@ -1288,6 +1388,8 @@ def _recall(
                 limit=limit,
                 explain=explain,
             )
+    except _Expired:
+        raise
     except Exception:
         logger.debug("[recall] primary-role check failed — using local path", exc_info=True)
 
@@ -1339,11 +1441,15 @@ def _recall(
         # bridged by the entities the episodes surface. This is how
         # "where do I live" → episode "I just moved to Paris" → belief
         # "user lives_in Paris" resolves without the query containing "Paris".
+        _step("_recall_episodes")
         episodes = _recall_episodes(
             conn, query, vector_engine, tenant_id, limit,
             session_id=session_id,
             explain=bool(do_explain),
         )
+        _step("_recall_beliefs", RecallResult([], episodes))
+        if (search := _SEARCH.get()) and search.keywords:
+            raise _Expired
         beliefs = _recall_beliefs(
             conn, query, tenant_id, limit, seed_episodes=episodes,
             vector_engine=vector_engine,
@@ -1353,6 +1459,7 @@ def _recall(
         # when local results are thin (does not replace SQLite FTS/dense).
         mirror_unread = False
         if not local_only and (len(episodes) < limit or len(beliefs) < limit):
+            _step("_merge_remote_state_hits", RecallResult(beliefs, episodes))
             try:
                 # On copies: a top-up that fails half way keeps none of its
                 # rows, as the answer says (recall-strict review L2).
@@ -1376,6 +1483,7 @@ def _recall(
                 # install's memories stand, and the answer says what it lacks.
                 logger.debug("[recall] remote state merge skipped", exc_info=True)
                 mirror_unread = True
+        _step("_recall_summaries", RecallResult(beliefs, episodes, mirror_unread=mirror_unread))
         result = RecallResult(
             beliefs=beliefs, episodes=episodes,
             summaries=_recall_summaries(conn, query, tenant_id),
@@ -1383,8 +1491,11 @@ def _recall(
         )
         # Phase A: bump access so macro_sleep promotion/retention is real.
         if not result.empty:
+            _step("_bump_access", result)
             _bump_access(conn, beliefs, episodes)
         return result
+    except _Expired:
+        raise
     except Exception as exc:
         logger.warning("[recall] failed — returning empty: %s", error_for_log(exc))
         # Surface the failure to the health system so the Dashboard can
@@ -1488,6 +1599,7 @@ def _recall_postgres_primary(
     local = None
     try:
         local = _local_reader()
+        _step("_pg_primary_episodes")
         episodes = _pg_primary_episodes(
             query,
             tenant_id=tenant_id,
@@ -1496,6 +1608,7 @@ def _recall_postgres_primary(
             explain=do_explain,
             local=local,
         )
+        _step("_pg_primary_beliefs", RecallResult([], episodes))
         beliefs = _pg_primary_beliefs(
             query,
             tenant_id=tenant_id,
@@ -1511,9 +1624,12 @@ def _recall_postgres_primary(
                 if "postgres_primary" not in srcs:
                     srcs.append("postgres_primary")
                 hit.metadata["sources"] = srcs
+        _step("_local_summaries", RecallResult(beliefs, episodes))
         return RecallResult(
             beliefs=beliefs, episodes=episodes, summaries=_local_summaries(query, tenant_id),
         )
+    except _Expired:
+        raise
     except Exception as exc:
         logger.warning("[recall] postgres-primary search failed: %s", error_for_log(exc))
         try:
@@ -2032,6 +2148,8 @@ def _encode_query(query: str) -> list[float] | None:
     failure included, and no longer than the recall's deadline: past it the
     embedding is abandoned (the call finishes in its pool thread) and recall
     goes on with keywords, marked degraded."""
+    if (search := _SEARCH.get()) and search.keywords:
+        return None
     memo = _QUERY_MEMO.get()
     if memo is not None and query in memo["vectors"]:
         cached = memo["vectors"][query]
@@ -2999,6 +3117,7 @@ def _recall_episodes(
     sources: dict[str, list[str]] = {}
 
     # ── Sparse: real FTS5 MATCH+bm25 (LIKE fallback) ──
+    _step("_episode_fts")
     sparse = _episode_fts(conn, q, tenant_id, limit * 3)
     ask = _ASK.get()
     if ask is not None and ask.period:
@@ -3018,7 +3137,10 @@ def _recall_episodes(
 
     # ── Dense: the question's nearest memories by meaning, every tier ──
     pool = max(_DENSE_POOL, limit * 3)
-    dense = _episode_dense(conn, q, vector_engine, tenant_id, pool)
+    search = _SEARCH.get()
+    _step("_episode_dense")
+    dense = [] if search and search.keywords else _episode_dense(conn, q, vector_engine, tenant_id, pool)
+    _step("_episode_passages")
     for h in dense:
         sources.setdefault(h.id, []).append("dense")
     # The memories whose best passage is among the question's nearest (what
@@ -3039,7 +3161,9 @@ def _recall_episodes(
         brought = {eid: at for eid, at in brought.items() if eid in own}
 
     # ── Evidence, not ranks: what is about the question, best first ──
+    _step("_rank_episodes_by_evidence")
     ranked = _rank_episodes_by_evidence(conn, q, sparse, dense, tenant_id=tenant_id, brought=brought)
+    _step("episode display")
     # The chat's own turns the model reads in the conversation are not shown
     # again (part F), and the question's time decides what comes first.
     fused = _turns_in_time(_not_in_context(conn, ranked, tenant_id), ask)[: limit * 2]
@@ -3084,7 +3208,9 @@ def _recall_episodes(
                     metadata=meta,
                 )
             )
-    return _with_neighbours(conn, _dedup_gate(out)[:limit], tenant_id, compact=listing)
+    kept = _dedup_gate(out)[:limit]
+    _step("_with_neighbours", RecallResult([], kept))
+    return _with_neighbours(conn, kept, tenant_id, compact=listing)
 
 
 #: Allow for different zones only where the local period is uncertain.
@@ -3765,7 +3891,7 @@ _UNREAD_SCALE = 0.01
 def _reranking() -> bool:
     from kazma_core.memory import reranker
 
-    return reranker.in_use()
+    return not ((search := _SEARCH.get()) and search.keywords) and reranker.in_use()
 
 
 def _rerank_rules(kind: str) -> tuple[float, float]:
@@ -4601,7 +4727,9 @@ def _episode_dense(
                 return []
     if not getattr(backend, "available", False):
         return []
+    _step("_encode_query")
     qvec = _encode_query(query)
+    _step("_episode_dense")
     if not qvec:
         return []
     # Every recallable tier: fresh turns, the active buffer, and archived.
@@ -5514,6 +5642,8 @@ def recall_incomplete_note(result: RecallResult) -> str:
         return ""
     what = ("could not search at all" if getattr(result, "failed", False)
             else "could not search by meaning (keyword matches only)")
+    if degraded == _CUT:
+        what = "ran out of time"
     return (
         "## Memory search was incomplete\n"
         f"- This turn's memory search {what} ({degraded}). An empty or short memory block "
