@@ -396,7 +396,8 @@ def _growth(primary: sqlite3.Connection, tenant: str | None, since: float, until
     }
 
 
-def signals(*, since: float, until: float | None = None, tenant_id: str | None = None) -> dict[str, Any]:
+def signals(*, since: float, until: float | None = None, tenant_id: str | None = None,
+            health: bool = False) -> dict[str, Any]:
     """The quality signals of the turns between *since* and *until*, for one
     space (*tenant_id*) or the whole install (None: counts only, never a
     space's words). ``available`` False when the records cannot be read.
@@ -449,5 +450,7 @@ def signals(*, since: float, until: float | None = None, tenant_id: str | None =
                 out["corrected"] = _corrected(primary, rows, tenant_id)
                 out["growth"] = _growth(primary, tenant_id, since, until)
     except (sqlite3.Error, OSError, ValueError):
+        if health:
+            out["_failed"] = True
         logger.warning("[recall_records] the memory store could not be read for the signals", exc_info=True)
     return out

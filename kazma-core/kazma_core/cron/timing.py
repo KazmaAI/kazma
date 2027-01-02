@@ -46,6 +46,7 @@ __all__ = [
     "Recurrence",
     "ResolvedTiming",
     "TimingError",
+    "clock_hour",
     "looks_recurring",
     "next_occurrence",
     "parse_recurrence",
@@ -145,6 +146,16 @@ _CLOCK_RE = re.compile(
 )
 
 
+def clock_hour(hour: int, period: str | None) -> int | None:
+    """The hour of a 24-hour clock, or of one with "am", "pm" or "night". None is no hour, and
+    also "12 at night": a night has a twelve at each end, and only the person knows which."""
+    if not period:
+        return hour if 0 <= hour <= 23 else None
+    if not 1 <= hour <= 12 or (period == "night" and hour == 12):
+        return None
+    return hour % 12 + (0 if period == "am" else 12)
+
+
 def _clock(text: str) -> tuple[int, int]:
     m = _CLOCK_RE.match(text.strip())
     if not m:
@@ -153,14 +164,13 @@ def _clock(text: str) -> tuple[int, int]:
     ampm = (m.group("ampm") or "").replace(".", "").lower()
     if minute > 59:
         raise TimingError(f"Minute out of range in {text!r}.")
-    if ampm:
-        if not 1 <= hour <= 12:
-            raise TimingError(f"Hour must be 1-12 with am/pm in {text!r}.")
-        hour = (hour % 12) + (12 if ampm == "pm" else 0)
-    elif m.group("m") is None:
+    if not ampm and m.group("m") is None:
         # "daily at 9" is ambiguous (9am or 21:00?); say so instead of guessing.
         raise TimingError(f"Say am or pm, or use 24-hour time, in {text!r} (e.g. 9am or 21:00).")
-    if not 0 <= hour <= 23:
+    hour = clock_hour(hour, ampm)
+    if hour is None:
+        if ampm:
+            raise TimingError(f"Hour must be 1-12 with am/pm in {text!r}.")
         raise TimingError(f"Hour out of range in {text!r}.")
     return hour, minute
 
@@ -206,7 +216,7 @@ _FRIENDLY_RE = re.compile(
     r"^(?:(?P<daily>daily|every\s+day)"
     r"|(?P<weekdays>weekdays|every\s+weekday)"
     r"|(?:weekly\s+on|every)\s+(?P<days>[a-z ,/]+?))"
-    r"\s+at\s+(?P<clock>[0-9:. apm]+?)"
+    r"\s+at\s+(?P<clock>[\d:. apm]+?)"
     r"(?:\s+until\s+(?P<until>[0-9-]{10}|\d{8}T\d{6}Z?))?"
     r"(?:\s+(?:count|for)\s+(?P<count>\d+)(?:\s+times)?)?"
     r"(?:\s+tz\s+(?P<tz>[A-Za-z0-9_+/-]+))?$",

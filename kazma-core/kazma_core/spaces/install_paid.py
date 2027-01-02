@@ -80,10 +80,9 @@ def _paid_path(name: str, arguments: dict) -> bool:
     turn (the review of 3faf46175: with ``KAZMA_IMAGE_PROVIDER=dall-e``
     every image in such a turn was refused)."""
     if name == "generate_image":
-        from kazma_core.tools.image_backends.router import PAID_BACKENDS
+        from kazma_core.tools.image_backends.router import PAID_BACKENDS, named_provider
 
-        asked = str(arguments.get("provider") or "").strip().lower()
-        return asked in PAID_BACKENDS
+        return named_provider(str(arguments.get("provider") or "")) in PAID_BACKENDS
     return name in INSTALL_PAID_TOOLS
 
 

@@ -511,7 +511,6 @@ def _resolve_remind_act(
     # offset. The gate read such a time as UTC and rewrote the booking to that
     # instant, so "09:00" from chat fired at 12:00 in Asia/Kuwait.
     zone = _operator_zone()
-    zone_name = _zone_name(zone)
 
     def _zoned(dt: datetime) -> str:
         return dt.astimezone(zone).isoformat()
@@ -667,6 +666,25 @@ def _resolve_remind_act(
                     rewritten_args=None,
                 )
 
+    commitment = Commitment(
+        thread_id=thread_id or "", turn_id=turn_id, act="remind", tool_name=tool_name,
+        goal_text=(user_text or "")[:200], args_digest=_args_digest(args), tenant_id=tenant_id,
+        request_at=request_at.timestamp() if hasattr(request_at, "timestamp") else time.time(),
+    )
+    return _finish_one_off(res, commitment, profile, args, user_text, request_at, memory_beliefs,
+                           audit=audit, cfg=cfg, source=source, card_id=card_id, zone=zone,
+                           mode=mode, window=window, _timing_arg=_timing_arg, _abs_dt=_abs_dt)
+
+
+def _finish_one_off(res, commitment, profile, args, user_text, request_at, memory_beliefs, *,
+                    audit, cfg, source, card_id, zone, mode, window, _timing_arg, _abs_dt) -> EffectDecision:
+    """Compare the exact proposal with memory or resolve the words and offer any choices."""
+    from .relative_time import resolve_remind as _resolve
+    from .relative_time import validate_timing_against_memory
+    from .store import create_commitment
+
+    tool_name = commitment.tool_name
+
     # Tracked so the denial at the bottom can say what actually happened. A
     # timing refused by the memory guard used to be reported as "no time
     # expression found — pass timing as Nm/Nh or ISO", which is false twice
@@ -677,7 +695,6 @@ def _resolve_remind_act(
     _matched = None
 
     if _timing_arg and mode != "strict" and not res.conflicts:
-        _abs_dt = parse_absolute_timing(_timing_arg, zone=zone)
         _consistency, _matched = validate_timing_against_memory(
             _timing_arg, memory_beliefs,
             user_text=user_text, zone=zone,
@@ -695,18 +712,12 @@ def _resolve_remind_act(
             # The same instant, with its offset named in the operator's zone:
             # the scheduler reads it exactly (rewrite-on-allow never re-zones).
             _rewritten = dict(args)
-            _rewritten["timing"] = _zoned(_abs_dt)
-            req_ts = request_at.timestamp() if hasattr(request_at, "timestamp") else time.time()
-            _c = Commitment(
-                thread_id=thread_id or "", turn_id=turn_id, act="remind",
-                tool_name=tool_name, goal_text=(user_text or "")[:200],
-                args_digest=_args_digest(args), request_at=req_ts, tenant_id=tenant_id,
-                slots={"fire_at": _abs_dt.isoformat(), "anchor": _anchor},
-                conflicts=[], confidence=1.0,
-            )
-            _c.status = "ready"
-            _c.policy_decision = "allow"
-            _cid = create_commitment(_c, cfg=cfg)
+            _rewritten["timing"] = _abs_dt.astimezone(zone).isoformat()
+            commitment.slots = {"fire_at": _abs_dt.isoformat(), "anchor": _anchor}
+            commitment.confidence = 1.0
+            commitment.status = "ready"
+            commitment.policy_decision = "allow"
+            _cid = create_commitment(commitment, cfg=cfg)
             logger.info(
                 "[commitment] allow+rewrite (args-first) %s fire_at=%s "
                 "consistency=%s anchor=%s cid=%s source=%s",
@@ -723,9 +734,10 @@ def _resolve_remind_act(
     # Chat text often has no time words on agent-initiated retries (the time
     # lives in args.timing) — fall back to resolving the timing arg itself
     # before reporting "no time expression found" (incident 2026-08-16).
-    if res.decision == "clarify" and _timing_arg and not res.conflicts:
+    open_day = res.open_hours is not None and _abs_dt is None and res.decision == "allow"
+    if (res.decision == "clarify" or open_day) and _timing_arg and not res.conflicts:
         _res_t = _resolve(_timing_arg, request_at=request_at,
-                          memory_beliefs=memory_beliefs, relevance_window=window, zone=zone)
+                          memory_beliefs=memory_beliefs, relevance_window=window, zone=zone, timing_only=True)
         _adopt = False
         if _res_t.decision == "allow" and _res_t.fire_at is not None:
             _has_abs = any(e.kind == "absolute" for e in _res_t.time_expressions)
@@ -741,6 +753,10 @@ def _resolve_remind_act(
             # A clarify with parsed expressions is more actionable than
             # "no time expression found" (it carries option_fire_ats).
             _adopt = True
+        if _adopt and open_day and _res_t.fire_at:
+            local = _res_t.fire_at.astimezone(zone)
+            _adopt = (local.date() == res.fire_at.astimezone(zone).date() and local.hour in res.open_hours
+                      and _res_t.open_hours is None)
         if _adopt:
             res = _res_t
     else:
@@ -756,23 +772,14 @@ def _resolve_remind_act(
         res.reason = (f"autonomous mode — allowed with from-now candidate "
                       f"{res.fire_at.date()} (memory gate still guards overwrites)")
 
-    req_ts = request_at.timestamp() if hasattr(request_at, "timestamp") else time.time()
-    commitment = Commitment(
-        thread_id=thread_id or "", turn_id=turn_id, act="remind",
-        tool_name=tool_name, goal_text=(user_text or "")[:200],
-        args_digest=_args_digest(args), request_at=req_ts, tenant_id=tenant_id,
-        slots={
-            "fire_at": res.fire_at.isoformat() if res.fire_at else None,
-            "anchor": res.anchor,
-        },
-        conflicts=list(res.conflicts),
-        confidence=1.0 if res.decision == "allow" else 0.4,
-    )
+    commitment.slots = {"fire_at": res.fire_at.isoformat() if res.fire_at else None, "anchor": res.anchor}
+    commitment.conflicts = list(res.conflicts)
+    commitment.confidence = 1.0 if res.decision == "allow" else 0.4
 
     if res.decision == "allow" and res.fire_at is not None:
         # A date counted back from a named event still wins.
         rewritten = dict(args)
-        rewritten["timing"] = _zoned(res.fire_at)
+        rewritten["timing"] = res.fire_at.astimezone(zone).isoformat()
         commitment.commitment_id = card_id
         commitment.slots["timing"] = rewritten["timing"]
         commitment.status = "ready"
@@ -788,7 +795,7 @@ def _resolve_remind_act(
         )
 
     if res.decision == "clarify":
-        opts = _build_remind_clarify_options(res, zone=zone, zone_name=zone_name)
+        opts = _build_remind_clarify_options(res, zone=zone, zone_name=_zone_name(zone))
         actionable = [
             o for o in opts
             if o.get("id") != "cancel" and o.get("slots_patch")

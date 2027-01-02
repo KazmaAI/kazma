@@ -270,10 +270,9 @@ MEMORY_TABLES: tuple[MemoryStore, ...] = (
     ),
     MemoryStore(
         "memory_change_seq", "state", "no_turn_text", "ids_only",
-        forget="nothing a turn said: one counter of the changes the memory sweeps act on "
-               "(sweep_cursors.py, part H)",
-        export="", excluded="the install's own counter, not memory",
-        bound="one row",
+        forget="only the sweep counter and graph revision numbers (sweep_cursors.py)",
+        export="", excluded="the install's counters, not memory",
+        bound="one sweep counter and one graph revision per space",
     ),
     MemoryStore(
         "memory_sweep_cursors", "state", "no_turn_text", "ids_only",

@@ -62,10 +62,10 @@ the source of truth.
   Outlook Calendar** on the calendar card for the calendar alone.
 - Each calendar's **Disconnect** on the card turns it off until it is
   connected there again, even while its mail stays signed in.
-- **Sandbox** — in-memory local calendar when **no** account is
-  connected (`provider=auto`). Explicit `provider="google"` / `"outlook"`
-  **fails closed** with a connect hint — it does not pretend to be an
-  empty real calendar.
+- **Sandbox** — in-memory practice calendar, used only when you ask for
+  it by name (`provider="sandbox"` or `KAZMA_CALENDAR_PROVIDER=sandbox`).
+  With no calendar connected, Kazma **fails closed** with a connect hint —
+  it does not pretend to be an empty real calendar.
 
 ```bash
 # Optional override only — prefer Settings → Email → the calendar card
@@ -167,7 +167,7 @@ not a native skill — multi-backend via `image_backends/router.py`:
 | Backend | Provider key | Needs |
 |---|---|---|
 | Pollinations | `pollinations` | nothing (keyless; used when no other is set) |
-| OpenAI GPT Image (`gpt-image-2.6-flare`) | `dall-e` | `OPENAI_API_KEY` |
+| OpenAI GPT Image (`gpt-image-2.6-flare`) | `dall-e` (also `openai`, `dalle`) | `OPENAI_API_KEY` |
 | Flux (FAL.ai) | `flux` | `FAL_KEY` |
 
 `provider="auto"`, the tool's default, takes the backend named in
@@ -175,7 +175,7 @@ not a native skill — multi-backend via `image_backends/router.py`:
 `OPENAI_API_KEY` is in the environment, else FAL if `FAL_KEY` is, else
 Pollinations. So with an OpenAI or FAL key in your `.env`, pictures cost money;
 `KAZMA_IMAGE_PROVIDER=pollinations` keeps them on the keyless one. `dall-e` or
-`flux` without its key draws with Pollinations. A person who reached their daily
+`flux` without its key is refused, with the ones that are ready. A person who reached their daily
 limit and goes on with their own model key gets Pollinations, and a paid backend
 asked for by name is refused. Output → `kazma-data/images/` (with Spaces on,
 every space but the owner's has its own `images/` folder).

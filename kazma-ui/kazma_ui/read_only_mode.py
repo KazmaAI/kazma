@@ -29,10 +29,12 @@ turns the mode off (the boot waits, as before).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sqlite3
 import time
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 # Module level: FastAPI resolves the routes' string annotations here.
@@ -90,40 +92,89 @@ def _inbox_path():
 
 
 def _inbox():
+    from kazma_core.db.sqlite_columns import add_missing_columns
+
     conn = sqlite3.connect(_inbox_path(), timeout=10, isolation_level=None)
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA secure_delete=ON")
     conn.execute("CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, "
                  "sender_id TEXT, text TEXT, context TEXT, received REAL, outage REAL, told INTEGER, "
                  "state TEXT DEFAULT 'kept')")
+    add_missing_columns(conn, "inbox", [("delivery", "TEXT"), ("place", "TEXT")])
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS inbox_delivery ON inbox(delivery)")
     return conn
 
 
-def keep(msg: Any, outage: float) -> bool:
-    """Keep *msg*; True when its chat is to be told now that its messages
+def _place(msg: Any) -> str:
+    meta = msg.context_metadata or {}
+    return json.dumps([msg.sender_id, meta.get("chat_id") or meta.get("channel_id"), meta.get("thread_hint")])
+
+
+def _delivery_key(msg: Any) -> str | None:
+    meta = msg.context_metadata or {}
+    key = meta.get("message_id") or meta.get("message_ts") or meta.get("receive_key")
+    return f"{_place(msg)}:{key}" if key else None
+
+
+def _references(msg: Any) -> list[dict]:
+    from kazma_gateway.guide_command import is_help
+
+    if msg.platform not in ("telegram", "slack", "whatsapp") or is_help(msg.text):
+        return []
+    key = "whatsapp_media_id" if msg.platform == "whatsapp" else "file_id"
+    return [dict(kind=a.kind, mime=a.mime, filename=a.filename, meta={key: a.meta[key]})
+            for a in getattr(msg, "attachments", ()) if a.meta.get(key)]
+
+
+async def _download(adapter: Any, ref: dict) -> bytes | None:
+    from kazma_gateway.adapters.downloads import public_attachment_download, slack_owned_url
+    from kazma_gateway.adapters.whatsapp import _META_FAILURES
+
+    try:
+        if adapter and adapter.name == "telegram":
+            return await adapter._download_media_file(ref["file_id"])
+        if adapter and adapter.name == "whatsapp":
+            return (await adapter._client.download_media(ref["whatsapp_media_id"]))[0]
+        if adapter and adapter.name == "slack" and adapter._http:
+            info = (await adapter._http.get("https://slack.com/api/files.info", params={"file": ref["file_id"]},
+                    headers={"Authorization": f"Bearer {adapter._bot_token}"}, timeout=10)).json()
+            file = info.get("file") or {}
+            url = file.get("url_private_download") or file.get("url_private")
+            if info.get("ok") and url and slack_owned_url(url):
+                return await public_attachment_download(url, slack_token=adapter._bot_token)
+    except (*_META_FAILURES, RuntimeError, LookupError):
+        logger.warning("[read-only] attachment download failed")
+    return None
+
+
+def keep(msg: Any, outage: float) -> bool | None:
+    """Keep *msg*; None when it is here already (the app delivered it again),
+    True when its chat is to be told now that its messages
     are kept: the first in this outage. A Help request is kept as the
     command alone: its question is never stored (``guide_command.kept_text``),
     and the command is answered when the database is back. One whose words
     were dropped is no such telling (it gets its own notice, :func:`_notice`):
     the chat's next ordinary message is told."""
-    import json
-
     from kazma_gateway.guide_command import drops_words, kept_text
 
+    context = dict(msg.context_metadata or {})
+    context["_kept_files"] = refs = _references(msg)
+    kind = 2 if len(refs) < len(getattr(msg, "attachments", ())) else 1
     conn = _inbox()
     committed = False
     try:
         conn.execute("BEGIN IMMEDIATE")
         told = (not drops_words(msg.text)
-                and conn.execute("SELECT 1 FROM inbox WHERE sender_id = ? AND outage = ? AND told = 1",
-                                 (msg.sender_id, outage)).fetchone() is None)
-        conn.execute("INSERT INTO inbox (platform, sender_id, text, context, received, outage, told) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (msg.platform, msg.sender_id, kept_text(msg.text),
-                      json.dumps(msg.context_metadata or {}, default=str),
-                      float(getattr(msg, "timestamp", None) or time.time()), outage, 1 if told else 0))
+                and conn.execute("SELECT 1 FROM inbox WHERE place = ? AND outage = ? AND abs(told) >= ?",
+                                 (_place(msg), outage, kind)).fetchone() is None)
+        added = conn.execute(
+            "INSERT INTO inbox (platform, sender_id, text, context, received, outage, told, delivery, place) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(delivery) DO NOTHING",
+            (msg.platform, msg.sender_id, kept_text(msg.text), json.dumps(context, default=str),
+             float(getattr(msg, "timestamp", None) or time.time()), outage, -kind if told else 0, _delivery_key(msg), _place(msg)))
         conn.execute("COMMIT")
         committed = True
-        return told
+        return told if added.rowcount else None
     finally:
         if not committed and conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -131,38 +182,80 @@ def keep(msg: Any, outage: float) -> bool:
 
 
 async def drain_inbox(gateway: Any) -> int:
-    """At a normal start: hand every kept message to the gateway, in the
-    order received, and mark it handed. Returns how many."""
-    import json
-
-    from kazma_gateway.gateway import IncomingMessage
+    """Queue untouched messages in order. Only turn_resume may resume interrupted work."""
+    from kazma_core.errors import redact_secrets
+    from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage, send_once
 
     def rows() -> list[tuple]:
         if not os.path.exists(_inbox_path()):
             return []
         conn = _inbox()
         try:
-            return conn.execute("SELECT id, platform, sender_id, text, context, received FROM inbox "
-                                "WHERE state = 'kept' ORDER BY id").fetchall()
+            conn.execute("DELETE FROM inbox WHERE received <= ?", (time.time() - 7 * 86400,))
+            return conn.execute("SELECT id, platform, sender_id, text, context, received, delivery, state "
+                                "FROM inbox ORDER BY id").fetchall()
         finally:
             conn.close()
 
-    def handed(row_id: int) -> None:
-        # Handed on: the text is the chat's now; the row keeps no copy, and
-        # rows a week old go.
-        conn = _inbox()
+    def update(sql: str, row_id: int) -> int:
+        with closing(_inbox()) as conn:
+            return conn.execute(sql, (row_id,)).rowcount
+
+    handed = "UPDATE inbox SET state = 'handed', text = '', context = '{}' WHERE id = ?"
+    batch = await asyncio.to_thread(rows)
+    known = {key for *_, key, state in batch if key}
+    pending: dict[str, int] = {}
+
+    async def dispatch(incoming: Any) -> None:
+        row = pending.pop(incoming.correlation_id, None)
+        if row is None:
+            return None if known and _delivery_key(incoming) in known else await gateway.registered_handler(incoming)
+        if not await asyncio.to_thread(update, "UPDATE inbox SET state='begun' WHERE id=? AND state='kept'", row):
+            return
+        finish = handed  # also after an error: the gateway told the person of it
         try:
-            conn.execute("UPDATE inbox SET state = 'handed', text = '', context = '{}' WHERE id = ?", (row_id,))
-            conn.execute("DELETE FROM inbox WHERE state = 'handed' AND received < ?", (time.time() - 7 * 86400,))
+            if await gateway.registered_handler(incoming) is False:
+                finish = "UPDATE inbox SET state='kept' WHERE id=?"
+        except asyncio.CancelledError:
+            finish = None
+            raise
         finally:
-            conn.close()
+            if finish:
+                await asyncio.to_thread(update, finish, row)
 
+    if batch and hasattr(gateway, "registered_handler"):
+        gateway.inbox_dispatch = dispatch
+        asyncio.get_running_loop().call_later(7 * 86400, setattr, gateway, "inbox_dispatch", None)
     count = 0
-    for row_id, platform, sender, text, context, received in await asyncio.to_thread(rows):
-        await gateway.queue.put(IncomingMessage(platform=platform, sender_id=sender, text=text,
-                                                context_metadata=json.loads(context or "{}"),
-                                                timestamp=received))
-        await asyncio.to_thread(handed, row_id)
+    for row_id, platform, sender, text, context, received, key, state in batch:
+        if state == "handed":
+            continue
+        meta = json.loads(context or "{}")
+        refs = meta.pop("_kept_files", [])
+        if state == "begun":
+            # Reserve before sending. Only a definite refusal permits a second attempt.
+            preview = os.path.commonprefix([redact_secrets(text), redact_secrets(text[:60])])[:60]
+            notice = _notice(text, "chat_links.outage_cut").format(message=preview)
+            if await asyncio.to_thread(update, "UPDATE inbox SET told=3 WHERE id=? AND told IS NOT 3", row_id):
+                result = await send_once(gateway, OutboundMessage(sender, notice, context_metadata=meta))
+                if result.outcome != "sent":
+                    logger.warning("[read-only] interruption notice delivery %s", result.outcome)
+                if result.outcome == "not_sent":
+                    await asyncio.to_thread(update, "UPDATE inbox SET told=0 WHERE id=?", row_id)
+                    continue
+            await asyncio.to_thread(update, handed, row_id)
+            continue
+        msg = IncomingMessage(platform, sender, text, context_metadata=meta, timestamp=received)
+        for ref in refs:
+            data = await _download(gateway.adapter_named(platform), ref["meta"])
+            if data:
+                msg.attachments.append(Attachment(**ref, data=data))
+        if len(msg.attachments) < len(refs):
+            notice = OutboundMessage(sender, _notice(text, "chat_links.file_expired"), context_metadata=meta)
+            if not await gateway.send(notice):
+                logger.warning("[read-only] file resend request unconfirmed")
+        pending[msg.correlation_id] = row_id
+        await gateway.queue.put(msg)
         count += 1
     if count:
         logger.info("[read-only] %d message(s) kept while the database was away were handed on", count)
@@ -172,7 +265,7 @@ async def drain_inbox(gateway: Any) -> int:
 # -- the app ---------------------------------------------------------------------
 
 
-def _notice(text: str) -> str:
+def _notice(text: str, key: str = "") -> str:
     """What a chat is told of *text*, kept while the database is away: that
     it is kept and will be answered; a Help request kept as the command
     alone (``guide_command.drops_words``), that its words were not kept and
@@ -181,10 +274,11 @@ def _notice(text: str) -> str:
     from kazma_core.language_lock import in_their_language
     from kazma_gateway.guide_command import drops_words
 
-    if drops_words(text):
+    if key or drops_words(text):
         from kazma_ui.i18n import t
 
-        return in_their_language(text, t("guide.chat.outage_not_kept", "en"), t("guide.chat.outage_not_kept", "ar"))
+        key = key or "guide.chat.outage_not_kept"
+        return in_their_language(text, t(key, "en"), t(key, "ar"))
     return in_their_language(
         text,
         "Kazma's database is away. Your message is kept and will be answered when it is back.",
@@ -326,19 +420,32 @@ def create_read_only_app(start: ReadOnlyStart, *, probe: Any = None, on_back: An
 
 async def _start_gateway(snapshot: SnapshotSettings, state: dict[str, Any]) -> Any:
     from kazma_gateway.chat_adapters import ChatAdapters
-    from kazma_gateway.gateway import GatewayManager, OutboundMessage
+    from kazma_gateway.gateway import GatewayManager, OutboundMessage, send_once
 
     gateway = GatewayManager()
+
+    def settle(place: str, kind: int, outcome: str) -> None:
+        with closing(_inbox()) as conn:
+            conn.execute("UPDATE inbox SET told = ? WHERE place = ? AND outage = ? AND told = ?",
+                         (kind if outcome == "sent" else 0, place, state["since"], -kind))
 
     async def _keep(msg: Any) -> None:
         from kazma_gateway.guide_command import drops_words
 
         tell = await asyncio.to_thread(keep, msg, state["since"])
+        if tell is None:
+            return
+        missing = len(_references(msg)) < len(msg.attachments)
         if tell or drops_words(msg.text):
-            sent = await gateway.send(OutboundMessage(target_id=msg.reply_target(), text=_notice(msg.text),
-                                                      context_metadata=dict(msg.context_metadata or {})))
-            if not sent:
-                logger.warning("[read-only] the notice did not reach %s", msg.platform)
+            key = ""
+            if msg.attachments and not drops_words(msg.text):
+                key = "chat_links.outage_text" if missing else "chat_links.outage_reference"
+            notice = OutboundMessage(msg.reply_target(), _notice(msg.text, key), context_metadata=dict(msg.context_metadata or {}))
+            outcome = (await send_once(gateway, notice)).outcome
+            if tell and outcome in ("sent", "not_sent"):  # negative reserves an in-flight or uncertain send
+                await asyncio.to_thread(settle, _place(msg), 2 if missing else 1, outcome)
+            if outcome != "sent":
+                logger.warning("[read-only] notice delivery %s", outcome)
 
     # Finish switching the new inbox to WAL before two first arrivals can race.
     await asyncio.to_thread(lambda: _inbox().close())

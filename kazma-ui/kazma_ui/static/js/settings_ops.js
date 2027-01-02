@@ -1859,11 +1859,11 @@
 
         get filteredTools() {
             if (!this.toolSearch) return this.tools;
-            const q = this.toolSearch.toLowerCase();
+            const q = window.kazmaSearchFold(this.toolSearch);
             return this.tools.filter(tool =>
-                (tool.name || '').toLowerCase().includes(q) ||
-                (tool.description || '').toLowerCase().includes(q) ||
-                (tool.category || '').toLowerCase().includes(q)
+                window.kazmaSearchFold(tool.name).includes(q) ||
+                window.kazmaSearchFold(tool.description).includes(q) ||
+                window.kazmaSearchFold(tool.category).includes(q)
             );
         },
 
@@ -2151,10 +2151,10 @@
 
         get filteredPkgCore() {
             if (!this.pkgSearch) return this.pkgCore;
-            var q = this.pkgSearch.toLowerCase();
+            var q = window.kazmaSearchFold(this.pkgSearch);
             return this.pkgCore.filter(function(p) {
-                return (p.name || '').toLowerCase().includes(q) ||
-                       (p.description || '').toLowerCase().includes(q);
+                return window.kazmaSearchFold(p.name).includes(q) ||
+                       window.kazmaSearchFold(p.description).includes(q);
             });
         },
 

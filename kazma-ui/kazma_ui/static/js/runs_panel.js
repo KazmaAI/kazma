@@ -214,6 +214,7 @@
   }
 
   async function refresh() {
+    if (document.hidden || window.__kazmaRunsPanel !== state) return;
     if (!document.getElementById('runs-panel')) {
       clearInterval(state.timer);
       state.timer = null;
@@ -268,11 +269,19 @@
 
   function start() {
     if (!document.getElementById('runs-panel')) return;
-    refresh();
-    loadRunbooks();
-    state.timer = setInterval(function () {
-      if (document.visibilityState === 'visible') refresh();
-    }, POLL_MS);
+    function visible() {
+      if (document.hidden) return;
+      refresh();
+      if (!state.started) { state.started = true; loadRunbooks(); }
+    }
+    state.timer = setInterval(refresh, POLL_MS);
+    document.addEventListener('visibilitychange', visible);
+    window.kazmaAddLeaveHook(function () {
+      clearInterval(state.timer);
+      state.timer = null;
+      document.removeEventListener('visibilitychange', visible);
+    });
+    visible();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);

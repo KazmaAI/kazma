@@ -1658,6 +1658,8 @@ def _findings() -> dict[str, Any]:
 
 def _clear_outbox(conn: sqlite3.Connection) -> None:
     try:
+        if conn.execute("SELECT 1 FROM memory_mirror_outbox LIMIT 1").fetchone() is None:
+            return
         conn.execute("DELETE FROM memory_mirror_outbox")
         conn.commit()
     except sqlite3.OperationalError:  # a database older than the outbox
@@ -1695,6 +1697,8 @@ def _drain_outbox(conn: sqlite3.Connection, budget: int, backend: Any = None) ->
         ).fetchall()
     except sqlite3.OperationalError:  # a database older than the outbox: the full comparison covers it
         logger.debug("[memory] mirror sync: no outbox", exc_info=True)
+        return out
+    if not rows:
         return out
     latest: dict[tuple[str, str], int] = {}
     for seq, kind, row_id in rows:

@@ -422,7 +422,8 @@ def get_current_version() -> str:
     try:
         from importlib.metadata import version as pkg_version
 
-        return pkg_version(PACKAGE_NAME)
+        if installed := pkg_version(PACKAGE_NAME):
+            return installed
     except Exception as exc:
         logger.debug("importlib.metadata version failed: %s", exc)
     try:
@@ -1197,7 +1198,8 @@ def _site_packages_dir() -> Path | None:
             paths.append(site.getusersitepackages())
         for raw in paths:
             path = Path(raw)
-            if path.is_dir():
+            # On Windows the first entry is the venv root itself.
+            if path.name.lower() in {"site-packages", "dist-packages"} and path.is_dir():
                 return path
     except Exception:
         pass
@@ -1216,9 +1218,12 @@ def _launcher_names() -> tuple[str, ...]:
     try:
         from importlib.metadata import distribution
 
+        dist = distribution(PACKAGE_NAME)
+        if not (dist.metadata or {}).get("Name"):
+            return _DEFAULT_LAUNCHERS
         names = tuple(sorted(
-            ep.name for ep in distribution(PACKAGE_NAME).entry_points
-            if ep.group == "console_scripts"
+            ep.name for ep in dist.entry_points
+            if ep.group == "console_scripts" and ep.name
         ))
     except ImportError:  # PackageNotFoundError: the metadata is gone
         names = ()
@@ -1523,6 +1528,9 @@ def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pi
             console.print(f"[yellow]{label} timed out.[/yellow]")
             continue
         _log_update_step(label, cmd, result)
+        # Even a successful install can leave an empty old record beside
+        # the new one. Clear it before imports and the leftover package scan.
+        _cleanup_broken_distributions()
         problem = _problem_lines(result) if result.returncode != 0 else _environment_problem()
         if not problem:
             if extras:
@@ -1533,7 +1541,6 @@ def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pi
                 return False
             return True
         console.print(f"[yellow]{label}: {problem}[/yellow]  (whole output: {_update_log()})", soft_wrap=True)
-        _cleanup_broken_distributions()
 
     if not uv_missing:
         _print_reinstall_recovery(spec)
@@ -1547,6 +1554,7 @@ def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pi
             cwd=cwd,
             timeout=timeout,
         )
+        _cleanup_broken_distributions()
         if result.returncode == 0 and _verify_cli_importable():
             console.print("[green]pip install -e completed.[/green]")
             if extras:
@@ -1995,7 +2003,7 @@ def _fresh_version_report(cwd: str) -> tuple[str, str]:
         "except Exception:\n"
         "    try:\n"
         "        from importlib.metadata import version\n"
-        "        ver = version('kazma')\n"
+        "        ver = version('kazma') or ver\n"
         "    except Exception:\n"
         "        pass\n"
         "print(ver)\n"

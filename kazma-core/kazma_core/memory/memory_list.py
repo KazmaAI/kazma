@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kazma_core.memory import fact_days, word_search
+from kazma_core.memory.local_sharing import borrowed_reader, open_reader
 from kazma_core.memory.limits import LIST_PAGE, LIST_SHOW_ANSWER, LIST_SHOW_ONE, LIST_SHOW_QUESTION
 
 __all__ = ["MemoryListing", "list_memories"]
@@ -92,6 +93,7 @@ def _day(ts: Any, zone: Any) -> str:
     return _said_on(ts, zone)
 
 
+@borrowed_reader
 def list_memories(
     *,
     tenant_id: str,
@@ -130,7 +132,7 @@ def list_memories(
     if own:
         from kazma_core.paths import primary_memory_db
 
-        conn = sqlite3.connect(primary_memory_db(), timeout=15)
+        conn = open_reader(primary_memory_db(), timeout=15)
     conn.row_factory = sqlite3.Row
     try:
         tiers = ",".join("?" for _ in RECALLABLE_TIERS)

@@ -269,6 +269,9 @@ interactive controls. An X card names its action and has no
 delivered there. A button on a chat that was deleted does not run the call
 ([When a chat goes away](running-work.md#when-a-chat-goes-away)).
 
+A command too long for its card is sent whole above the card first, for a
+minute at most. An app that tells Kazma to wait can hold the card longer.
+
 `kazma_gateway/chat_adapters.py` selects the swarm bus adapter from the available senders. One sender uses its adapter directly, multiple senders use `FanOutBusAdapter`, and no sender uses `NullBusAdapter`. A shared approval accepts the first valid approval or denial. See [Security & Safety](security-and-safety#bus-adapter-priority).
 
 ---

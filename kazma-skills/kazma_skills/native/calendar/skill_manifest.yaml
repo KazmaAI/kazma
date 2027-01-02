@@ -5,8 +5,8 @@ description: >
   free time slots. Google Calendar and Microsoft Outlook when connected
   (vault-backed OAuth; Settings → Email → the calendar card, and Other
   accounts for more). Every tool takes account= for another connected
-  account's calendar. Local sandbox only when no account is connected —
-  explicit provider=google does not silently sandbox.
+  account's calendar. Practice sandbox only when the user asks for it by name —
+  nothing connected fails closed with a connect hint.
 author: Kazma Team
 license: MIT
 

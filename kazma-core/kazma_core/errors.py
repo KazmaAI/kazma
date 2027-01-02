@@ -25,6 +25,7 @@ Set ``KAZMA_VERBOSE_ERRORS=1`` in development to append the real message.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -38,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ErrorInfo",
+    "is_disk_full",
     "redact_secrets",
     "redact_provider_keys",
     "tool_error_reason",
@@ -383,7 +385,29 @@ def verbose_errors() -> bool:
     )
 
 
+def is_disk_full(exc: BaseException | None) -> bool:
+    """Recognize storage exhaustion through driver wrappers, never by arbitrary prose."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, OSError) and (
+            exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+            or getattr(exc, "winerror", None) in (112, 39)
+        ):
+            return True
+        if isinstance(exc, sqlite3.Error):
+            code = getattr(exc, "sqlite_errorcode", None)
+            if code == sqlite3.SQLITE_FULL or (code is None and str(exc).lower() == "database or disk is full"):
+                return True
+        if getattr(exc, "sqlstate", None) == "53100" or getattr(exc, "pgcode", None) == "53100":
+            return True
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return False
+
+
 def _code_for(exc: BaseException) -> str:
+    if is_disk_full(exc):
+        return "disk_full"
     for exc_type, code in _CODES:
         if isinstance(exc, exc_type):
             return code

@@ -150,7 +150,7 @@ Connect real mailboxes for the agent without env-only setup:
 
 | Card | Modes |
 |------|--------|
-| Sandbox | Always on (demo SQLite mailbox) |
+| Sandbox | Practice copy — only when asked for by name (SQLite) |
 | Gmail / Workspace | **OAuth** (Gmail API) · **IMAP** · **POP** |
 | Microsoft 365 | **OAuth** (Graph browser or device code) · **IMAP** · **POP** |
 

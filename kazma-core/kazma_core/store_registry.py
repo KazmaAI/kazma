@@ -1496,8 +1496,9 @@ def in_another_spaces_folder(path: str | Path) -> bool:
     no member's files (decision O1)."""
     try:
         from kazma_core.spaces.files import another_spaces_path
+        from kazma_core.workspace.remote_paths import resolve_with_retry
 
-        return another_spaces_path(Path(path).expanduser().resolve())
+        return another_spaces_path(resolve_with_retry(Path(path).expanduser(), Path.resolve))
     except (ImportError, OSError, RuntimeError, ValueError):
         return False
 
@@ -1509,8 +1510,9 @@ def _in_kazmas_part_of_a_space(path: str | Path) -> bool:
     move's record there (review of S2-12, piece 7)."""
     try:
         from kazma_core.spaces.files import kazmas_own_in_a_space
+        from kazma_core.workspace.remote_paths import resolve_with_retry
 
-        return kazmas_own_in_a_space(Path(path).expanduser().resolve())
+        return kazmas_own_in_a_space(resolve_with_retry(Path(path).expanduser(), Path.resolve))
     except (ImportError, OSError, RuntimeError, ValueError):
         return False
 

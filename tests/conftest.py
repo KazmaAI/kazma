@@ -125,6 +125,25 @@ def _reset_workspace_singleton():
 
 
 @pytest.fixture(autouse=True)
+def _isolated_message_backends():
+    """A chat-app sender one test registers must not answer a later test.
+
+    create_graph_handler registers telegram/discord/slack handlers in the
+    process-wide send_message._message_backends and never removes them. A
+    stale Telegram sender made later cron-delivery tests attempt a real send,
+    which the egress guard failed them for. Snapshot and restore per test.
+    """
+    from kazma_core.tools.send_message import _message_backends
+
+    saved = dict(_message_backends)
+    try:
+        yield
+    finally:
+        _message_backends.clear()
+        _message_backends.update(saved)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_agent_yaml(tmp_path, monkeypatch):
     """Point the live-agent config path at a temp file, per test.
 

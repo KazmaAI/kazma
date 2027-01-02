@@ -341,8 +341,10 @@ def mail_host_refusal(host: str, port: Any) -> str | None:
     return None
 
 
-#: An address that starts with a scheme (``file:``), a drive or a path, never ``host:port``.
-_NOT_A_HOST = re.compile(r"[a-z][a-z0-9+.\-]*:(?!\d)|[./\\]", re.IGNORECASE)
+#: An address that starts with a scheme (``file:``), a drive or a path. Never ``host:port``, a name
+#: with a dot and an empty port (``example.com:/x``), or sign-in data before a host (``name:word@host``).
+_NOT_A_HOST = re.compile(
+    r"(?![^/?#]*@)(?:[a-z][a-z0-9+\-]*:(?!\d)|[a-z][a-z0-9+.\-]*:(?![\d/?#]|$)|[./\\])", re.IGNORECASE)
 
 
 def web_address(raw: str) -> str:
@@ -378,6 +380,9 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
         raise ValueError("No URL provided.")
 
     parsed = urlparse(url.strip())
+    # First, for the answers below quote the address.
+    if not allow_private and (parsed.username is not None or parsed.password is not None):
+        raise SSRFError("Blocked URL: embedded credentials are not allowed for public acquisition.")
     if parsed.scheme not in ("http", "https"):
         raise SSRFError(
             f"Blocked URL '{url[:200]}': only http and https schemes are allowed."
@@ -393,9 +398,6 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
     resolved_ips: list[str] = []
     if allow_private:
         return tuple(resolved_ips)
-
-    if parsed.username is not None or parsed.password is not None:
-        raise SSRFError("Blocked URL: embedded credentials are not allowed for public acquisition.")
 
     # Fast textual rejects for common internal hostnames.
     if host_lower in _INTERNAL_HOSTS or host_lower.endswith(".localhost"):
