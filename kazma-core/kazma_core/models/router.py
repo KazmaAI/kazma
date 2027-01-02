@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from kazma_core.documents.arabic import fold_for_search
+from kazma_core.documents.arabic import FILE_WORD_CHARS, fold_for_search
 from kazma_core.memory.query_terms import closed_word, normalised_word, text_words
 
 __all__ = ["ModelRouter", "ModelSpec", "TaskProfile", "classify_prompt"]
@@ -72,7 +72,7 @@ _PROGRAM_PART = frozenset(
 # source file, a call, an operator, a block, a query.
 _CODE_SHAPE = re.compile(
     r"(?<![A-Za-z])[A-Z][A-Za-z]*(?:Error|Exception)(?![A-Za-z])|(?<=\w)\(\)|\w [=!+]= \w|\)\s?\{|```"
-    r"|(?<=\w)\.(?:py|ipynb|jsx?|tsx?|java|kt|go|rs|rb|cs|cpp|sql|sh|ps1|css|json|ya?ml|toml)(?![\w.])"
+    rf"|(?<=[{FILE_WORD_CHARS}])\.(?:py|ipynb|jsx?|tsx?|java|kt|go|rs|rb|cs|cpp|sql|sh|ps1|css|json|ya?ml|toml)(?![\w.])"
     r"|\bSELECT (?:\*|\w+,|\w+ FROM\b)"
 )
 _VOCABULARY = frozenset().union(_VISION, _REASONING, _FAST, _SOFTWARE, _CODING_CONTEXT, _CODE_OBJECT, _CODE_ACTION, _TEST,
