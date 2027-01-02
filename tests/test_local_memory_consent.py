@@ -214,6 +214,16 @@ async def test_two_cards(tools, approve, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_an_answer_for_another_card_opens_nothing(tools):
+    c = tools
+    c.plan([_TC("w", "write_probe", {}), c.search])
+    paused, = (await c.go())["__interrupt__"]
+    second = await c.go(build_resume_command(paused.value, approved=True, interrupt_id=paused.id,
+                                             choices={"approved": True, "calls": ["w", "s"]}))
+    assert second["__interrupt__"][0].value["tools"][0]["name"] == "write_probe" and not c.writes
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["cancel", "scheduled", "headless", "both"])
 async def test_unanswered_tool(tools, kind):
     c = tools
