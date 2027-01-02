@@ -655,7 +655,8 @@ export function sidebarComponent() {
         },
         filterSettings(text) {
             this.settingQuery = text;
-            const normalize = window.kazmaSearchFold;
+            // Here "cafe" finds "café" too.
+            const normalize = words => window.kazmaSearchFold(words).normalize('NFKD').replace(/\p{M}/gu, '');
             const query = normalize(text);
             const terms = key => Object.values(window.KAZMA_I18N?.[key] || {}).join(' ');
             let any = false;

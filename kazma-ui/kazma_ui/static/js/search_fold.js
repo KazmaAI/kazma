@@ -35,6 +35,8 @@
     ['\u0624', '\u0648'],
     ['\u0649\u0626\u06cc', '\u064a']
   ];
+  var SPACE = /[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+  var SPACES = new RegExp(SPACE.source + '+', 'g');
   var AS = {};
   SPELLINGS.forEach(function (row) {
     row[0].split('').forEach(function (ch) { AS[ch] = row[1]; });
@@ -43,7 +45,7 @@
   function once(text) {
     return text.normalize('NFKC').replace(MARKS, '').replace(DROPPED, '')
       .replace(/[\u0600-\u06ff]/g, function (ch) { return AS[ch] || ch; })
-      .replace(/[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g, ' ')
+      .replace(SPACES, ' ')
       .replace(/^ | $/g, '').toLowerCase().replace(/ß/g, 'ss').replace(/ς/g, 'σ');
   }
 
@@ -70,7 +72,7 @@
     for (var part of segments.segment(text)) {
       var word = window.kazmaSearchFold(part.segment);
       if (!word) {
-        if (offset && /\s/.test(part.segment)) space = true;
+        if (offset && SPACE.test(part.segment)) space = true;
         continue;
       }
       offset += (space ? 1 : 0) + word.length;

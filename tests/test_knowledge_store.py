@@ -281,6 +281,9 @@ def test_arabic_search_and_english_order(monkeypatch):
     expected = {q: [i] for q, i in first.items()}
     assert top == expected
     assert judged == expected
+    # "And a school" may also be one word of its own, as "a pillow" is (وسادة, السادة): perhaps related.
+    sure = {q: index.search_sync(q, "lib", top_k=1)[0].strength for q in ("مدرسة", "والمدرسة", "ومدرسه")}
+    assert sure == {"مدرسة": "strong", "والمدرسة": "strong", "ومدرسه": "weak"}
     assert not rows("كرة") and not rows("لطيف")
     add(40, "سلمى تسلم على الجيران", "two")
     add(41, "مدرسة جديدة في قلب المدينة قرب شاطئ البحر", "two")

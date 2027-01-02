@@ -191,19 +191,23 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
     bare_terms = [without_prefix(term, "وف") or term for term in terms]
     alternatives = {t: prefix_forms(t) for t in terms if not t.isascii()}
     # Keep the guard below for an ambiguous lone conjunction: وسادة is
-    # not evidence for سادة alone. A name or an article disambiguates it.
-    if len(terms) == 1 and bare_terms != terms and not name_alphabets.is_a_name(bare_terms[0]):
-        alternatives[terms[0]].discard(bare_terms[0])
+    # not evidence for سادة alone, and only half of it for السادة ("perhaps
+    # related"). A name or an article disambiguates it.
+    doubtful: set[str] = set()
+    if len(terms) == 1 and bare_terms != terms and not name_alphabets.is_a_name(bare := bare_terms[0]):
+        doubtful = set() if bare.startswith("ال") else alternatives[terms[0]] & prefix_forms(bare)
+        alternatives[terms[0]] -= {bare, *doubtful}
     scored: list[tuple[KnowledgeHit, float]] = []
     for hit in candidates:
         sim = sims.get(hit.chunk_id)
         lift = sim - background if sim is not None else 0.0
         passage = f"{hit.document_title}\n{hit.content}"
-        cov = coverage(terms, passage, asked=query)
+        cov, perhaps = coverage(terms, passage, asked=query), 0.0
         if alternatives and cov < 1:
             words = set(text_words(fold_for_search(passage)))
             held = sum(t in words or not words.isdisjoint(alternatives.get(t, ())) for t in terms)
             cov = max(cov, held / len(terms))
+            perhaps = 0 if words.isdisjoint(doubtful) else 0.5
         if bare_terms != terms and cov < 1:
             # A possible conjunction may add evidence, never supply all of it.
             # For a lone payroll term require separate employment context.
@@ -211,7 +215,7 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
                        and not {"موظف", "موظفين", "عمل", "عامل", "عمال", "وظيفه", "شهري"}.isdisjoint(content_terms(passage)))
             if cov > 0 or payroll:
                 cov = max(cov, coverage(bare_terms, passage, asked=query))
-        scored.append((hit, round(lift + cov_weight * cov, 12)))
+        scored.append((hit, round(lift + cov_weight * max(cov, perhaps), 12)))
     best = max(ev for _hit, ev in scored)
     cutoff = max(floor, best - gap)
     kept = [row for row in scored if row[1] >= cutoff]
