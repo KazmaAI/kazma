@@ -17,6 +17,7 @@ os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 
 import asyncio
 import logging
+import threading
 import time
 
 logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
@@ -151,15 +152,19 @@ def _ensure_generated_secrets() -> None:
 def _warm_memory_model() -> None:
     """Load the model that searches memory by meaning. Until it is there, a
     search waits for it up to its own time limit and then uses words."""
-    from kazma_core.memory.embedder import get_embedder
-
-    emb = get_embedder()
-    if emb is None:
-        logger.warning("[Memory] V2 embedder is None — dense recall will degrade to FTS5. "
-                       "Install the rag extra: pip install -e '.[rag]'")
-        return
     started = time.monotonic()
-    sample = emb.encode("kazma memory warmup")
+    try:
+        from kazma_core.memory.embedder import get_embedder
+
+        emb = get_embedder()
+        if emb is None:
+            logger.warning("[Memory] V2 embedder is None — dense recall will degrade to FTS5. "
+                           "Install the rag extra: pip install -e '.[rag]'")
+            return
+        sample = emb.encode("kazma memory warmup")
+    except Exception as e:  # noqa: BLE001 - the last stop of its own thread
+        logger.warning("[Memory] V2 embedder pre-warm failed: %s", e)
+        return
     if not sample:
         logger.warning("[Memory] V2 embedder gave no vector: memory is searched by words for now")
         return
@@ -2859,7 +2864,8 @@ class KazmaAppBuilder:
         elif os.environ.get("KAZMA_EMBEDDER_PREWARM", "").strip().lower() in ("0", "false", "no", "off"):
             logger.info("[Memory] Skipped embedder pre-warm — KAZMA_EMBEDDER_PREWARM=0")
         else:
-            spawn_background(asyncio.to_thread(_warm_memory_model), name="memory-model")
+            # A daemon: a stop during the load doesn't wait for it.
+            threading.Thread(target=_warm_memory_model, name="memory-model", daemon=True).start()
 
     async def _on_shutdown(self) -> None:
         """Release only after teardown finishes; process death fences failures."""

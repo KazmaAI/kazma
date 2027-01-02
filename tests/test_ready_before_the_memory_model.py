@@ -25,9 +25,16 @@ def model(monkeypatch):
     monkeypatch.delenv("KAZMA_DEMO_MODE", raising=False)
     monkeypatch.setattr("kazma_core.memory.embedder.get_embedder", lambda: SimpleNamespace(encode=encode, dim=1))
     for level in ("info", "warning"):  # at the logger: an app's first start sets logging up anew
-        monkeypatch.setattr(app.logger, level, lambda text, *args, **_: seen.said.append(text % args))
+        monkeypatch.setattr(app.logger, level, lambda text, *args, **_: seen.said.append(text % args if args else text))
     yield seen
     seen.loaded.set()
+    for thread in threading.enumerate():
+        if thread.name == "memory-model":
+            thread.join(timeout=20)
+
+
+def _loading() -> threading.Thread:
+    return next(thread for thread in threading.enumerate() if thread.name == "memory-model")
 
 
 @pytest.mark.parametrize(("vector", "line"), [([0.0], "V2 embedder ready after"), ([], "V2 embedder gave no vector")])
@@ -37,9 +44,18 @@ def test_kazma_is_ready_while_the_memory_model_loads(model, vector, line):
         assert model.asked.wait(timeout=20), "the model is loaded at the start, without waiting for a question"
         assert client.get("/health/live").status_code == 200
         assert not any("V2 embedder" in said for said in model.said)
+        loading = _loading()
         model.loaded.set()
-    assert [said for said in model.said if "V2 embedder" in said and line in said]  # the stop waits for it
+        loading.join(timeout=20)
+        assert any(said.startswith(f"[Memory] {line}") for said in model.said)
     assert model.calls == 1
+
+
+def test_a_stop_does_not_wait_for_the_model(model):
+    with TestClient(app.create_app()):
+        assert model.asked.wait(timeout=20)
+        loading = _loading()
+    assert loading.is_alive() and loading.daemon and not model.loaded.is_set()
 
 
 def test_switched_off_the_start_asks_for_no_model(model, monkeypatch):
