@@ -17,9 +17,12 @@ import json
 import logging
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
+from kazma_core.memory.v2_health import build_v2_health
 
 
 @pytest.fixture()
@@ -324,3 +327,98 @@ def test_the_whole_audit_log_is_exported(mem):
     out = export_nightly_snapshots(tenant_id="default")
     assert out.counts["audit"] == 25_000  # the old export stopped at 20,000
     assert sum(1 for _ in out["audit"].open(encoding="utf-8")) == 25_000
+
+
+_EPISODE = "INSERT INTO episodes(id,session_id,turn_number,created_at) VALUES ('e','s',1,1)"
+_ENTITY = "INSERT INTO entities(id,tenant_id,type,name,belief_count) VALUES ('t','a','concept','Tree',0)"
+
+
+def test_health_counts_once_without_writes(mem, monkeypatch):
+    counts = []
+    original = sqlite3.connect
+
+    def snapshot():
+        files = {}
+        for path in mem.dir.glob("memory_*.db"):
+            with closing(original(path)) as conn:
+                files[path] = conn.execute("PRAGMA schema_version").fetchone(), path.read_bytes()
+        return files
+
+    def trace(path, *args, **kwargs):
+        conn = original(path, *args, **kwargs)
+        if "memory_" in str(path):
+            conn.set_trace_callback(lambda sql: counts.append(sql) if "COUNT(" in sql.upper() else None)
+        return conn
+
+    mem.db.close()
+    mem.ops.close()
+    before = snapshot()
+    monkeypatch.setattr(sqlite3, "connect", trace)
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(lambda _: build_v2_health(), range(2))
+    assert first["db_available"] and second["db_available"] and snapshot() == before
+    assert sum("SELECT COUNT(*) FROM entities WHERE (" in sql for sql in counts) == 1
+    counts.clear()
+    assert build_v2_health()["quality"]["available"]
+    assert not [s for s in counts if "memory_task_queue" not in s and "memory_graph_outbox" not in s]
+
+
+@pytest.mark.parametrize("counter", [True, False])
+def test_health_counts_minute(mem, monkeypatch, counter):
+    if not counter:
+        with mem.db:
+            mem.db.execute("DELETE FROM memory_change_seq")
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    assert build_v2_health()["recent_audits"] == 0
+    with mem.ops:
+        mem.ops.execute("INSERT INTO memory_task_queue(id,task_type,status,created_at,updated_at,payload_json) "
+                        "VALUES ('x','turn','pending',?,1,'{}')", (now,))
+        mem.ops.execute("INSERT INTO memory_audit_log VALUES ('x','a',?,'e','t','i','a','r',NULL,NULL)", (now,))
+    now += 59
+    poll = build_v2_health()
+    assert poll["queue"]["oldest_pending_s"] == 59 and poll["recent_audits"] == 0
+    now += 1
+    assert build_v2_health()["recent_audits"] == 1
+    assert bool(mem.db.execute("SELECT * FROM memory_change_seq").fetchall()) == counter
+
+
+def test_health_counts_commits_and_scope(mem):
+    assert build_v2_health()["entities"] == 0
+    fact = ("INSERT INTO beliefs(id,subject,predicate,predicate_type,object,valid_from,ingested_at) "
+            "VALUES ('b','t','color','set','blue',1,1)")
+    for sql, key in ((_EPISODE, "episodes"), (fact, "beliefs")):
+        with mem.db:
+            mem.db.execute(sql)
+        assert sum(build_v2_health()[key].values()) == 1
+    with mem.db:
+        mem.db.execute(_ENTITY)
+    assert build_v2_health()["entities"] == 1
+    for details in (False, True):
+        for tenant, n in (("a", 1), ("b", 0)):
+            out = build_v2_health(tenant, install_details=details)
+            assert out["entities"] == n and ("findability" in out) == details
+    with mem.db:
+        mem.db.execute("DELETE FROM entities")
+    assert build_v2_health()["entities"] == 0
+
+
+def test_health_counts_retry_and_replacement(mem, monkeypatch):
+    from kazma_core.memory.schema_v2 import ensure_primary_schema
+
+    with closing(mem.db), mem.db:
+        mem.db.execute(_ENTITY)
+    with monkeypatch.context() as patch:
+        patch.setattr("kazma_core.memory.graph_hygiene.graph_hygiene_report", _locked)
+        assert "entities" not in build_v2_health()["graph"]
+    assert build_v2_health()["graph"]["entities"] == 1
+    db = mem.dir / "memory_state.db"
+    other = db.with_suffix(".new")
+    with closing(sqlite3.connect(other)) as conn, conn:
+        ensure_primary_schema(conn)
+        conn.execute(_EPISODE)  # same sequence, different file
+    other.replace(db)
+    assert build_v2_health()["episodes"]["episodic"] == 1
+    db.unlink()
+    assert not build_v2_health()["db_available"]

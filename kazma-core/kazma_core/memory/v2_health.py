@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -59,12 +61,8 @@ def count_current_facts(tenant_id: str | None = None) -> int | None:
         conn.close()
 
 
-def _safe_count(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
-    try:
-        row = conn.execute(sql, params).fetchone()
-        return int(row[0]) if row else 0
-    except Exception:
-        return 0
+_COUNT_LOCK = threading.Lock()
+_COUNTS: dict[tuple, tuple[int | None, float, dict]] = {}
 
 
 def _lifecycle_signals(out: dict[str, Any], *, install_details: bool) -> None:
@@ -174,7 +172,8 @@ def _quality(out: dict[str, Any], tenant_id: str | None, *, scoped: bool) -> Non
     from kazma_core.memory.recall_records import signals
     from kazma_core.memory.vector_engine import narrowing_health
 
-    out["quality"] = signals(since=_time.time() - 7 * 86400.0, tenant_id=tenant_id if scoped else None)
+    if "quality" not in out:
+        out["quality"] = signals(since=_time.time() - 7 * 86400.0, tenant_id=tenant_id if scoped else None)
     out["incidents"] = open_incidents()
     # Meaning search narrowed past a size, checked against the full scan
     # (part H, F15): how often it was, and differed.
@@ -304,26 +303,21 @@ def build_v2_health(
     out["embedder_ready"] = readiness["ready"]
     out["embedder_state"] = readiness["state"]
 
-    primary_conn = None
-    ops_conn = None
-    try:
-        import os
+    count_failed = False
 
-        from kazma_core.memory.schema_v2 import ensure_ops_schema, ensure_primary_schema
-        from kazma_core.paths import memory_ops_db, primary_memory_db
+    def _safe_count(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
+        nonlocal count_failed
+        try:
+            return int(conn.execute(sql, params).fetchone()[0])
+        except sqlite3.Error:
+            count_failed = True
+            return 0
 
-        if not os.path.exists(primary_memory_db()):
-            return _finish_health(out, install_details)
-        primary_conn = sqlite3.connect(primary_memory_db(), check_same_thread=False)
-        primary_conn.row_factory = sqlite3.Row
-        ensure_primary_schema(primary_conn)
-        out["db_available"] = True
-        # The Neo4j copy as the last graph sync pass left it (never a call to
-        # Neo4j from health): in sync, behind N, unreachable, not configured.
-        from kazma_core.memory.graph_sync import graph_copy_status
+    def count_rows(primary_conn: sqlite3.Connection, ops_conn: sqlite3.Connection | None) -> dict:
+        nonlocal count_failed
+        from kazma_core.memory.recall_records import signals
 
-        out["graph"]["copy"] = graph_copy_status(primary_conn)
-
+        out: dict = {"beliefs": {}, "episodes": {}, "procedural_dags": {}}
         # Beliefs
         out["beliefs"]["active"] = _safe_count(
             primary_conn,
@@ -356,13 +350,16 @@ def build_v2_health(
 
                 out["tenants"] = tenants_outside_spaces(primary_conn)
             except (sqlite3.Error, RuntimeError):
+                count_failed = True
                 logger.warning("[v2_health] memory tenants could not be counted", exc_info=True)
 
         # Findability (docs/plans/MEMORY_NOTHING_LOST_PLAN.md, item G): the
         # install's repair and recovery state.
         if install_details:
             findability = _findability(primary_conn)
-            if findability is not None:
+            if findability is None:
+                count_failed = True
+            else:
                 out["findability"] = findability
 
         # Weekly topic summaries (plan C2): written, being rewritten, weeks done.
@@ -371,13 +368,8 @@ def build_v2_health(
 
             out["summaries"] = summary_health(primary_conn, tenant_id=tenant_id if scoped else None)
         except sqlite3.Error:
+            count_failed = True
             logger.warning("[v2_health] weekly summary counts unreadable", exc_info=True)
-
-        # The Postgres mirror as the last sync pass found it (empty: no mirror,
-        # or no pass since boot).
-        from kazma_core.memory.state_backend import last_mirror_sync
-
-        out["mirror"] = last_mirror_sync()
 
         # How clean the graph is (graph_hygiene): read-only counts + examples,
         # beside the graph store's own entries. Assigned whole from 2026-10-03,
@@ -386,8 +378,9 @@ def build_v2_health(
         try:
             from kazma_core.memory.graph_hygiene import graph_hygiene_report
 
-            out["graph"] = {**out["graph"], **graph_hygiene_report(primary_conn, tenant_id=tenant_id)}
+            out["hygiene"] = graph_hygiene_report(primary_conn, tenant_id=tenant_id)
         except sqlite3.Error:
+            count_failed = True
             logger.warning("[v2_health] graph hygiene counts unreadable", exc_info=True)
 
         # Entities + procedural DAGs
@@ -402,6 +395,7 @@ def build_v2_health(
 
             out["entity_key"] = "tenant_and_id" if tenant_keyed(primary_conn) else "id"
         except sqlite3.Error:
+            count_failed = True
             logger.warning("[v2_health] entity key unreadable", exc_info=True)
         out["procedural_dags"]["active"] = _safe_count(
             primary_conn,
@@ -414,10 +408,53 @@ def build_v2_health(
             tparams,
         )
 
-        # Ops DB: queue + audits (the install's)
-        if install_details and os.path.exists(memory_ops_db()):
-            ops_conn = sqlite3.connect(memory_ops_db(), check_same_thread=False)
-            ensure_ops_schema(ops_conn)
+        if ops_conn is not None:
+            out["recent_audits"] = _safe_count(
+                ops_conn, "SELECT COUNT(*) FROM memory_audit_log WHERE timestamp > ?", (time.time() - 86400,))
+        out["quality"] = signals(since=time.time() - 7 * 86400, tenant_id=tenant_id if scoped else None, health=True)
+        if out["quality"].pop("_failed", False) or not out["quality"]["available"]:
+            count_failed = True
+        return out
+
+    primary_conn = ops_conn = None
+    try:
+        from kazma_core.memory import embedder, graph_sync, state_backend, sweep_cursors
+        from kazma_core.memory.schema_v2 import ensure_ops_schema, ensure_primary_schema
+        from kazma_core.paths import memory_ops_db, primary_memory_db
+
+        path = Path(primary_memory_db())
+        if not path.is_file():
+            return _finish_health(out, install_details)
+        primary_conn = sqlite3.connect(path, check_same_thread=False)
+        primary_conn.row_factory = sqlite3.Row
+        st = path.stat()
+        key = (path, st.st_dev, st.st_ino, getattr(st, "st_birthtime_ns", None), tparams, install_details,
+               embedder.get_embedding_model_name(), embedder.get_embedding_dim())
+        with _COUNT_LOCK:
+            seq = sweep_cursors._seq(primary_conn)
+            previous = _COUNTS.get(key)
+            now = time.monotonic()
+            counts = previous[2] if previous and previous[0] == seq and now < previous[1] else None
+            # An older store without the counter expires by time alone.
+            if counts is None and (seq is not None or not primary_conn.execute("PRAGMA table_info(episodes)").fetchone()):
+                ensure_primary_schema(primary_conn)
+                seq = sweep_cursors._seq(primary_conn)
+            out["db_available"] = True
+            if install_details and Path(memory_ops_db()).is_file():
+                ops_conn = sqlite3.connect(memory_ops_db(), check_same_thread=False)
+                ensure_ops_schema(ops_conn)
+            if counts is None:
+                # Keep the sequence from BEFORE the reads so a racing commit invalidates them.
+                counts = count_rows(primary_conn, ops_conn)
+                if not count_failed:
+                    if len(_COUNTS) >= 32 and key not in _COUNTS:
+                        del _COUNTS[next(iter(_COUNTS))]
+                    _COUNTS[key] = seq, now + 60, counts
+        out.update(counts)
+        out["graph"].update(out.pop("hygiene", {}))
+        out["graph"]["copy"] = graph_sync.graph_copy_status(primary_conn)
+        out["mirror"] = state_backend.last_mirror_sync()
+        if ops_conn is not None:
             from kazma_core.memory.task_queue import queue_failures
 
             failed = [(tid, job) for tid, (job, done) in queue_failures(ops_conn).items() if not done]
@@ -430,11 +467,6 @@ def build_v2_health(
                     ops_conn, "SELECT COUNT(*) FROM memory_task_queue WHERE status=?", (st,)
                 )
             out["queue"].update(_queue_ages(ops_conn))
-            out["recent_audits"] = _safe_count(
-                ops_conn,
-                "SELECT COUNT(*) FROM memory_audit_log WHERE timestamp > ?",
-                (__import__("time").time() - 86400,),
-            )
 
         # Overall status
         if out["db_available"]:
