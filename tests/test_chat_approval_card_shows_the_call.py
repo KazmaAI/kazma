@@ -152,7 +152,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
         return bodies
 
     async def say(app: str, text: str, asks: dict | None = None) -> list[dict]:
-        asked = [SimpleNamespace(id="gate-1", value={"type": "hitl_approval", **asks})] if asks else []
+        asked = [SimpleNamespace(id=asks.get("interrupt_id") or "gate-1", value={"type": "hitl_approval", **asks})] if asks else []
         paused = list(asked) if text.startswith("/hitl") else []  # an answer finds the card, a request makes it
 
         async def state(_config: dict) -> SimpleNamespace:
@@ -169,14 +169,17 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
 
     async def ask(app: str, payload: dict) -> tuple[list[dict], str, list[str]]:
         hitl._recent_cards.clear()
-        first, thread = await say(app, "اكتب", payload), f"gw-{app}-7"
+        # An approval belongs to one chat: the same id in a second one is somebody else's.
+        thread, gate = f"gw-{app}-7", f"{app}-gate-1"
+        payload = {**payload, "interrupt_id": gate}
+        first = await say(app, "اكتب", payload)
         await hitl._deliver_resume(manager, platform=app, target_id=_build_target_id(app, place(app)), ctx=place(app),
-                                   thread_id=thread, result_state={}, chained={**payload, "interrupt_id": "gate-1"},
+                                   thread_id=thread, result_state={}, chained=payload,
                                    fallback_text="")
         assert first and first == got(app), "a resumed turn's card is not the card a turn asks with"
         pressed = [body.get("buttons", []) if app == "whatsapp" else arrive.buttons(app, body) for body in first]
         assert not any(pressed[:-1]), "Approve arrives before the end of the call, which may never arrive"
-        return first, f"{thread}~gate-1", pressed[-1]
+        return first, f"{thread}~{gate}", pressed[-1]
 
     return SimpleNamespace(card=lambda app, payload: asyncio.run(ask(app, payload)), got=got, say=say, manager=manager,
                            discord=discord, client=client, place=place)
