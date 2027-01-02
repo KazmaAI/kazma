@@ -6,8 +6,8 @@ a reply the platform did not take was gone. Now every reply Kazma sends to a
 chat (``OutboundMessage.durable``, the default) is written here first, in
 ``chat_outbox.db`` beside the other stores:
 
-* ``begin`` records it as ``sending`` before the first try, which runs at
-  once as before (no added wait for the person);
+* the gateway queues it due now and immediately tries the chat's replies
+  through this one, in order. Only a refusal under two minutes holds the rest;
 * the try's report (``send_report``) decides what happens next: taken by the
   platform -> ``sent``; nothing arrived -> ``pending``, tried again after
   30 s, doubling to 15 minutes, for up to two hours (``GatewayManager``'s
@@ -194,6 +194,21 @@ class ChatOutbox:
              getattr(outbound, "warning_for", "") or None)))
         return row_id
 
+    def receipt(self, row_id: str, text: str) -> SendResult | None:
+        """Read this reply's own outcome, including a try still in flight."""
+        row = self._tx(lambda c: c.execute(
+            "SELECT state, target_id, last_error FROM outbox WHERE id = ?", (row_id,)).fetchone())
+        if row is None:
+            return None
+        state, target, reason = row
+        if unwritten := self._unwritten.get(row_id):
+            state, _, reason = unwritten
+        if state == "sent":
+            return SendResult.sent(target)
+        if state in ("sending", "partial", "unknown"):
+            return SendResult.uncertain(text, partial=state == "partial")
+        return SendResult(reason) if reason and reason.startswith("Error:") else SendResult.refused(reason or state)
+
     def start_attempt(self, row_id: str) -> bool:
         """Only this owner's reservation can cross the send boundary."""
         return self._tx(lambda c: c.execute(
@@ -264,6 +279,7 @@ class ChatOutbox:
             logger.warning("[chat_outbox] could not release reservations until the next pass")
 
     def claim_due(self, now: float | None = None, limit: int = 20, *,
+                  through: str = "", tried: tuple[str, ...] = (),
                   busy: tuple[str, ...] = ()) -> tuple[list[tuple[str, Any, float]], list[dict[str, Any]]]:
         """Claim the replies due another try. Returns ``(to_send, gave_up)``:
         ``(row id, reply, first tried at)`` for each to send, and the rows
@@ -280,13 +296,22 @@ class ChatOutbox:
                       "target_id NOT IN (SELECT value FROM json_each(?))) OR "
                       "(owner = ? AND id IN (SELECT value FROM json_each(?))))",
                       (now, json.dumps(busy), self.owner, json.dumps(list(abandoned))))
+            # A due row pulls in its predecessors, never its younger sleeping
+            # siblings. Rank across chats before limiting, without loading payloads.
             rows = c.execute(
+                "WITH waiting AS (SELECT rowid AS seq, target_id, created_at, "
+                "max(next_attempt_at <= ?) OVER (PARTITION BY target_id ORDER BY created_at DESC, rowid DESC) AS due "
+                "FROM outbox AS p WHERE state = 'pending' AND target_id NOT IN (SELECT value FROM json_each(?)) "
+                "AND target_id NOT IN (SELECT target_id FROM outbox WHERE state = 'reserved' "
+                "OR (state = 'sending' AND lease_until > ?)) "
+                "AND id NOT IN (SELECT value FROM json_each(?)) "
+                "AND (? = '' OR rowid <= (SELECT rowid FROM outbox WHERE id = ? AND target_id = p.target_id "
+                "AND state = 'pending'))) "
                 "SELECT id, target_id, platform, payload, attempts, created_at, last_error FROM outbox "
-                "WHERE rowid IN (SELECT rowid FROM outbox WHERE state = 'pending' AND next_attempt_at <= ? "
-                "AND target_id NOT IN (SELECT value FROM json_each(?)) "
-                "ORDER BY row_number() OVER (PARTITION BY target_id ORDER BY created_at, rowid), "
-                "created_at, rowid LIMIT ?) ORDER BY created_at, rowid",
-                (now, json.dumps(busy), limit)).fetchall()
+                "WHERE rowid IN (SELECT seq FROM waiting WHERE due "
+                "ORDER BY row_number() OVER (PARTITION BY target_id ORDER BY created_at, seq), "
+                "created_at, seq LIMIT ?) ORDER BY created_at, rowid",
+                (now, json.dumps(busy), now, json.dumps(tried), through, through, limit)).fetchall()
             to_send, gave_up = [], []
             for row in rows:
                 if now - row["created_at"] >= GIVE_UP_AFTER_S:
@@ -294,7 +319,7 @@ class ChatOutbox:
                               "WHERE id = ?", (now, row["id"]))
                     c.execute("INSERT OR IGNORE INTO owed_notices (target_id, since) VALUES (?, ?)",
                               (row["target_id"], now))
-                    gave_up.append({"platform": row["platform"], "attempts": row["attempts"],
+                    gave_up.append({"id": row["id"], "platform": row["platform"], "attempts": row["attempts"],
                                     "error": row["last_error"] or ""})
                     continue
                 c.execute("UPDATE outbox SET state = 'reserved', owner = ?, "

@@ -132,8 +132,8 @@ def test_the_texts_of_two_cards_sent_at_once_are_told_apart(chat, app):  # noqa:
     async def both() -> None:
         for card in cards:
             await gate_pending_from_payload({**card, "thread_id": card["interrupt_id"]})
-        await asyncio.gather(*(whole_command.send_card(
-            chat.manager, app, _build_target_id(app, place), card, "t", place) for card in cards))
+        assert all(await asyncio.gather(*(whole_command.send_card(
+            chat.manager, app, _build_target_id(app, place), card, card["interrupt_id"], place) for card in cards)))
 
     asyncio.run(both())
     seen = [text for body in chat.got(app) if HEAD.search(text := read(app, [body])[0]) or "hitl deny" in text]

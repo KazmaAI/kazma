@@ -109,6 +109,155 @@ def _states(store: ChatOutbox) -> dict[str, int]:
 # -- the outbox ------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("first,second", [("one", "two"), ("الأول", "الثاني")])
+@pytest.mark.parametrize("path", ["direct", "younger due", "refused again"])
+async def test_order_after_restart(tmp_path, path, first, second):
+    app = _Fake(["refused"])
+    manager, box = _manager(tmp_path, app)
+    assert not await manager.send(_reply(first))
+    manager, box = _manager(tmp_path, app)
+    box.recover()
+    if path == "direct":
+        assert (await manager.send_result(_reply(second))).outcome == "sent"
+    else:
+        box.begin(_reply(second), pending=True)
+        if path == "refused again":
+            _due(box, 31)
+            app.answers.append("refused")
+            await manager._drain_outbox_once()
+            assert app.calls == 2 and not app.delivered and box.counts() == {"pending": 2}
+            _due(box, 61)
+        await manager._drain_outbox_once()
+    assert [t.splitlines()[-1] for t in app.delivered] == [first, second]
+
+
+async def test_half_hour_outage(tmp_path):
+    attempts = []
+
+    class Offline(_Fake):
+        async def send(self, outbound):
+            attempts.append(outbound.text)
+            return await super().send(outbound)
+
+    app = Offline(["refused"] * 5)
+    manager, box = _manager(tmp_path, app)
+    chats = "12121"
+    for i, chat in enumerate(chats):
+        assert not await manager.send(OutboundMessage(f"telegram:{chat}", f"{chat}.{i}"))
+    assert attempts == ["1.0", "2.1", "1.0", "2.1", "1.0"] and box.counts() == {"pending": 5}
+    _due(box, 1800)
+    await manager._drain_outbox_once()
+    arrived = [t.splitlines()[-1] for t in app.delivered]
+    for chat in "12":
+        assert [t for t in arrived if t.startswith(chat)] == [f"{c}.{i}" for i, c in enumerate(chats) if c == chat]
+    assert len(app.delivered) == 5 and not await manager._drain_outbox_once()
+
+
+async def test_two_minute_limit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from kazma_gateway import gateway
+
+    for module in (gateway, chat_outbox):
+        monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: 1000))
+
+    class RefusesOne(_Fake):
+        async def send(self, outbound):
+            if outbound.text.endswith("bad"):
+                self.answers.append("refused")
+            return await super().send(outbound)
+
+    app = RefusesOne()
+    manager, box = _manager(tmp_path, app)
+    assert not await manager.send(_reply("bad"))
+    assert (await manager.send_result(_reply("two"))).outcome == "not_sent"
+    _due(box, 119)
+    await manager._drain_outbox_once()
+    assert not app.delivered
+    _due(box, 1)
+    await manager._drain_outbox_once()
+    assert len(app.delivered) == 1 and app.delivered[0].endswith("two")
+    assert await manager.send(_reply("three"))
+    assert app.delivered[-1] == "three" and box.counts() == {"sent": 2, "pending": 1}
+
+
+async def test_concurrent_handover(tmp_path):
+    app, order = _Fake(["refused"]), []
+    manager, box = _manager(tmp_path, app)
+
+    async def writer():
+        for _ in range(5):
+            order.append(str(len(order)))
+            await manager.send(_reply(order[-1]))
+
+    await asyncio.gather(*(writer() for _ in range(10)))
+    assert app.delivered == order and box.counts() == {"sent": 50}
+
+
+async def test_slow_chats_hold_nobody_up(tmp_path):
+    back = asyncio.Event()
+
+    class Slow(_Fake):
+        async def send(self, outbound):
+            if outbound.text.startswith("slow"):
+                await back.wait()
+            return await super().send(outbound)
+
+    app = Slow()
+    manager, box = _manager(tmp_path, app)
+    for i in range(25):  # more chats than the poller takes at once, all kept and due
+        box.begin(OutboundMessage(f"telegram:{i}", f"slow {i}"), pending=True)
+    await manager._drain_outbox_once(wait=False)
+    waiting = [asyncio.create_task(manager.send(OutboundMessage(f"telegram:{i}", f"slow {i}"))) for i in range(50, 80)]
+    await asyncio.sleep(0.2)
+    assert await asyncio.wait_for(manager.send(_reply("quick")), 5) and app.delivered == ["quick"]
+    back.set()
+    assert all(await asyncio.gather(*waiting))
+    while await manager._drain_outbox_once():
+        pass
+    assert len(app.delivered) == len(set(app.delivered)) == 56 and box.counts() == {"sent": 56}
+
+
+async def test_receipt_beyond_a_full_batch(tmp_path):
+    app = _Fake(["refused"] + ["ok"] * 20 + ["partial"])
+    manager, box = _manager(tmp_path, app)
+    for i in range(21):
+        box.begin(_reply(str(i)), pending=True)
+    _due(box, 121)
+    assert (await manager.send_result(_reply("last"))).outcome == "partial"
+    assert [t.splitlines()[-1] for t in app.delivered] == [str(i) for i in range(1, 21)] + ["last [first part]"]
+    assert app.calls == 22 and box.counts() == {"sent": 20, "partial": 1, "pending": 1}
+
+
+@pytest.mark.parametrize("sending", [True, False])
+async def test_one_waiting_copy(tmp_path, sending):
+    app, reply = _Fake(), _reply(reply_id="same")
+    manager, box = _manager(tmp_path, app)
+    row = box.begin(reply)
+    if not sending:
+        box.finish(row, "not_sent")
+    result = await manager.send_result(reply)
+    if sending:
+        box.finish(row, "not_sent")
+    _due(box, 31)
+    await manager._drain_outbox_once()
+    assert app.delivered == [reply.text]
+    assert result.outcome == ("unknown" if sending else "not_sent")
+    assert await manager.send(reply) and app.calls == 2
+
+
+async def test_first_card_checks_the_question(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    app = _Fake()
+    manager, _ = _manager(tmp_path, app)
+    card = OutboundMessage("telegram:42", "approve?", context_metadata={"approval_card": "t~g"})
+    monkeypatch.setattr("kazma_gateway.adapters.markup.closed_card_reason", AsyncMock(side_effect=["timed_out", ""]))
+    result = await manager.send_result(card)
+    assert app.calls == 0 and result == "Error: approval: timed_out"
+    assert await manager.send(card)
+
+
 def test_a_refused_reply_is_tried_again_and_delivered_once(tmp_path):
     adapter = _Fake(["refused", "ok"])
     manager, store = _manager(tmp_path, adapter)
@@ -444,7 +593,7 @@ async def test_shutdown_during_batch_preserves_unattempted_replies(tmp_path):
     assert recovered.recover() == 1
     assert recovered.counts() == {"unknown": 1, "pending": 2}
     assert await restarted._drain_outbox_once() == 2
-    assert sorted(slow.delivered + adapter.delivered) == ["one", "three", "two"]
+    assert slow.delivered + adapter.delivered == ["one", "two", "three"]
 
 
 @pytest.mark.parametrize("word", ["paragraph", "المحادثات"])
@@ -569,7 +718,8 @@ async def test_only_the_recovered_answer_loses_its_warning(tmp_path, monkeypatch
     from tests.test_gateway_terminal_answer import CompletedGraph, IncomingMessage
 
     keep_models_out(monkeypatch)
-    adapter = _Fake(["refused", "refused", "read_timeout", "refused"])
+    # The first warning triggers a retry of its answer before the second answer is offered.
+    adapter = _Fake(["refused", "ok", "read_timeout", "refused"])
     manager, box = _manager(tmp_path, adapter)
     for _ in range(2):
         msg = IncomingMessage("telegram", "telegram:42", answer,
