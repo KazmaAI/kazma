@@ -141,7 +141,9 @@ def build_resume_command(
         if semantic_option is not None:
             value: Any = {tcid: semantic_option}
         elif choices:
-            value = dict(choices)
+            # Only the questions this card asked: a client's other words never reach another card.
+            ids = {str(i.get("tool_call_id") or "") for i in items if isinstance(i, dict)}
+            value = {k: v for k, v in choices.items() if k in ids} or build_resume_value(payload, False)
         else:
             value = build_resume_value(payload, bool(approved))
         return Command(resume=_keyed(value, interrupt_id))
