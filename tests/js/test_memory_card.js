@@ -9,14 +9,15 @@ const html = fs.readFileSync(path.join(ui, "templates/settings.html"), "utf8");
 const card = html.split('id="memory-kb-merge-section"')[1].split('id="memory-backends-section"')[0];
 const endpoint = "/api/settings/memory/merge-kb";
 const saved = { merge_knowledge_into_chat: true, smart_search: false, explain_recall: true,
-    max_pages: 50, page_ceiling: 10000 };
+    share_local_and_cloud: false, max_pages: 50, page_ceiling: 10000 };
 const writes = [];
 let reads = 0, offline = false, refuse = false, unreadable = false, lost = false;
 
-function tab() {
+function tab(lang = "en") {
     const toasts = [];
     const page = { console, URLSearchParams, location: { search: "" }, addEventListener() {},
-        document: { getElementById: () => null }, showToast: (msg, type) => toasts.push(type),
+        document: { documentElement: { lang }, getElementById: () => null },
+        showToast: (msg, type) => toasts.push(type),
         async fetch(url, options = {}) {
             if (url !== endpoint) return { ok: false };
             if (options.method === "PUT") {
@@ -65,7 +66,20 @@ function tab() {
     await a.change("knowledge-max-pages", 50);
     assert.equal(writes.length, 4, "an unchanged limit in a stale tab must not be submitted");
 
+    for (const value of [true, false]) {
+        await b.change("mem-share-local-cloud", value);
+        assert.deepEqual(writes.at(-1), { share_local_and_cloud: value });
+        assert.equal(b.toasts.at(-1), "success");
+        for (const lang of ["en", "ar"]) {
+            const reload = tab(lang);
+            await reload.app.init();
+            assert.equal(reload.value("mem-share-local-cloud"), value);
+        }
+    }
     refuse = true;
+    await b.change("mem-share-local-cloud", true);
+    assert.equal(b.value("mem-share-local-cloud"), false);
+    assert.equal(b.toasts.at(-1), "error");
     await b.change("mem-smart-search", false);
     assert.equal(b.value("mem-smart-search"), true);
     await b.change("knowledge-max-pages", 17);

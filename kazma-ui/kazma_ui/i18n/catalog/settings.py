@@ -2788,6 +2788,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "شرح الاستدعاء — عرض قناة الاسترجاع لكل ذكرى في صف «الذاكرة المستخدمة» (fts5 / dense / ppr / session)",
         "en": "Explain recall — show each memory's retrieval channel in the Memory used row (fts5 / dense / ppr / session)",
     },
+    "settings.memory_share_local_and_cloud": {
+        "ar": "مشاركة الذاكرة بين المحادثات المحلية والسحابية",
+        "en": "Share memory between local and cloud chats",
+    },
+    "settings.memory_share_local_and_cloud_help": {
+        "ar": "عند التشغيل: يمكن للنموذج السحابي استخدام ما تتذكره كاظمه من محادثات النموذج المحلي دون سؤال. "
+              "عند الإيقاف: تسأل كاظمه مرة واحدة في كل محادثة. "
+              "المحادثات التي سبقت 31 ديسمبر 2026 لا تحمل علامة وتُعامل كمحادثات عادية.",
+        "en": "On: a cloud model can use what Kazma remembers from chats with a local model, without asking. "
+              "Off: Kazma asks once in each chat. "
+              "Chats from before 31 December 2026 carry no mark and count as ordinary.",
+    },
     "settings.memory_failover": {
         "ar": "التراجع عند تعطل البعيد",
         "en": "Failover if remote down",

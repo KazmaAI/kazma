@@ -901,6 +901,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         TOOL_INTEGRITY_KEY: (_strict_bool, "security"),
         TENANT_MODE_KEY: (_tenant_mode, "memory"),
         RELEARN_EMPTIED_FACTS_KEY: (_strict_bool, "memory"),
+        "memory.share_local_and_cloud": (_strict_bool, "memory"),
         TASK_RETENTION_KEY: (_task_retention, "swarm"),
         KB_MAX_PAGES_KEY: (_knowledge_pages, "knowledge"),
         KB_SMART_SEARCH_KEY: (_strict_bool, "knowledge"),
@@ -1115,13 +1116,11 @@ def validate_setting(key: str, value: Any, *, _moving=None) -> tuple[Any, str | 
             return normalize_document_worker_isolation(value), "security"
         # A parent mapping save or backup restore must enforce the same rules.
         if isinstance(value, dict) and name in (
-            "security", "security.execution", "knowledge", "backups", "backups.offsite",
+            "security", "security.execution", "knowledge", "memory", "backups", "backups.offsite",
             "backups.offsite.webdav", "backups.offsite.ftp", "backups.offsite.s3",
         ):
             return {child: validate_setting(name + "." + child, item)[0]
                     for child, item in value.items()}, name.split(".")[0]
-        if name == "memory" and isinstance(value, dict) and "tenant_mode" in value:
-            return {**value, "tenant_mode": _tenant_mode(value["tenant_mode"])}, "memory"
         if name == "documents.ocr" and isinstance(value, dict) and "engine" in value:
             return {**value, "engine": _ocr_engine(value["engine"])}, "documents"
         if (name == "documents" and isinstance(value, dict) and isinstance(value.get("ocr"), dict)

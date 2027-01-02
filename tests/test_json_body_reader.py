@@ -281,7 +281,8 @@ def test_switch_routes(monkeypatch):
                     body.update(extras.get(name, {}))
                     store.reset_mock()
                     r = client.request(method, "/api/" + path, json=body)
-                    if name == "_settings_memory_merge_kb_put" and value in ("false", "0", "off", "true"):
+                    if (name == "_settings_memory_merge_kb_put" and field != "share_local_and_cloud"
+                            and value in ("false", "0", "off", "true")):
                         # Only this route also takes the settings reader's written switches.
                         body[field] = value = value == "true"
                     if name == "a2a" and value is None:
@@ -334,7 +335,8 @@ SWITCH_ROUTES = {
     "tidy_apply": ("POST", "memory/v2/tidy/apply", "irreversible_ok"),
     "_memory_v2_federated_search": ("POST", "memory/v2/federated-search", "include_memory include_knowledge"),
     "_memory_v2_eval_golden": ("POST", "memory/v2/eval/golden", "include_optional"),
-    "_settings_memory_merge_kb_put": ("PUT", "settings/memory/merge-kb", "merge_knowledge_into_chat explain_recall smart_search"),
+    "_settings_memory_merge_kb_put": ("PUT", "settings/memory/merge-kb",
+                                      "merge_knowledge_into_chat explain_recall smart_search share_local_and_cloud"),
     "close": ("POST", "council/demo/close", "final_views"),
     "apply_patch": ("POST", "ide/apply_patch", "replace_all"),
     "apply_patch_set": ("POST", "ide/apply_patch_set", "replace_all"),

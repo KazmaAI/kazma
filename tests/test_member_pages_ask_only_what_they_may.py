@@ -130,7 +130,7 @@ HANDLER_SOMETIMES_ADMIN: dict[str, str] = {
     "/api/mcp/servers/{name}/start": "only an administrator in their own session can approve a command-line key",
     "/api/x/reply/preview": "only an administrator can test outgoing text with safety_only",
     "/api/kb/libraries": "members list their libraries, only admins may lift the crawl limit",
-    "/api/settings/memory/merge-kb": "only a PUT changing the installation page limit requires admin here",
+    "/api/settings/memory/merge-kb": "changing the page limit or sharing local memories requires admin",
     "/api/dashboard/status": "only an admin sees the install's cost breaker and silence timer",
     "/api/memory/graph/clear": "another space's graph needs the admin; the caller's own is theirs",
     "/api/swarm/templates": "GET lists the templates for every role; only POST is the admin's",

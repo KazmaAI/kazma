@@ -152,6 +152,7 @@ SCOPE_RULES: tuple[_ScopeRule, ...] = (
     _ScopeRule("logging.", INSTALL, "log levels and tracing"),
     _ScopeRule("mcp.", INSTALL, "MCP servers and their sign-ins (the machine's, Development)"),
     _ScopeRule("memory.", INSTALL, "memory settings and the memory sweeps' records"),
+    _ScopeRule("memory.share_local_and_cloud", INSTALL, "permission to use local memories in cloud chats"),
     _ScopeRule("models.", INSTALL, "model profiles, details, prices and per-task defaults"),
     _ScopeRule("notifications.", INSTALL, "which messages go where, the push key and the "
               "browsers subscribed (each records the account that subscribed it, and once "

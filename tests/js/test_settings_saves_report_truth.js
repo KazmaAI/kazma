@@ -24,7 +24,7 @@ const jsDir = path.join(__dirname, "..", "..", "kazma-ui", "kazma_ui", "static",
 const MIXINS = ["settings_core.js", "settings_hub.js", "settings_agent.js",
   "settings_integrations.js", "settings_ops.js"];
 const memorySettings = { merge_knowledge_into_chat: true, explain_recall: true, smart_search: false,
-  max_pages: 100, page_ceiling: 10000 };
+  share_local_and_cloud: false, max_pages: 100, page_ceiling: 10000 };
 
 // Methods that check a required field first; with the component's initial
 // (empty) data they refuse before any request, which is correct.

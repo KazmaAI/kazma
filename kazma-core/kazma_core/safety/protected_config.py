@@ -84,6 +84,7 @@ PROTECTED_CONFIG_PREFIXES: tuple[str, ...] = (
     # Where secrets and memory go (FA-126).
     "embedding.",
     "memory.backends.",
+    "memory.share_local_and_cloud",
     "providers.",
     "registry.active_",
     "proxy.",

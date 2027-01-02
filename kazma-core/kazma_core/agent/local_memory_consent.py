@@ -56,6 +56,8 @@ def _marked(space):
 
 def may_retry_open(client, state, patch):
     """Never hand an open local prompt to an unapproved cloud backup."""
+    if patch.get("local_memory_shared"):
+        return True
     try:
         answers = patch.get("local_memory_answers") or state.get("local_memory_answers") or {}
         return (bool(_local_ref(client, next_call=True)) or answers.get(bound_asker() or "") == "yes"
@@ -142,22 +144,38 @@ async def _ask(text, who, answers, asked, interactive):
     return {"local_memory_notice": True}
 
 
+def _share_enabled():
+    from kazma_core.config_store import get_config_store
+    from kazma_core.settings_validation import switch_is_on
+
+    key = "memory.share_local_and_cloud"
+    try:
+        return switch_is_on(get_config_store().snapshot(key).get(key))
+    except store_errors():
+        logger.warning("Memory sharing setting unavailable. Using per-chat consent.")
+        return False
+
+
 async def prepare(state, client, model, allow, messages, text, mode, query):
     from kazma_core.agent.graph_tool_worker import _card_answer
 
     who = bound_asker() or ""
     answers = state.get("local_memory_answers") or {}
-    patch = {"local_memory_mode": "closed"}
+    patch = {"local_memory_mode": "closed", "local_memory_shared": False}
     if not state.get("iteration"):
         patch["local_memory_notice"] = False
     try:
-        local = await asyncio.to_thread(_local_ref, client, model or "", next_call=True)
         interactive = _interactive(state, allow, who)
-        key = "local_memory:" + who
-        # Consume the outstanding choice even if the matching fact changed while waiting.
-        resuming = interactive and _card_answer(0, field=key) is not None
+        # A pending question already started with sharing off. Consume its answer on replay.
+        resuming = interactive and _card_answer(0, field="local_memory:" + who) is not None
+        if state.get("iteration"):
+            shared = state.get("local_memory_shared") is True and state.get("local_memory_mode") == "open"
+        else:
+            shared = not resuming and await asyncio.to_thread(_share_enabled)
+        patch["local_memory_shared"] = shared
+        local = not shared and await asyncio.to_thread(_local_ref, client, model or "", next_call=True)
         # With nothing marked there is nothing to leave out: the turn reads as before, other replicas' rows too.
-        if not resuming and (local or (interactive and answers.get(who) == "yes")
+        if not resuming and (shared or local or (interactive and answers.get(who) == "yes")
                              or not await asyncio.to_thread(_marked, space_of_state(state))):
             patch["local_memory_mode"] = "open"
         elif not state.get("iteration") and who not in answers and (

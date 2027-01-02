@@ -437,6 +437,7 @@ class SupervisorState(TypedDict, total=False):
 
     local_memory_answers: dict[str, str]  # space account -> explicit yes or no in this chat
     local_memory_mode: str
+    local_memory_shared: bool  # install choice at the start of this turn, including its tool rounds
     local_memory_notice: bool
     memory_route: dict[str, str]  # turn id and local model, empty once a cloud client sees it
     _post_turn_memory: dict[str, Any]
