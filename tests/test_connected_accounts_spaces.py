@@ -598,6 +598,7 @@ _DECLARED = {
     "kazma-core/kazma_core/spaces/space_move.py": (
         "a moved space leaves the mail accounts another member connected: it names an extra "
         "account's secrets as a group, and reads none (S4-06)"),
+    "kazma-core/kazma_core/security/key_places.py": "records the owner's mail server digest by slot without reading the sign-in",
     "kazma-core/kazma_core/settings_restore.py": (
         "a settings restore brings back the owner's extra mail accounts only while this vault holds "
         "their sign-in: the owner's names"),
