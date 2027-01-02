@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import quote
 import httpx
 
+from kazma_core.http_tls import trust_env
 from kazma_tui.client import TerminalClient, current
 
 logger = logging.getLogger(__name__)
@@ -117,7 +118,7 @@ def fetch_season_messages_http(
     for base in candidate_api_bases():
         url = session_messages_url(base, session_id)
         try:
-            resp = httpx.get(url, headers=headers, timeout=timeout_cfg)
+            resp = httpx.get(url, headers=headers, timeout=timeout_cfg, trust_env=trust_env(url))
         except Exception:
             continue
         last_status = resp.status_code

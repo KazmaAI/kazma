@@ -111,7 +111,7 @@ def _readiness(port: int | None) -> dict[str, Any]:
     from kazma_core.server_port import server_port
 
     try:
-        resp = httpx.get(f"http://127.0.0.1:{port or server_port()}/health/ready", timeout=5.0)
+        resp = httpx.get(f"http://127.0.0.1:{port or server_port()}/health/ready", timeout=5.0, trust_env=False)
         body = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
         return {"answered": False, "why": type(exc).__name__}
@@ -340,7 +340,7 @@ def send(report: dict[str, Any], *, url: str | None = None, now: float | None = 
     cannot leave is saved, and the result says where and why."""
     import httpx
 
-    from kazma_core.http_tls import shared_ssl_context
+    from kazma_core.http_tls import shared_ssl_context, trust_env
 
     # A collected report already fits (collect); one made elsewhere is cut here.
     report = _fit(report)
@@ -353,7 +353,8 @@ def send(report: dict[str, Any], *, url: str | None = None, now: float | None = 
     if not _within_rate(time.time() if now is None else now):
         return _save(report, f"more than {MAX_PER_HOUR} reports in an hour")
     try:
-        with httpx.Client(timeout=15.0, follow_redirects=False, verify=shared_ssl_context()) as client:
+        with httpx.Client(timeout=15.0, follow_redirects=False, trust_env=trust_env(target),
+                          verify=shared_ssl_context()) as client:
             resp = client.post(target, content=body, headers={"Content-Type": "application/json",
                                                                "User-Agent": "kazma-problem-report"})
         data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}

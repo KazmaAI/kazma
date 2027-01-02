@@ -59,6 +59,7 @@ ROOT = Path(__file__).resolve().parents[1]
 #: pins it (``None``: a ``transport=`` built on PinHostAsyncTransport).
 CLIENT_FACTORIES: dict[str, str | None] = {
     "httpx.Client": None,
+    "kazma_core.http_tls.server_client": None,
     "httpx.AsyncClient": None,
     "requests.Session": None,
     "aiohttp.ClientSession": None,
@@ -619,6 +620,50 @@ def _report(findings, declared: dict[str, str]) -> list[str]:
 # ---------------------------------------------------------------------------
 # The gate
 # ---------------------------------------------------------------------------
+
+
+# Counts per module for fixed cloud and chat APIs, plus the exceptions below.
+_AMBIENT = {
+    "backup/cloud_sync": 13, "agent_skills/installer": 1, "agent_skills/tools": 1, "git_identity": 2,
+    "anthropic_llm": 1, "model_registry": 1, "observability/connector_health": 2, "security/dependency_scanner": 1,
+    "settings_manager": 1, "tools/image_backends/dall_e": 1, "tools/image_backends/flux": 1, "update_watch": 1,
+    "voice/stt": 3, "voice/tts": 1, "x_api/client": 3, "update": 3, "routes_voice": 1,
+    "native/calendar/backends/google_calendar": 2, "native/calendar/backends/outlook_calendar": 3,
+    "native/calendar/oauth_google": 2, "native/email_manager/backends/gmail_api": 1,
+    "native/email_manager/backends/microsoft_graph": 2, "native/email_manager/oauth_gmail": 2,
+    "native/email_manager/oauth_ms": 2, "native/email_manager/oauth_ms_browser": 1,
+    "native/git_github_manager/tools": 5,
+    "adapters/discord": 4, "adapters/slack": 6, "adapters/telegram": 2, "adapters/whatsapp_api": 1,
+    "agent_handler/swarm_output": 1, "routers/github": 1, "routers/github_client": 2,
+    **{f"adapters/{app}_{kind}": 1 for app in ("discord", "telegram", "slack") for kind in ("bus", "diagnose")},
+    "proxy/client": 2,  # _client_common_kwargs forces trust_env=False
+    "memory/backends": 6, "memory/embedder": 1, "mcp/manager": 2,  # separate memory and MCP work
+}
+
+
+def _ambient_lines(module):
+    for call in ast.walk(module.tree):
+        if isinstance(call, ast.Call) and module.qualify(_dotted(call.func)) in {
+            "httpx.Client", "httpx.AsyncClient", "_MCPClient", "httpx.get", "httpx.post", "httpx.request"
+        }:
+            value = next((k.value for k in call.keywords if k.arg == "trust_env"), None)
+            if isinstance(value, ast.Constant) and value.value is False:
+                continue
+            helper = module.qualify(_dotted(value.func)) if isinstance(value, ast.Call) else None
+            local = module.rel == "kazma-core/kazma_core/http_tls.py"
+            if helper != ("trust_env" if local else "kazma_core.http_tls.trust_env"):
+                yield call.lineno
+
+
+def test_every_configured_client_checks_proxy_routing():
+    assert list(_ambient_lines(_Module("from httpx import Client as C\nC(base_url=url)", "x"))) == [2]
+    actual = {}
+    for rel in _product_files():
+        if "httpx" in (source := (ROOT / rel).read_text(encoding="utf-8")):
+            if lines := list(_ambient_lines(_Module(source, rel))):
+                name = rel.split("/", 2)[2][:-3]
+                actual[name] = actual.get(name, 0) + len(lines)
+    assert actual == _AMBIENT
 
 
 def test_every_chosen_url_is_fetched_pinned_or_declared() -> None:

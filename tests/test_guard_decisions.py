@@ -232,6 +232,7 @@ def pc(monkeypatch, tmp_path):
     for name, value in stand_ins.items():
         monkeypatch.setattr(guard, name, value)
     monkeypatch.setattr(guard.Guard, "_raise_own_priority", lambda self: None)
+    monkeypatch.setattr(guard, "_server_opener", lambda: one.urlopen)
     monkeypatch.setattr(urllib.request, "urlopen", one.urlopen)
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **_k: one.refuse(a))
     for name, value in {

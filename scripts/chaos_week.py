@@ -50,11 +50,13 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from runpy import run_path
+_PEER = Path(__file__).resolve().parents[1] / "kazma-core/kazma_core/security/peer_integrity.py"
+open_server = run_path(str(_PEER))["open_server"]
 
 LIVE_PORT = 9090
 MARKER = Path(".kazma") / "chaos-ok"
@@ -126,7 +128,7 @@ class Drill:
         if self.get is not None:
             return self.get(path)
         try:
-            with urllib.request.urlopen(self.target.rstrip("/") + path, timeout=10) as resp:  # noqa: S310
+            with open_server(self.target.rstrip("/") + path, timeout=10) as resp:
                 return resp.status, json.loads(resp.read() or b"{}")
         except urllib.error.HTTPError as exc:
             try:

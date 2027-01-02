@@ -27,7 +27,7 @@ from __future__ import annotations
 import ipaddress
 import sys
 
-__all__ = ["MEDIUM_RID", "loopback_peer", "peer_below_medium"]
+__all__ = ["MEDIUM_RID", "loopback_peer", "open_server", "peer_below_medium", "use_env_proxy"]
 
 MEDIUM_RID = 0x2000
 
@@ -116,6 +116,25 @@ def loopback_peer(host: str) -> bool:
         return _address(text).is_loopback
     except ValueError:
         return False
+
+
+def use_env_proxy(host: str) -> bool:
+    """Outbound routing only. Neither a bind address nor a subdomain grants peer trust."""
+    return not (host == "0.0.0.0" or host.endswith(".localhost") or loopback_peer(host))
+
+
+def open_server(request, *, timeout: float):
+    """Keep urllib's redirect policy and choose the proxy again at every hop."""
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    class ServerProxy(urllib.request.ProxyHandler):
+        def proxy_open(self, req, proxy, type):
+            if use_env_proxy((urlsplit(req.full_url).hostname or "").removesuffix(".")):
+                return super().proxy_open(req, proxy, type)
+            return None
+
+    return urllib.request.build_opener(ServerProxy()).open(request, timeout=timeout)
 
 
 def _peer_pid(peer: tuple[str, int], ours: tuple[str, int]) -> int | None:

@@ -95,6 +95,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from functools import cache
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1382,6 +1383,14 @@ class Notifier:
 # -- health probe -----------------------------------------------------
 
 
+@cache
+def _server_opener():
+    """The guard runs without importing the application."""
+    from runpy import run_path
+
+    return run_path(str(REPO_ROOT / "kazma-core/kazma_core/security/peer_integrity.py"))["open_server"]
+
+
 def _live_url(ready_url: str) -> str:
     """Derive /health/live from the configured readiness URL."""
     if ready_url.endswith("/health/ready"):
@@ -1398,7 +1407,7 @@ def server_started_at(ready_url: str, timeout: float) -> float | None:
     """
     try:
         req = _request(_live_url(ready_url))
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _server_opener()(req, timeout=timeout) as resp:
             if resp.status != 200:
                 return None
             data = json.loads(resp.read(4096).decode("utf-8", "replace"))
@@ -1839,7 +1848,7 @@ def probe(url: str, timeout: float) -> ProbeResult:
     """Return (healthy, detail). Any non-200 or exception is unhealthy."""
     try:
         req = _request(url)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _server_opener()(req, timeout=timeout) as resp:
             raw = resp.read(_PROBE_BODY_MAX).decode("utf-8", "replace")
             if resp.status != 200:
                 restart, db = _readiness_fields(raw)
@@ -5338,7 +5347,7 @@ class OutsideWatch:
                  restrict=None) -> None:
         self.guard = guard
         self.log = guard.log
-        self.opener = opener or urllib.request.urlopen
+        self.opener = opener or _server_opener()
         self.key_path = key_path or _observer_key_path()
         self.restrict = restrict or _restrict_to_owner
         self.state = "off"
@@ -7572,7 +7581,7 @@ def _live_commit(health_url: str) -> str:
     if not live.endswith("/health/live"):
         live = _local_base() + "/health/live"
     try:
-        with urllib.request.urlopen(_request(live), timeout=5) as resp:
+        with _server_opener()(_request(live), timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8") or "{}")
         build = data.get("build") if isinstance(data, dict) else None
         if isinstance(build, dict):
@@ -7591,7 +7600,7 @@ def _activity(health_url: str) -> dict | None:
     base = health_url.rstrip("/").rsplit("/", 1)[0]
     url = base + "/activity" if base.endswith("/health") else _local_base() + "/health/activity"
     try:
-        with urllib.request.urlopen(_request(url), timeout=5) as resp:
+        with _server_opener()(_request(url), timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8") or "{}")
         return data if isinstance(data, dict) else None
     except urllib.error.HTTPError as exc:

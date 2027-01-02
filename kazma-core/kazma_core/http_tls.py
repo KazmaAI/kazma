@@ -29,10 +29,25 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["open_download", "prewarm", "shared_ssl_context"]
+__all__ = ["open_download", "prewarm", "server_client", "shared_ssl_context", "trust_env"]
 
 _CONTEXT: Any = None
 _LOCK = threading.Lock()
+
+
+def trust_env(url: str) -> bool:
+    """For single-origin HTTPX clients that do not follow redirects."""
+    from kazma_core.security.peer_integrity import use_env_proxy
+    from kazma_core.url_utils import dialled
+
+    return use_env_proxy(url if url.startswith("::") else dialled(url)[0])
+
+
+def server_client(url: str, *, timeout: Any, verify: Any = None, relative: bool = False):
+    import httpx
+
+    return httpx.AsyncClient(timeout=timeout, trust_env=trust_env(url), base_url=url if relative else "",
+                             verify=shared_ssl_context() if verify is None else verify, follow_redirects=False)
 
 
 def shared_ssl_context() -> Any:

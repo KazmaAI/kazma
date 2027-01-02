@@ -452,7 +452,8 @@ def _sigv4_request(
         f"{endpoint}{canonical_uri}", data=payload, method=method, headers=headers
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        from kazma_core.security.peer_integrity import open_server
+        with open_server(req, timeout=timeout) as resp:
             return resp.status, ""
     except urllib.error.HTTPError as exc:
         body = ""

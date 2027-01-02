@@ -22,10 +22,9 @@ from kazma_core import http_pool
 
 @pytest.fixture
 def fresh_pool(monkeypatch):
-    monkeypatch.setattr(http_pool, "_client", None)
+    monkeypatch.setattr(http_pool, "_clients", {})
     yield
-    client = http_pool._client
-    if client is not None:
+    for client in http_pool._clients.values():
         asyncio.run(client.aclose())
 
 

@@ -217,7 +217,8 @@ class Server:
 
     def get(self, path: str) -> tuple[int, Any]:
         try:
-            with urllib.request.urlopen(self.base + path, timeout=10) as resp:  # noqa: S310 - loopback
+            from kazma_core.security.peer_integrity import open_server
+            with open_server(self.base + path, timeout=10) as resp:
                 return resp.status, json.loads(resp.read() or b"null")
         except urllib.error.HTTPError as exc:
             body = exc.read()
