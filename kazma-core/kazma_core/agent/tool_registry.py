@@ -46,11 +46,12 @@ import atexit
 import inspect
 import json
 import logging
+import math
 import queue
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
@@ -86,6 +87,7 @@ logger = logging.getLogger(__name__)
 from kazma_core.agent.tool_schema import (
     _generate_schema,
     _python_type_to_json_schema,
+    _tool_hints,
     apply_openai_strict_tools,
     filter_tool_arguments,
     strict_tools_enabled,
@@ -335,6 +337,48 @@ def _record_procedural_outcome(tool_name: str, arguments: dict[str, Any], *, suc
 # ══════════════════════════════════════════════════════════════════════════
 
 
+def _scalar_types(func: Callable, hints: dict, schema: dict) -> dict[str, type]:
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return {}  # No local signature to convert.
+    targets = {}
+    for name, param in params.items():
+        hint = hints.get(name, param.annotation)
+        if hint is param.empty:
+            spec = (schema.get("properties") or {}).get(name)
+            if isinstance(spec, dict):
+                hint = {"integer": int, "number": float, "boolean": bool}.get(str(spec.get("type")))
+        for scalar in (int, float, bool):
+            if hint is scalar or hint == (scalar | None):
+                targets[name] = scalar
+    return targets
+
+
+def _as_scalar(value: Any, target: type | None) -> Any:
+    if target is None or not isinstance(value, str) or "_" in value:
+        return value
+    text = value.strip()
+    if target is bool:
+        return {"true": True, "yes": True, "on": True, "1": True,
+                "false": False, "no": False, "off": False, "0": False}.get(text.lower(), value)
+    try:
+        number = target(text)
+    except ValueError:
+        return value
+    return number if target is int or math.isfinite(number) else value
+
+
+def typed_tool_arguments(executor: Any, name: str, arguments: Any) -> Any:
+    """Follow UnifiedToolExecutor's local-first routing. Leave remote schemas alone."""
+    registry = getattr(executor, "_local", executor)
+    if isinstance(registry, LocalToolRegistry) and isinstance(arguments, dict):
+        tool = registry.get_tool(name)
+        if isinstance(tool, LocalTool):
+            return tool.typed_arguments(arguments)
+    return arguments
+
+
 @dataclass
 class LocalTool:
     """Metadata for a registered local tool."""
@@ -349,6 +393,10 @@ class LocalTool:
     #: (``native:<folder>``), or None for Kazma's own tools. A switched-off
     #: skill's tools are neither offered nor run (kazma_core.skills.switches).
     skill_id: str | None = None
+    scalar_types: dict[str, type] = field(default_factory=dict)
+
+    def typed_arguments(self, args: dict[str, Any]) -> dict[str, Any]:
+        return {k: _as_scalar(v, self.scalar_types.get(k)) for k, v in args.items()}
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -390,18 +438,7 @@ class LocalToolRegistry:
 
         def decorator(func: Callable) -> Callable:
             tool_name = name or func.__name__
-            schema = _generate_schema(func)
-            is_async = asyncio.iscoroutinefunction(func)
-
-            self._tools[tool_name] = LocalTool(
-                name=tool_name,
-                description=description or inspect.getdoc(func) or f"Tool: {tool_name}",
-                category=category,
-                func=func,
-                input_schema=schema,
-                is_async=is_async,
-            )
-            logger.debug("Registered tool '%s' (category=%s, async=%s)", tool_name, category, is_async)
+            self.register_function(tool_name, func, description, category)
             return func
 
         return decorator
@@ -415,7 +452,8 @@ class LocalToolRegistry:
         input_schema: dict[str, Any] | None = None,
     ) -> None:
         """Imperatively register a function as a tool."""
-        schema = input_schema if input_schema is not None else _generate_schema(func)
+        hints = _tool_hints(func)
+        schema = input_schema if input_schema is not None else _generate_schema(func, hints)
         is_async = asyncio.iscoroutinefunction(func)
 
         self._tools[name] = LocalTool(
@@ -424,6 +462,7 @@ class LocalToolRegistry:
             category=category,
             func=func,
             input_schema=schema,
+            scalar_types=_scalar_types(func, hints, schema),
             is_async=is_async,
         )
 
@@ -503,11 +542,13 @@ class LocalToolRegistry:
         # not a real argument and must not leak into the tool call. We NEVER
         # trust this flag from the arguments dict (prompt-injection risk);
         # only the ContextVar set by graph_builder is honored.
+        tool = self._tools.get(tool_name)
+        if tool is not None:
+            arguments = tool.typed_arguments(arguments)
         arguments.pop("_hitl_approved", None)
         # What the call arrived with: the arguments the graph classified and
         # the person approved (compared at the claim below).
         _received_arguments = dict(arguments) if isinstance(arguments, dict) else {}
-        tool = self._tools.get(tool_name)
         # Every answer given before the tool is invoked is a refusal before
         # effect (``"refused": True``): nothing ran, the model may correct
         # the call, and the loop breaker counts it apart from hard failures
@@ -555,7 +596,7 @@ class LocalToolRegistry:
                     _denied.setdefault("refused", True)
                 return _denied
             if isinstance(arguments, dict):
-                arguments = filter_tool_arguments(arguments, tool.input_schema)
+                arguments = tool.typed_arguments(filter_tool_arguments(arguments, tool.input_schema))
         except Exception:
             logger.debug("[ToolRegistry] pre-tool hook failed", exc_info=True)
 
@@ -593,7 +634,7 @@ class LocalToolRegistry:
             if _dec.decision == "allow" and getattr(_dec, "rewritten_args", None):
                 arguments = dict(_dec.rewritten_args)
                 if isinstance(arguments, dict):
-                    arguments = filter_tool_arguments(arguments, tool.input_schema)
+                    arguments = tool.typed_arguments(filter_tool_arguments(arguments, tool.input_schema))
         except Exception:
             logger.debug("[ToolRegistry] authorize_effect choke failed", exc_info=True)
             try:
@@ -614,11 +655,8 @@ class LocalToolRegistry:
         # in ``call_preflight`` reads :func:`claimed_tool`). The graph
         # classified, and the person approved, the arguments bound in
         # CallAuthority; if a hook or resolver changed them, the authority is
-        # discarded and the changed call goes to the bus. The tidying further
-        # down (dropping keys the tool does not take, "3" to 3) follows from
-        # these arguments alone, so it is compared before, not after: an
-        # approved call never asks twice because the model wrote a number as
-        # text.
+        # discarded and the changed call goes to the bus. Every rewrite
+        # uses the same scalar types as the graph before comparison.
         # Dropping keys the closed schema does not take (and a JSON null on a
         # defaulted parameter) is not a change: it follows from the approved
         # arguments alone. Anything else a hook or resolver did is.
@@ -724,9 +762,7 @@ class LocalToolRegistry:
                     "refused": True,
                 }
 
-        # Finalize the exact invocation object before authority is claimed or
-        # a bus card is shown. Nothing between the HITL decision and tool.func
-        # may silently drop or coerce an argument the person approved.
+        # Keep only keywords accepted by the Python callable.
         import inspect as _inspect
 
         try:
@@ -747,25 +783,6 @@ class LocalToolRegistry:
             sig = None
             valid_params = arguments
 
-        # LLMs routinely pass numbers/bools as strings ("500", "true").
-        # Preserve the established coercion, but make its result the object
-        # that is compared with authority and, when needed, shown on the bus.
-        if sig is not None:
-            for pname, pval in list(valid_params.items()):
-                ann = sig.parameters[pname].annotation
-                if ann is _inspect.Parameter.empty or not isinstance(pval, str):
-                    continue
-                try:
-                    if ann is int:
-                        valid_params[pname] = int(pval.strip())
-                    elif ann is float:
-                        valid_params[pname] = float(pval.strip())
-                    elif ann is bool:
-                        valid_params[pname] = pval.strip().lower() in (
-                            "1", "true", "yes", "on"
-                        )
-                except (ValueError, TypeError, AttributeError):
-                    pass  # Leave it for the tool's own validation.
         arguments = valid_params
 
         # Refuse incomplete calls before any card. The old placement below
@@ -1052,8 +1069,9 @@ class LocalToolRegistry:
         return self._tools.get(name)
 
     def cannot_start(self, name: str, arguments: Any) -> str | None:
-        """Why a call of *name* cannot start (it is switched off, or an argument it needs is missing), or
-        None. Asked before any card; *arguments* None: a hook still has its say about them."""
+        """Why a call of *name* cannot start (it is switched off, an argument it needs is missing, or a yes/no
+        value is another word, which Python would read as yes), or None. Asked before any card;
+        *arguments* None: a hook still has its say about them."""
         from kazma_core.skills.switches import switched_off_reason
 
         tool = self.get_tool(name)
@@ -1067,7 +1085,11 @@ class LocalToolRegistry:
         missing = [p.name for p in params if p.default is p.empty and p.name not in given
                    and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
         if not missing:
-            return None
+            typed = tool.typed_arguments(given) if tool else {}
+            unclear = [k for k, v in typed.items()
+                       if tool.scalar_types.get(k) is bool and isinstance(v, str) and v.strip()]
+            return (f"Error: Tool '{name}' takes only true or false for {', '.join(unclear)}. "
+                    "Re-issue the tool call with one of them.") if unclear else None
         return (f"Error: Tool '{name}' was called with missing required argument(s): {', '.join(missing)}. "
                 f"Expected parameters: {json.dumps(tool.input_schema or {}, ensure_ascii=False)[:800]}. "
                 "Re-issue the tool call with ALL required arguments as valid JSON.")
