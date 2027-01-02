@@ -21,6 +21,7 @@ __all__ = [
     "MCPServerAddRequest",
     "MCPServerTestRequest",
     "MCPServerToggleRequest",
+    "MemorySwitches",
     "ModelDefaultUpdate",
     "ModelProfileUpdateRequest",
     "ModelTestRequest",
@@ -411,6 +412,14 @@ class ModelDefaultUpdate(BaseModel):
 
     task_type: str  # 'chat', 'code', 'summarize', 'translate'
     model_name: str
+
+
+class MemorySwitches(BaseModel):
+    """Memory switches shown together on the Settings page."""
+
+    merge_knowledge_into_chat: bool
+    explain_recall: bool
+    share_local_and_cloud: bool = Field(default=False, strict=True)
 
 
 class VoiceSettingsUpdate(BaseModel):

@@ -135,6 +135,39 @@ def settings_client(monkeypatch):
         yield client, store
 
 
+def test_memory_sharing_is_an_owner_setting(settings_client, monkeypatch):
+    from types import SimpleNamespace
+
+    from kazma_core.agent.local_memory_consent import _share_enabled
+    from kazma_core.safety.protected_config import is_protected_config_key
+    from kazma_core.settings_restore import SETTING, backup_text, classify, restore
+    from kazma_core.settings_validation import SettingRejected, validate_setting
+    from kazma_ui import auth
+    from kazma_ui.routes_direct.settings import register_settings_routes
+
+    client, store = settings_client
+    register_settings_routes(SimpleNamespace(app=client.app))
+    path, field = "/api/settings/memory/merge-kb", "share_local_and_cloud"
+    key = "memory." + field
+    assert client.get(path).json()[field] is False
+    monkeypatch.setattr(auth, "admin_decision", lambda request: "forbidden")
+    assert client.put(path, json={field: True}).status_code == 403
+    assert store.get(key) is None
+    monkeypatch.setattr(auth, "admin_decision", lambda request: "ok")
+    for value in (True, False):
+        assert client.put(path, json={field: value}).json()[field] is value
+        assert _share_enabled() is value and client.get(path).json()[field] is value
+        if value:
+            saved = backup_text(store)
+    assert client.put(path, json={field: "sometimes"}).status_code == 400
+    assert store.get(key) is False
+    with pytest.raises(SettingRejected):
+        validate_setting(key, "sometimes")
+    assert is_protected_config_key(key) and _scope_of_key(key) == INSTALL and classify(key) == SETTING
+    restore(saved, store)
+    assert client.get(path).json()[field] is True
+
+
 def test_settings_generic_save_refuses_a_space_s_key(settings_client, enforced) -> None:
     client, store = settings_client
     store.delete("connectors.x.drafting.post_length")
@@ -270,7 +303,21 @@ def _page(app_client, monkeypatch, *, admin: bool) -> str:
 #: Install markup a member's page never carries: its tablist, the hub's
 #: first sub-tab, the API token form, the agent's system prompt field.
 _INSTALL_MARKS = ('id="settings-area-install"', 'id="hub-subtab-providers"', 'x-model="tokenName"',
-                  "createPlatformUser()")
+                  "createPlatformUser()", 'id="mem-share-local-cloud"')
+
+
+@pytest.mark.parametrize("lang,label,date", [
+    ("en", "Share memory between local and cloud chats", "31 December 2026"),
+    ("ar", "مشاركة الذاكرة بين المحادثات المحلية والسحابية", "31 ديسمبر 2026"),
+])
+def test_memory_sharing_words(app_client, monkeypatch, lang, label, date):
+    app_client.cookies.set("kazma-lang", lang)
+    try:
+        html = _page(app_client, monkeypatch, admin=True)
+        card = html.split('id="memory-kb-merge-section"')[1].split("</fieldset>")[0]
+        assert label in card and date in card and 'x-model="memoryKb.share_local_and_cloud"' in card
+    finally:
+        app_client.cookies.delete("kazma-lang")
 
 
 def test_a_member_is_shown_my_account_and_this_space(app_client, monkeypatch) -> None:

@@ -62,6 +62,7 @@ Do **not** merge these — background consolidation must not WAL-contend with ch
 |---------|--------|
 | Tenant mode | Retired: memory is one memory per install today, and per space once Spaces is on. An install that stored `per_platform` or `per_user` keeps it until its owner presses **Use one memory** |
 | Inject Knowledge Library into every chat turn | `merge_knowledge_into_chat` (default on; matching text from libraries with auto-inject on or selected by smart search is injected into the turn, never saved into chat memory) |
+| Share memory between local and cloud chats | By default, Kazma asks once per chat before sharing marked local memories with a cloud model. Turning on `memory.share_local_and_cloud` skips the question for everyone until the owner turns it off, when each chat’s earlier answer applies again. |
 | Graph store | `sqlite` (default) or `neo4j` dual-write |
 | Vector / embedder | sqlite-vec; **pgvector** when `KAZMA_DATABASE_URL` / state URL is set and that Postgres ships the extension (`KAZMA_PGVECTOR=0` to keep local; "Dense engine" below) |
 

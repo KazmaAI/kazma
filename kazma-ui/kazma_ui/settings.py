@@ -48,6 +48,7 @@ from kazma_ui.models import (
     AppearanceUpdate,
     MCPServerAddRequest,
     MCPServerToggleRequest,
+    MemorySwitches,
     ModelDefaultUpdate,
     ModelDetailsChanges,
     ModelTestRequest,
@@ -70,6 +71,7 @@ _OFFSITE_SAVE = threading.Lock()
 __all__ = [
     "SettingsRouterBuilder",
     "create_settings_router",
+    "memory_switches",
     "mask_deep",
     "key_is_secret",
     "MASK",
@@ -187,6 +189,19 @@ async def _read_backup_body(request: Request) -> str:
         raise HTTPException(
             status_code=400, detail="The file is not text; a settings backup is YAML or JSON."
         ) from None
+
+
+def memory_switches(store: ConfigStore) -> MemorySwitches:
+    """Show committed values. An unreadable store must not look like a missing row."""
+    from kazma_core.memory.config import DEFAULT_MEMORY_CFG, _to_bool
+
+    memory = store.snapshot("memory.v2")
+    key = "memory.share_local_and_cloud"
+    return MemorySwitches(
+        share_local_and_cloud=validation.switch_is_on(store.snapshot(key).get(key)),
+        **{field: _to_bool(memory.get(f"memory.v2.{field}", DEFAULT_MEMORY_CFG["v2"][field]))
+           for field in ("merge_knowledge_into_chat", "explain_recall")},
+    )
 
 
 def _settings_areas(request: Request) -> list[str]:

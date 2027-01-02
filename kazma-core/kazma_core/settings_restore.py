@@ -313,6 +313,7 @@ KEY_RULES: tuple[KeyRule, ...] = (
     KeyRule("mcp.removed_servers", SETTING, "MCP servers removed from a page that kazma.yaml still "
             "lists (the running server never writes kazma.yaml)"),
     KeyRule("memory.", SETTING, "memory settings"),
+    KeyRule("memory.share_local_and_cloud", SETTING, "permission to use local memories in cloud chats"),
     KeyRule("models.", SETTING, "model profiles and per-task defaults"),
     KeyRule("models.prices", SETTING, "the owner's model prices before 2026-12-05: a restore moves them "
             "into models.details (kazma_core.model_details.fold_retired_prices), never back here"),

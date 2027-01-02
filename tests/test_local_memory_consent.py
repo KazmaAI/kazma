@@ -1,6 +1,7 @@
 """Turn-by-turn controls with the same graph, question and memory on both sides of the gate."""
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 from types import SimpleNamespace as NS
@@ -169,6 +170,96 @@ def tools(case, monkeypatch):
 
 def _results(done):
     return [m["content"] for m in done["messages"] if m["role"] == "tool"]
+
+
+@pytest.fixture
+def sharing(monkeypatch):
+    from kazma_core.config_store import get_config_store
+
+    store = get_config_store()
+    snapshot = store.snapshot
+    switch = NS(on=False, reads=0)
+
+    def read(key):
+        if key == "memory.share_local_and_cloud":
+            switch.reads += 1
+            if switch.on is None:
+                raise OSError("offline")
+            return {key: switch.on}
+        return snapshot(key)
+
+    monkeypatch.setattr(store, "snapshot", read)
+    return switch
+
+
+@pytest.mark.asyncio
+async def test_share_for_one_turn(tools, sharing, monkeypatch):
+    from kazma_core.agent import local_memory_consent as consent
+
+    c = tools
+    c.state["messages"][0]["content"] = c.text
+    c.plan([c.search])
+    sharing.on = True
+    with monkeypatch.context() as patch:
+        for name in ("_marked", "_differs", "_tool_differs"):
+            patch.setattr(consent, name, lambda *_: pytest.fail("unexpected comparison"))
+        done = await c.go()
+        assert consent.may_retry_open(c.client, c.state, done)
+    assert sharing.reads == 1 and not done.get("local_memory_answers")
+    first, last = c.client.chat.await_args_list
+    assert c.secret in str(first.kwargs["messages"])
+    result, = _results(last.kwargs)
+    assert c.secret in result and "left out" not in result
+    assert done["messages"][-1]["content"] == c.answer
+    sharing.on = False
+    paused = await c.go()
+    assert paused["__interrupt__"][0].value["items"][0]["question_kind"] == "local_memory"
+    assert sharing.reads == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", ["yes", "no"])
+async def test_share_preserves_answer(case, sharing, choice):
+    c = case
+    sharing.on = None
+    paused = await c.run()
+    assert not c.client.chat.called
+    await c.run(_reply(paused, choice))
+    assert sharing.reads == 1 and (c.secret in str(c.client.chat.await_args)) == (choice == "yes")
+    for enabled in (True, False):
+        sharing.on = enabled
+        done = await c.run()
+        assert not done.get("__interrupt__") and done["local_memory_answers"] == {"": choice}
+        assert (c.secret in str(c.client.chat.await_args)) == (enabled or choice == "yes")
+    assert sharing.reads == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["scheduled", "a2a", "headless"])
+async def test_share_where_nobody_can_answer(case, sharing, where):
+    c = case
+    c.state.update({"scheduled": {"scheduled_occurrence": "daily"}, "a2a": {"thread_id": "a2a-1"}}.get(where, {}))
+    graph = _build_real_graph(c.client, runtime_on=False) if where == "headless" else c.graph
+    for sharing.on in (True, False):
+        done = await c.run(target=graph, thread=c.state["thread_id"] + str(sharing.on))
+        assert not done.get("__interrupt__") and (c.secret in str(c.client.chat.await_args)) == sharing.on
+
+
+@pytest.mark.asyncio
+async def test_unmarked_prompt_unchanged(case, sharing, monkeypatch):
+    c = case
+    c.mem.db.execute("UPDATE beliefs SET metadata_json='{}'")
+    c.mem.db.commit()
+    await c.run()
+    sent = c.client.chat.await_args.kwargs["messages"]
+    assert c.secret in str(sent) and sharing.reads == 1
+
+    async def ordinary(*args):
+        return {"local_memory_mode": "open", "local_memory_notice": False}, asyncio.to_thread
+
+    monkeypatch.setattr("kazma_core.agent.local_memory_consent.prepare", ordinary)
+    await c.run(thread="control")
+    assert sent == c.client.chat.await_args.kwargs["messages"]
 
 
 @pytest.mark.asyncio

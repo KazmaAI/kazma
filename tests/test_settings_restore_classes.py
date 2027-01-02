@@ -167,7 +167,7 @@ DYNAMIC_WRITES: dict[str, tuple[str, ...] | str] = {
         "single-setting route, or locally through the same settings_validation check"
     ),
     "kazma-ui/kazma_ui/providers.py::_purge": ("connectors.",),
-    "kazma-ui/kazma_ui/routes_direct/settings.py::_save": ("memory.v2.", "knowledge."),
+    "kazma-ui/kazma_ui/routes_direct/settings.py::_save": ("memory.v2.", "memory.share_local_and_cloud", "knowledge."),
     "kazma-ui/kazma_ui/settings.py::api_save_document_settings": ("documents.",),
     "kazma-ui/kazma_ui/settings.py::_apply_offsite_payload": ("backups.offsite.",),
     "kazma-ui/kazma_ui/settings.py::api_set_backup_folder": ("backups.folder.",),

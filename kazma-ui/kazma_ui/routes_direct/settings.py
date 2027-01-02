@@ -19,31 +19,27 @@ from kazma_core.errors import refusal_message, safe_error, validation_error
 from kazma_core.settings_validation import SettingRejected, _strict_bool, switch_is_on
 
 from kazma_ui.json_body import InvalidJsonBody, check_switches, invalid_json_response, read_json
+from kazma_ui.models import MemorySwitches
 from kazma_ui.rate_limit import rate_limit
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["register_settings_routes"]
 
-_MEMORY_SWITCHES = ("merge_knowledge_into_chat", "explain_recall")
-_CARD_SWITCHES = (*_MEMORY_SWITCHES, "smart_search")
+_CARD_SWITCHES = (*MemorySwitches.model_fields, "smart_search")
 
 
 def _memory_kb_values():
     from kazma_core.config_store import get_config_store
-    from kazma_core.memory.config import DEFAULT_MEMORY_CFG, _to_bool
     from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY, kb_smart_search_override
     from kazma_core.stores.knowledge_ingest import KB_PAGE_CEILING, displayed_page_limit
+    from kazma_ui.settings import memory_switches
 
-    # The runtime memory reader can fall back to defaults during an outage.
-    # Settings must distinguish an absent row from an unreadable store.
     store = get_config_store()
-    memory = store.snapshot("memory.v2")
     knowledge = store.snapshot("knowledge")
     override = kb_smart_search_override()
     return {
-        **{field: _to_bool(memory.get(f"memory.v2.{field}", DEFAULT_MEMORY_CFG["v2"][field]))
-           for field in _MEMORY_SWITCHES},
+        **memory_switches(store).model_dump(),
         "smart_search": override if override is not None else switch_is_on(knowledge.get(KB_SMART_SEARCH_KEY)),
         "smart_search_overridden": override is not None,
         "max_pages": displayed_page_limit(install=True),
@@ -77,8 +73,8 @@ def register_settings_routes(self: Any) -> None:
             if field not in _CARD_SWITCHES:
                 error = validation_error(ValueError(f"Unknown memory setting: {field!r}"))
                 return JSONResponse({"ok": False, "error": error}, status_code=400)
-            # Only normalize strings. Numeric 0/1 must still fail the JSON check.
-            if isinstance(raw, str):
+            # Older switches also accept text. Sharing requires a JSON boolean.
+            if isinstance(raw, str) and field != "share_local_and_cloud":
                 try:
                     body[field] = _strict_bool(raw)
                 except SettingRejected as exc:
@@ -93,20 +89,21 @@ def register_settings_routes(self: Any) -> None:
             from kazma_core.stores.knowledge_ingest import KB_MAX_PAGES_KEY
 
             items = []
-            if "max_pages" in body:
+            if "max_pages" in body or "share_local_and_cloud" in body:
                 from kazma_ui.auth import require_admin
 
                 refused = await asyncio.to_thread(require_admin, request)
                 if refused is not None:
                     return refused
-            for field, key in (("max_pages", KB_MAX_PAGES_KEY), ("smart_search", KB_SMART_SEARCH_KEY)):
+            for field, key in (("max_pages", KB_MAX_PAGES_KEY), ("smart_search", KB_SMART_SEARCH_KEY),
+                               ("share_local_and_cloud", "memory.share_local_and_cloud")):
                 if field in body:
                     try:
                         value, category = await asyncio.to_thread(validate_setting, key, body[field])
                     except SettingRejected as exc:
                         return JSONResponse({"ok": False, "error": refusal_message(exc)}, status_code=422)
                     items.append((key, value, category))
-            for field in _MEMORY_SWITCHES:
+            for field in ("merge_knowledge_into_chat", "explain_recall"):
                 if field in body:
                     items.append((f"memory.v2.{field}", body[field], "memory"))
 

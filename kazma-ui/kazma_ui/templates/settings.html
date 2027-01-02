@@ -1742,6 +1742,14 @@
                     <span class="toggle"><input type="checkbox" id="mem-explain-recall" x-model="memoryKb.explain_recall" @change="saveMemoryKbMerge('explain_recall')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_explain_recall') }}</span>
                 </label>
+                {% if install_settings_here() %}
+                <label for="mem-share-local-cloud" class="toggle-row" style="margin:0;max-width:520px;">
+                    <span class="toggle"><input type="checkbox" id="mem-share-local-cloud" x-model="memoryKb.share_local_and_cloud"
+                        aria-describedby="mem-share-help" @change="saveMemoryKbMerge('share_local_and_cloud')"><span class="toggle-slider"></span></span>
+                    <span>{{ t('settings.memory_share_local_and_cloud') }}</span>
+                </label>
+                <p id="mem-share-help" class="text-sm text-muted">{{ t('settings.memory_share_local_and_cloud_help') }}</p>
+                {% endif %}
             </fieldset>
             <p style="font-size:0.72rem;color:var(--text-muted);margin-top:10px;text-align:start;">
                 {{ t('settings.memory_kb_smart_search_hint') }}

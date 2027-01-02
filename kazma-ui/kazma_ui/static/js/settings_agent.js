@@ -267,6 +267,7 @@
         applyMemoryKbMerge(cfg) {
             if (!cfg || cfg.ok === false ||
                 typeof cfg.merge_knowledge_into_chat !== 'boolean' ||
+                typeof cfg.share_local_and_cloud !== 'boolean' ||
                 typeof cfg.smart_search !== 'boolean' || typeof cfg.explain_recall !== 'boolean' ||
                 !Number.isInteger(cfg.page_ceiling) || cfg.page_ceiling < 1 ||
                 (cfg.max_pages !== null && (!Number.isInteger(cfg.max_pages) ||
