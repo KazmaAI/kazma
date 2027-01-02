@@ -436,3 +436,64 @@ def test_busy_grace_and_other_failures(monkeypatch, alerts):
         monkeypatch.setattr(sm, "_upsert_db", Mock(side_effect=sqlite3.OperationalError("database or disk is full")))
         sm.put(ChatSession("c"))
         assert alerts == ["session.persist_spooled"] * 2
+
+
+@pytest.mark.parametrize("back", ["before the save", "after it", "after a restart"])
+def test_a_chat_that_could_not_be_read_is_never_replaced(tmp_path, alerts, back):
+    """Its row was out of reach when a message arrived: the chat goes on, and
+    the save joins both. It was made anew, empty, and that replaced the row."""
+    path = str(tmp_path / "away.db")
+    first, new = ({"role": "user", "content": text, "ts": f"2027-01-0{i}"} for i, text in enumerate(("kept", "new"), 1))
+    with closing(SessionManager(10, path, backend="sqlite")) as sm:
+        sm.put(ChatSession("p", messages=[first], thread_id="t-real", title="Mine", total_tokens=7))
+    with closing(SessionManager(10, path, backend="sqlite")) as sm:
+        sm._sessions.clear()
+        sm._conn.set_authorizer(lambda action, table, *_: int(action == sqlite3.SQLITE_READ and table == "sessions"))
+        chat = sm.get_or_create("p", durable=False, thread_id="t-new")
+        assert not chat.messages and sm.get("p") is chat
+        if back == "before the save":
+            sm._conn.set_authorizer(None)
+            assert sm.get("p").messages == [first], "read again as soon as it can be"
+        chat.messages.append(new)
+        sm.put(chat)
+        assert chat.unread is (back != "before the save")
+        sm._conn.set_authorizer(None)
+        if back == "after it":
+            sm._next_drain = 0
+            sm.list_all(prune_empty=False)
+        if back != "after a restart":
+            assert not sm._spool.keys()
+            held = sm.held("p")
+    if back == "after a restart":
+        with closing(SessionManager(10, path, backend="sqlite")) as sm:
+            held = sm.held("p")
+    assert held.messages == [first, new] and not held.unread
+    assert (held.thread_id, held.title, held.total_tokens) == ("t-real", "Mine", 7)
+
+
+def test_a_newer_row_never_takes_what_a_turn_just_added(tmp_path):
+    with closing(SessionManager(10, str(tmp_path / "turn.db"), backend="sqlite")) as sm:
+        sm.get_or_create("p")
+        with sm.transact("p") as chat:
+            chat.messages.append({"role": "user", "content": "from the turn"})
+            with sm._conn:
+                sm._conn.execute("UPDATE sessions SET updated_at='2099', title='newer' WHERE session_id='p'")
+            sm._refresh_from_db("p")
+        assert [m["content"] for m in sm.held("p").messages] == ["from the turn"]
+        with sm._conn:
+            sm._conn.execute("UPDATE sessions SET updated_at='2099', title='newer' WHERE session_id='p'")
+        sm._refresh_from_db("p")
+        assert sm.get("p").title == "newer", "between turns the newer row is shown"
+
+
+def test_a_deleted_chats_spooled_copy_goes(tmp_path):
+    path = str(tmp_path / "gone.db")
+    with closing(SessionManager(10, path, backend="sqlite")) as sm:
+        chat = sm.get_or_create("p")
+        sm.delete("p")
+        sm._spool.save("default", "p", dict(vars(chat), title="ghost"))
+        sm._next_drain = 0
+        sm.list_all(prune_empty=False)
+        assert not sm._spool.keys()
+    with closing(SessionManager(10, path, backend="sqlite")) as sm:
+        assert sm.get("p") is None

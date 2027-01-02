@@ -143,6 +143,9 @@ class ChatSession:
     title: str = ""
     archived: bool = False
     pinned: bool = False
+    # Made while its stored row could not be read: that row may hold more, so
+    # the save joins the two (``_join_stored``) instead of replacing it.
+    unread: bool = False
 
     def __post_init__(self) -> None:
         # When this copy was read or made; a copy of it keeps it. No field:
@@ -290,6 +293,7 @@ class SessionManager:
         self._lock = threading.RLock()
         self._released: weakref.WeakValueDictionary[str, ChatSession] = weakref.WeakValueDictionary()
         self._busy: set[tuple[str, str]] = set()
+        self._unread: set[tuple[str, str]] = set()
         self._next_drain = 0.0
         # A list's database read and prunes: one caller at a time, at most
         # every LIST_REFRESH_SECONDS per tenant (FA-278).
@@ -449,7 +453,8 @@ class SessionManager:
         if spool is None or not spool.has(tenant_id, session.session_id):
             return session
         spooled = spool.get(tenant_id, session.session_id)
-        if spooled is None or (not self._pg and session.updated_at > str(spooled.get("updated_at") or "")):
+        if spooled is None or (not self._pg and not spooled.get("unread")
+                               and session.updated_at > str(spooled.get("updated_at") or "")):
             return session
         from kazma_ui.session_spool import merge_spooled
 
@@ -627,6 +632,7 @@ class SessionManager:
             try:
                 with statements_of(tenant_id):
                     if (tenant_id, session_id) in self._deleted or tenant_id in self._erased:
+                        self._spool_discard(tenant_id, session_id)
                         continue
                     if self._pg:
                         session = self._load_one_from_db(tenant_id, session_id)
@@ -641,7 +647,7 @@ class SessionManager:
                             row = self._conn.execute(sql, (tenant_id, session_id)).fetchone()
                             if session is None:
                                 continue
-                            if row and (row[0] or "") > session.updated_at:
+                            if row and (row[0] or "") > session.updated_at and not session.unread:
                                 self._refresh_from_db(session_id, tenant_id)
                             else:
                                 self._upsert_db(session)
@@ -795,8 +801,10 @@ class SessionManager:
         6431a0629). Every writer of a chat comes here."""
         from kazma_core.safety.card_notes import cards_for_storage
 
-        messages = cards_for_storage(session.messages)
         try:
+            if session.unread:
+                self._join_stored(session)
+            messages = cards_for_storage(session.messages)
             if self._pg:
                 from kazma_core.db.pg_helpers import get_pool, json_dumps
 
@@ -882,14 +890,29 @@ class SessionManager:
             )
             raise
 
+    def _join_stored(self, session: ChatSession) -> None:
+        """Add what the stored row of an ``unread`` chat holds to it, in
+        place. Raises while the row still cannot be read."""
+        from kazma_ui.session_spool import merge_spooled
+
+        row = self._load_one_from_primary(session.tenant_id or OWNER_SPACE_ID, session.session_id, strict=True)
+        if row is not None:
+            joined = merge_spooled(dataclasses.asdict(row), dataclasses.asdict(session))
+            session.messages[:] = joined.pop("messages")
+            for name in ("created_at", "total_cost", "total_tokens", "thread_id", "title", "archived", "pinned"):
+                setattr(session, name, joined[name])
+        session.unread = False
+
     # ── core CRUD ──────────────────────────────────────────────────
 
     def _load_one_from_db(self, tenant_id: str, session_id: str) -> ChatSession | None:
         """Load a single session (cache miss path): primary row, else the spool."""
         loaded = self._load_one_from_primary(tenant_id, session_id)
-        if loaded is not None:
-            return loaded
-        return self._spooled_only(tenant_id, session_id)
+        if loaded is None:
+            loaded = self._spooled_only(tenant_id, session_id)
+            if loaded is not None and (tenant_id, session_id) in self._unread:
+                loaded.unread = True
+        return loaded
 
     def _load_one_from_primary(self, tenant_id: str, session_id: str, *,
                                strict: bool = False) -> ChatSession | None:
@@ -907,6 +930,7 @@ class SessionManager:
                     "FROM kazma_chat_sessions WHERE tenant_id = %s AND session_id = %s",
                     (tenant_id, session_id),
                 )
+                self._unread.discard((tenant_id, session_id))
                 if not row:
                     return None
                 return self._session_from_row(
@@ -927,8 +951,10 @@ class SessionManager:
         except Exception as exc:
             if strict or is_space_refusal(exc):
                 raise
+            self._unread.add((tenant_id, session_id))
             logger.debug("[SessionManager] DB load failed for %s", session_id, exc_info=True)
             return None
+        self._unread.discard((tenant_id, session_id))
         if not row:
             return None
         (
@@ -947,7 +973,13 @@ class SessionManager:
             key = f"{tenant_id}:{session_id}"
             if (tenant_id, session_id) in self._deleted:
                 return None  # its row's removal may still be tried again
-            return self._cached(key) or self._cached(key, self._load_one_from_db(tenant_id, session_id))
+            held = self._cached(key)
+            if held is None or (held.unread and not held.messages):  # its row may be readable again
+                loaded = self._load_one_from_db(tenant_id, session_id)
+                if held is not None and loaded is not None:
+                    del self._sessions[key]
+                held = self._cached(key, loaded)
+            return held
 
     def get_or_create(
         self,
@@ -986,7 +1018,8 @@ class SessionManager:
 
             sid = session_id or str(uuid.uuid4())
             key = f"{tenant_id}:{sid}"
-            session = ChatSession(session_id=sid, tenant_id=tenant_id, thread_id=thread_id)
+            session = ChatSession(session_id=sid, tenant_id=tenant_id, thread_id=thread_id,
+                                  unread=(tenant_id, sid) in self._unread)
             self._sessions[key] = session
             if durable:
                 self._write_durably(session)
@@ -1271,7 +1304,8 @@ class SessionManager:
             if loaded is not None:
                 key = f"{loaded.tenant_id}:{loaded.session_id}"
                 live = self._cached(key, loaded)
-                if live is not None and loaded.updated_at > live.updated_at:
+                # Never under a turn that is changing the chat: its own save follows.
+                if live is not None and loaded.updated_at > live.updated_at and not self._mutation(session_id).locked():
                     for field in dataclasses.fields(loaded):
                         setattr(live, field.name, getattr(loaded, field.name))
 
