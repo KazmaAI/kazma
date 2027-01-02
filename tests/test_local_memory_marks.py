@@ -84,8 +84,7 @@ async def test_tool_then_fact(tools, sharing, mode, monkeypatch):
     open_turn(c.state)
     c.state["messages"][0]["content"] = "Remember volcanoes" if c.lang == "en" else "تذكر البراكين"
     sharing.on = mode not in ("ask", "yes")
-    if mode == "yes":
-        c.state["local_memory_answers"] = {"": "yes"}
+    c.state["local_memory_answers"] = {"": "yes"} if mode == "yes" else {}
     if mode == "empty":
         c.mem.db.execute("UPDATE beliefs SET metadata_json='{}'")
         c.mem.db.commit()
@@ -183,8 +182,7 @@ def test_merges(mem, marks):
             mutate_belief(db, "user", "lives_in", "Orchid", ops_conn=mem.ops, started="2020" if i else None)
         finally:
             local_model._FACT_MODEL.reset(token)
-    src, tgt = db.execute("SELECT * FROM entities ORDER BY id DESC")
-    join_entities(db, src, tgt, "default")
+    join_entities(db, *db.execute("SELECT * FROM entities ORDER BY id DESC"), "default")
     assert [r[0] for r in db.execute("SELECT local_model FROM episodes")] == [HOME, HOME]
     for sql in ("beliefs", "entities WHERE id='flowers'"):
         assert json.loads(db.execute("SELECT metadata_json FROM " + sql).fetchone()[0])["local_model"] == HOME

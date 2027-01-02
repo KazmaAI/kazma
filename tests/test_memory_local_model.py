@@ -84,13 +84,11 @@ def test_a_backup_in_the_cloud_makes_the_turn_ordinary(mem, monkeypatch, models)
 @pytest.mark.parametrize("marked", [True, False])
 def test_a_backup_goes_on_with_what_the_local_turn_read(mem, monkeypatch, models, marked):
     """The prompt made for the local model may hold marked memories. With none there, the turn is ordinary."""
-    from kazma_core.agent import local_memory_consent
-
     if marked:
         mem.db.execute("INSERT INTO episodes(id, session_id, turn_number, user_text, created_at, local_model) "
                        "VALUES ('old', 'other-chat', 1, 'Orchids', 11, 'home:alpha')")
         mem.db.commit()
-    monkeypatch.setattr(local_memory_consent, "_share_enabled", lambda: True)
+    monkeypatch.setattr("kazma_core.agent.local_memory_consent._share_enabled", lambda: True)
     cloud, home, _ = models
     home.chat.side_effect = LLMError("busy", transient=True)
     monkeypatch.setattr(graph_supervisor, "_failover_clients", {})
@@ -98,9 +96,8 @@ def test_a_backup_goes_on_with_what_the_local_turn_read(mem, monkeypatch, models
     monkeypatch.setattr("kazma_core.agent.nonstop.get_nonstop_config", lambda: NS(
         failover=NS(enabled=True, chain=["other:alpha"], cooldown_seconds=1)))
     state = _answered(monkeypatch, cloud, home)
-    assert cloud.chat.await_count == 1
-    assert state["_post_turn_memory"].get("local_model") == ("shared" if marked else None)
-    assert state["memory_route"].get("local_model") == ("shared" if marked else "")
+    marks = state["_post_turn_memory"].get("local_model"), state["memory_route"].get("local_model")
+    assert (cloud.chat.await_count, *marks) == (1, *(("shared", "shared") if marked else (None, "")))
 
 
 def test_home_answer_waits_through_restart(mem, monkeypatch, models):
