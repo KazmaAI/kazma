@@ -1169,13 +1169,15 @@ def register_memory_routes(self: Any) -> None:
             if os.path.exists(dbp):
                 conn = open_memory_db(dbp)
                 bel = conn.execute(
-                    "SELECT COUNT(*) FROM beliefs WHERE valid_until IS NULL AND invalidated_at IS NULL"
+                    "SELECT COUNT(*) FROM beliefs INDEXED BY idx_beliefs_active_subj "
+                    "WHERE valid_until IS NULL AND invalidated_at IS NULL"
                     + tsql,
                     tparams,
                 ).fetchone()[0]
                 ep = conn.execute("SELECT COUNT(*) FROM episodes WHERE 1=1" + tsql, tparams).fetchone()[0]
                 emb = conn.execute(
-                    "SELECT COUNT(*) FROM episodes WHERE embedding IS NOT NULL" + tsql, tparams
+                    "SELECT COUNT(*) FROM episodes INDEXED BY idx_episodes_embedded "
+                    "WHERE embedding IS NOT NULL" + tsql, tparams
                 ).fetchone()[0]
                 conn.close()
                 _check("has_beliefs_or_episodes", (bel + ep) > 0, f"beliefs={bel} episodes={ep}")
@@ -1327,6 +1329,7 @@ def register_memory_routes(self: Any) -> None:
         entity_type: str = "",
         limit: int = 200,
         source: str = "",
+        revision: str = "",
     ):
         """V2 belief graph as {nodes, links, stats} for the canvas.
 
@@ -1345,6 +1348,7 @@ def register_memory_routes(self: Any) -> None:
             entity_type: filter entities by type (person|tool|concept|...).
             limit: max nodes (default 200).
             source: ``sqlite`` (default) | ``neo4j`` (operator probe).
+            revision: the last graph drawn, to skip an unchanged SQLite view.
         """
 
 
@@ -1397,14 +1401,17 @@ def register_memory_routes(self: Any) -> None:
             except Exception:
                 logger.debug("[memory] Neo4j topology export failed; painting from sqlite", exc_info=True)
 
-        conn = None
-        try:
-            conn = open_memory_db()
+        import hashlib
+        import sqlite3
 
+        from kazma_core.memory.graph_view import isolated_ids, keep_connected, value_node_id
+        from kazma_core.memory.hygiene import is_junk_entity_token
+        from kazma_core.memory.self_hub import HUB_ID
+
+        def _graph_inputs(conn, _gtid):
             # ── Belief links ──
             # Tenant-scoped (M-05): the canvas renders only the requesting
             # tenant's beliefs. Single-user default behaves identically.
-            _gtid = _mem_tid()
             bsql = (
                 "SELECT id, subject, object, predicate, predicate_type, "
                 "confidence, structural_importance, valid_from, valid_until "
@@ -1438,25 +1445,12 @@ def register_memory_routes(self: Any) -> None:
             # Self / hub: canvas hub is always id=user. Person shells like
             # ent_* named User/Mubder collapse onto that hub so rename and
             # list focus land on the same node (not a missing orphan).
-            from kazma_core.memory.graph_view import (
-                isolated_ids,
-                keep_connected,
-                value_node_id,
-            )
             from kazma_core.memory.self_hub import (
-                HUB_ID,
                 collect_self_entity_ids,
                 ensure_user_hub,
                 is_self_label,
                 resolve_hub_display_name,
             )
-            try:
-                from kazma_core.memory.hygiene import is_junk_entity_token
-            except Exception:
-                def is_junk_entity_token(t: str) -> bool:  # type: ignore[misc]
-                    return str(t or "").strip().lower() in (
-                        "true", "false", "null", "none", "yes", "no", "0", "1",
-                    )
 
             # The links that join a concept to the user (``user → related_to
             # → X``, the ego anchors) rank last by importance * confidence, so
@@ -1510,9 +1504,11 @@ def register_memory_routes(self: Any) -> None:
                     conn.commit()
                     self_ids = collect_self_entity_ids(conn, _gtid)
                     hub_name = resolve_hub_display_name(conn, tenant_id=_gtid)
-            except Exception:
+            except sqlite3.Error:
                 logger.debug("[memory] user hub heal failed", exc_info=True)
+            return brows, self_ids, hub_name, obj_texts, obj_belief_count
 
+        def _graph_nodes(conn, _gtid, brows, self_ids, hub_name, obj_texts, obj_belief_count):
             ref_ids: set[str] = set()
             for b in brows:
                 sub = b["subject"]
@@ -1634,6 +1630,25 @@ def register_memory_routes(self: Any) -> None:
                     "isValue": True,
                 })
 
+            return nodes, value_target
+
+        conn = None
+        try:
+            conn = open_memory_db()
+            _gtid = _mem_tid()
+            # Read before building. A concurrent change will invalidate this answer on the next poll.
+            scope = narrowed_to(_gtid)
+            where, args = ("name GLOB 'graph:*'", ()) if scope is None else ("name=?", ("graph:" + scope,))
+            stamps = [tuple(row) for row in conn.execute(
+                f"SELECT name, seq FROM memory_change_seq WHERE {where} ORDER BY name", args)]
+            meta = _graph_backend_meta()
+            view = (_gtid, scope, stamps, at, type, entity_type, limit, source, meta)
+            current = hashlib.sha256(repr(view).encode()).hexdigest()
+            if revision == current and src_pref != "neo4j":
+                return {"unchanged": True, "revision": current}
+            inputs = _graph_inputs(conn, _gtid)
+            brows, self_ids = inputs[:2]
+            nodes, value_target = _graph_nodes(conn, _gtid, *inputs)
             links: list[dict] = []
             node_ids = {n["id"] for n in nodes}
             for b in brows:
@@ -1677,6 +1692,7 @@ def register_memory_routes(self: Any) -> None:
                 member_tier = {r["member"]: int(r["member_tier"]) for r in grows}
             except Exception:
                 logger.warning("[memory_v2_graph] group associations read failed", exc_info=True)
+                current = ""
 
             conn.close()
             # Stamp each node with its tier (0=hub, 1-3=grouped, -1=ungrouped).
@@ -1710,8 +1726,6 @@ def register_memory_routes(self: Any) -> None:
             for l in links:
                 t = str(l.get("type") or "set")
                 pred_counts[t] = pred_counts.get(t, 0) + 1
-            meta = _graph_backend_meta()
-            meta["paint_source"] = "sqlite"
             stats = {
                 "nodes": len(nodes),
                 "links": len(links),
@@ -1729,7 +1743,7 @@ def register_memory_routes(self: Any) -> None:
             }
             stats.update(meta)
             # `groups` was read above (before conn.close); tiers stamped on nodes.
-            return {"nodes": nodes, "links": links, "stats": stats, "groups": groups}
+            return {"nodes": nodes, "links": links, "stats": stats, "groups": groups, "revision": current}
         except Exception as exc:
             return {
                 "nodes": [],

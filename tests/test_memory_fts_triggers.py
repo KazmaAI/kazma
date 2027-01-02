@@ -85,9 +85,14 @@ def _rows_written(conn: sqlite3.Connection, sql: str) -> int:
     change counter counts (part H, ``memory/sweep_cursors.py``: one bump, one
     row written); none is the full-text index this file measures."""
     before, queued, bumped = conn.total_changes, _outbox_rows(conn), _change_count(conn)
+    stamp = "SELECT seq FROM memory_change_seq WHERE name='graph:default'"
+    previous = conn.execute(stamp).fetchone()
     conn.execute(sql)
+    # Closing a fact also changes exactly one space's graph stamp.
+    changed = conn.execute(stamp).fetchone() != previous
+    assert changed == (sql == BOOKKEEPING["beliefs"])
     return (conn.total_changes - before - (_outbox_rows(conn) - queued)
-            - (_change_count(conn) - bumped))
+            - (_change_count(conn) - bumped) - int(changed))
 
 
 def _integrity(conn: sqlite3.Connection) -> None:
