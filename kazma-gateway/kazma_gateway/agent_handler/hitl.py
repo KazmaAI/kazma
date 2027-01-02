@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kazma_core.english_count import count_noun
+from kazma_core.safety.card_notes import NOTE_TEXT, deny_only, read_card
 from kazma_core.security.approval_args import deny_only_when_cut, redact_arguments, visible_marks
 
 from kazma_gateway.adapters.markup import card_message
@@ -662,10 +663,9 @@ def _payload_command_cut(payload: dict[str, Any]) -> bool:
     publishes, at the budget the card uses (``_approval_prompt``): the card is drawn again
     from the payload, as every press is judged on the live card. Blocking
     (the card's code-exec note reads settings): run it in a thread."""
-    lang = lang_of(payload)
-    return any(
-        _command_card_cut(_call_text(name, call, lang, budget=budget)) for name, call, budget in _card_calls(payload)
-    ) or _draft_cut(_proposal_lines(payload, payload.get("tools"), lang))
+    from .whole_command import _cut_texts
+
+    return bool(_cut_texts(payload, lang_of(payload)))
 
 
 def _draft_cut(proposal_lines: list[str]) -> bool:
@@ -689,13 +689,12 @@ def _forget_card_refusal(payload: dict[str, Any], lang: str = BOTH) -> str:
     forget_card_fits``, measured in the card's language) -- a form it
     forgets is never left off its card. Said in *lang*: the card's on the
     card, the presser's to a press."""
-    from kazma_core.safety.card_notes import NOTE_TEXT, forget_card_fits, text_missing
-    from kazma_core.security.approval_args import covered_notes
+    from kazma_core.safety.card_notes import forget_card_fits
 
-    missing = text_missing(payload) or covered_notes(payload)
-    if not missing and forget_card_fits(payload.get("card_notes"), lang_of(payload)):
+    fits = None if deny_only(payload) else read_card(forget_card_fits, payload.get("card_notes"), lang_of(payload))
+    if fits:
         return ""
-    words = NOTE_TEXT["text_missing" if missing else "forget_too_many"]
+    words = NOTE_TEXT["text_missing" if fits is None else "forget_too_many"]
     return say(lang, lambda each: words[each])
 
 
@@ -797,14 +796,11 @@ def _format_args_for_approval(
     text, marked = visible_marks(text)
     if marked or _CR in text:
         text = say_key("chat.hitl_hidden_marks", lang) + "\n" + text
-    try:
-        from kazma_core.tools.code_exec import jail_note_for_tool, localize_jail_note
+    from kazma_core.tools.code_exec import jail_note_for_tool, localize_jail_note
 
-        note = localize_jail_note(jail_note_for_tool(tool), lang)
-        if note:
-            text = f"{text}\n\n{note}"
-    except Exception:
-        pass
+    note = localize_jail_note(jail_note_for_tool(tool), lang)
+    if note:
+        text = f"{text}\n\n{note}"
 
     return _clip_to_budget(tool, text, budget, lang=lang, above=above, cut=cut)
 
@@ -907,7 +903,7 @@ def _build_approval_prompt(
     payload: dict[str, Any],
     thread_id: str,
     *,
-    platform: str = "telegram", above: str = "", cut_why: str = "",
+    platform: str = "telegram", above: str = "", cut_why: str = "", missing: bool = False,
 ) -> dict[str, Any]:
     """Build the approval prompt text + platform-specific interactive controls.
 
@@ -922,7 +918,13 @@ def _build_approval_prompt(
     both when it has none (``approval_words``). ``text`` is what a person reads,
     ``card`` the same with the call's own words marked (``adapters.markup.card_message``).
     """
-    out = _approval_prompt(payload, thread_id, platform=platform, above=above, cut_why=cut_why)
+    out = None if missing else read_card(_approval_prompt, payload, thread_id, platform=platform, above=above, cut_why=cut_why)
+    if out is None:
+        lang, request = lang_of(payload), _gate_request_id(thread_id, payload)
+        why = "\n".join(filter(None, (say(lang, NOTE_TEXT["text_missing"].__getitem__), cut_why)))
+        text = "\n".join(_decision_lines(request, approve=False, why=why, lang=lang))
+        out = _card_with_buttons(platform, request, text, {}, button_labels(lang), approve=False)
+        out["text_missing"] = True
     answerers = [str(a) for a in payload.get("answered_by") or () if a]
     asker = str(payload.get("asker") or "")
     if answerers and asker and asker not in answerers:
@@ -943,7 +945,7 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, *, budget: i
 
     counted = any(isinstance(n, dict) and n.get("code") == "hidden_parts" for n in payload.get("card_notes") or ())
     lines: list[str] = []
-    try:
+    if payload.get("proposal") or tools:
         sources: list[dict[str, Any]] = []
         if isinstance(payload.get("proposal"), dict):
             sources.append(payload["proposal"])
@@ -972,8 +974,6 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, *, budget: i
             lines.append(as_written(clipped))
         if lines:
             lines.append("")
-    except Exception:
-        lines = []
     return lines
 
 
@@ -1804,6 +1804,18 @@ async def _handle_hitl_resume(
     return await _handle_hitl_resume_here(msg, graph, config, thread_id, store, manager, lock_getter)
 
 
+def _check_chat_text(card: dict[str, Any], lang: str) -> tuple[str, bool, bool] | None:
+    """Check the live text even if this chat saw the full command earlier."""
+    from kazma_core.safety.hitl_gates import gate_for
+
+    if (gate := card.get("interrupt_id")) and (row := gate_for(gate)) and row.shown_whole == "text_missing":
+        return None
+    if refusal := _forget_card_refusal(card, lang):
+        return refusal, False, False
+    _card_note_lines(card)
+    return "", _payload_follow_clipped(card), _payload_command_cut(card)
+
+
 async def _chat_approval_stopped(
     msg: IncomingMessage,
     manager: Any,
@@ -1827,8 +1839,10 @@ async def _chat_approval_stopped(
     not all list is refused too: a form it forgets is never approved unseen.
     Said in *lang*, the presser's (``_presser_language``).
     """
-    refusal = (await asyncio.to_thread(_forget_card_refusal, pending, lang)
-               if approved and isinstance(pending, dict) else "")
+    refusal, follow, cut = "", False, False
+    if approved and isinstance(pending, dict):
+        checked = await asyncio.to_thread(read_card, _check_chat_text, pending, lang)
+        refusal, follow, cut = checked or (say(lang, NOTE_TEXT["text_missing"].__getitem__), False, False)
     if refusal:
         logger.warning("[HITL] a card not shown whole refused from chat thread=%s",
                        target_thread)
@@ -1844,8 +1858,7 @@ async def _chat_approval_stopped(
             was_shown, pending, _build_target_id(msg.platform, place), place)):
         # Judged on the live card, whatever the press carries (2026-12: the
         # card said "Do NOT approve" and the button did).
-        follow = _payload_follow_clipped(pending)
-        if follow or await asyncio.to_thread(_payload_command_cut, pending):
+        if follow or cut:
             logger.warning("[HITL] a call its card cut refused from chat thread=%s", target_thread)
             why = "gateway.hitl.follow_cut_refused" if follow else "gateway.hitl.command_cut_refused"
             if lost:
@@ -2195,7 +2208,7 @@ async def _handle_hitl_resume_here(
                 interrupt_id=str((pending or {}).get("interrupt_id") or ""),
                 # The card this chat app showed lists every form, or it was
                 # refused above (_forget_card_refusal).
-                shown_forget=forget_shown(pending, str((pending or {}).get("card_lang") or "")),
+                shown_forget=forget_shown(pending, card_lang) if approved else {},
             )
             if _resume_cmd is None:
                 await manager.send(OutboundMessage(

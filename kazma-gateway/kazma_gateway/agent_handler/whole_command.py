@@ -20,6 +20,7 @@ from dataclasses import replace
 from textwrap import indent
 from typing import Any
 
+from kazma_core.safety.card_notes import incomplete_card as _covers
 from kazma_core.tools.send_message import SendResult
 
 from kazma_gateway.adapters import discord_send, slack_send, telegram_send
@@ -159,19 +160,9 @@ async def _all_arrived(manager: Any, parts: list[OutboundMessage]) -> str:
     return "sent"
 
 
-def _covers(payload: dict[str, Any]) -> bool:
-    """Whether the texts of this card cover something its call runs. Blocking."""
-    from kazma_core.security.approval_args import covered_notes
-    return bool(covered_notes(payload))
-
-
-def _covered(payload: dict[str, Any]) -> bool:
-    """:func:`_covers`, or nobody can tell: a cut card like this is never approved in a chat app. Blocking."""
-    try:
-        return _covers(payload)
-    except Exception as exc:  # noqa: BLE001 -- whatever it is, the texts may cover something
-        logger.warning("[HITL] what the texts of a card cover is not known: %s", type(exc).__name__)
-        return True
+def _covered(payload: dict[str, Any]) -> bool | None:
+    """None when the check itself failed. Only a definite False permits sending the text."""
+    return hitl.read_card(_covers, payload)
 
 
 def part_was_lost(manager: Any, payload: dict[str, Any]) -> bool:
@@ -188,7 +179,7 @@ def was_shown(payload: dict[str, Any], target_id: str, ctx: dict[str, Any], *, k
 
     gate, app = str(payload.get("interrupt_id") or ""), target_id.partition(":")[0]
     try:
-        if _covered(payload) or (row := gate_for(gate)) is None:
+        if _covered(payload) is not False or (row := gate_for(gate)) is None:
             return False
         calls = json.dumps([gate, {key: payload.get(key) for key in _CALL_KEYS}], sort_keys=True, default=str)
         chat = f"{app}:{_CHAT[app](ctx, target_id)}" if app in _CHAT else target_id
@@ -207,20 +198,22 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
     lang, gate = lang_of(payload), str(payload.get("interrupt_id") or "")
     mark = gate[-4:]  # the end of the id its answers carry
     why, above, most, ids = say_key("gateway.hitl.whole_not_confirmed", lang), "", _MAX_PARTS, []
+    parts: list[OutboundMessage] | None = None
     with ExitStack() as kept:
         try:
             if platform == "slack" and ctx.get("native_reply_id"):  # a private answer: no file, and one is the card's
                 most = min(_MAX_PARTS - 1, kept.enter_context(keeping_an_answer(manager.adapter_named("slack"), ctx)))
             if platform == "whatsapp":
                 ids = kept.enter_context(manager.adapter_named("whatsapp").collecting_ids())
-            parts = []
-            if not await asyncio.to_thread(_covered, payload):
-                parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, most, mark)
-            why = why if parts else ""
+            covered = await asyncio.to_thread(_covered, payload)
+            if covered is not None:
+                parts = [] if covered else await asyncio.to_thread(_parts, platform, target_id, payload, ctx, most, mark)
+            why = say_key("gateway.hitl.command_cut", lang) if parts is None else why if parts else ""
             async with asyncio.timeout(_PARTS_S):
-                outcome = await _all_arrived(manager, parts)
-                if outcome == "not_sent" and parts[-1].attachments:  # refused: as messages, when they are enough
+                outcome = await _all_arrived(manager, parts or [])
+                if outcome == "not_sent" and parts and parts[-1].attachments:  # refused: as messages, when they are enough
                     ids.clear()  # the file is no part of it any more
+                    parts = None
                     parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, most, mark, file=False)
                     why = why if parts else say_key("gateway.hitl.whole_file_refused", lang)
                     outcome = await _all_arrived(manager, parts) if parts else outcome
@@ -234,5 +227,10 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
             logger.warning("[HITL] the whole text of a long command was not sent: %s", type(exc).__name__)
         # The card reads the HITL settings and the gate registry (AUD-111): off the loop.
         prompt = await asyncio.to_thread(
-            hitl._build_approval_prompt, payload, thread_id, platform=platform, above=above, cut_why=why)
+            hitl._build_approval_prompt, payload, thread_id, platform=platform, above=above, cut_why=why, missing=parts is None)
+        if prompt.get("text_missing") and gate:  # retire even an earlier receipt for this same card
+            from kazma_core.safety.hitl_gates import note_shown_whole
+
+            if not await asyncio.to_thread(hitl.read_card, note_shown_whole, gate, "text_missing"):
+                logger.warning("[HITL] could not record the incomplete card")
     return await manager.send(card_message(platform, target_id, prompt, ctx))

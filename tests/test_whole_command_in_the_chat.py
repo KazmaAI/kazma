@@ -55,6 +55,20 @@ def _send(chat, app: str, payload: dict, **place: str) -> list[dict]:  # noqa: F
     return chat.got(app)
 
 
+@pytest.mark.parametrize("length", [20, 6000])
+@pytest.mark.parametrize("fault", ["kazma_gateway.agent_handler.whole_command._cut_texts",
+    "kazma_core.security.approval_args.covered_notes", "kazma_core.safety.card_notes.text_missing"])
+def test_missing_card_text_after_an_earlier_card(chat, monkeypatch, length, fault):  # noqa: F811
+    card, missing = _card(_command(length)), whole_command.hitl.NOTE_TEXT["text_missing"]["ar"]
+    assert "approve" in _offers("telegram", _send(chat, "telegram", card)[-1])
+    with monkeypatch.context() as patch:
+        patch.setattr(fault, Mock(side_effect=KeyError("private words")))
+        bodies = _send(chat, "telegram", card)
+    assert missing in read("telegram", bodies)[0] and _offers("telegram", bodies[-1]) == ["deny"]
+    reply = asyncio.run(chat.say("telegram", "/hitl approve gw-telegram-7~gate-1", card))
+    assert missing in read("telegram", reply)[0] and hitl_gates.gate_for("gate-1").state == "pending"
+
+
 @pytest.mark.parametrize("why", ["", "whole_above", "whole_not_confirmed"])
 def test_a_cut_command_names_the_page_that_shows_it_whole(monkeypatch, why):
     monkeypatch.setenv("KAZMA_PUBLIC_URL", "https://kazma.example.org")
