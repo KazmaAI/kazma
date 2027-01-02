@@ -1461,6 +1461,7 @@ def create_graph_handler(
             return
         # Work slashes become graph turns (research / swarm dispatch / …).
         # Control slashes (help/list/status) stay on the intercepts below.
+        written = msg.text  # a command becomes a task in English: answers follow the person's words
         try:
             from kazma_core.agent.slash_turns import rewrite_work_slash
 
@@ -1537,7 +1538,7 @@ def create_graph_handler(
 
             logger.exception("[agent-handler] storage full before the turn")
             ctx = msg.context_metadata
-            notice = language_lock.in_their_language(msg.text, t("chat.disk_full", "en"), t("chat.disk_full", "ar"))
+            notice = language_lock.in_their_language(written, t("chat.disk_full", "en"), t("chat.disk_full", "ar"))
             if not await manager.send(OutboundMessage(_build_target_id(msg.platform, ctx), notice, context_metadata=ctx)):
                 logger.warning("[agent-handler] disk full notice did not reach the chat")
             return
