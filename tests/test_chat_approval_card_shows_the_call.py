@@ -169,8 +169,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
 
     async def ask(app: str, payload: dict) -> tuple[list[dict], str, list[str]]:
         hitl._recent_cards.clear()
-        # An approval belongs to one chat: the same id in a second one is somebody else's.
-        thread, gate = f"gw-{app}-7", f"{app}-gate-1"
+        thread, gate = f"gw-{app}-7", payload.get("interrupt_id") or "gate-1"
         payload = {**payload, "interrupt_id": gate}
         first = await say(app, "اكتب", payload)
         await hitl._deliver_resume(manager, platform=app, target_id=_build_target_id(app, place(app)), ctx=place(app),
