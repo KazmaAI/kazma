@@ -7927,11 +7927,11 @@
   function highlightTitle(title, q) {
     if (!q) return escapeHtml(title || '');
     var text = title || '';
-    var idx = text.toLowerCase().indexOf(q);
-    if (idx === -1) return escapeHtml(text);
-    return escapeHtml(text.slice(0, idx)) + '<mark>' +
-      escapeHtml(text.slice(idx, idx + q.length)) + '</mark>' +
-      escapeHtml(text.slice(idx + q.length));
+    var span = window.kazmaSearchRange(text, q);
+    if (!span) return escapeHtml(text);
+    return escapeHtml(text.slice(0, span[0])) + '<mark>' +
+      escapeHtml(text.slice(span[0], span[1])) + '</mark>' +
+      escapeHtml(text.slice(span[1]));
   }
 
   function sessionRowHtml(s, q) {
@@ -8002,12 +8002,12 @@
     // pinned to the top: clicking a season must not reorder the list —
     // only real activity (a sent message) bumps updated_at and moves it up.
     // Explicitly pinned sessions (server-side `pinned`) are grouped on top.
-    var q = searchQuery ? searchQuery.toLowerCase() : '';
+    var q = searchQuery;
     var filtered = sessions;
     if (q) {
       filtered = sessions.filter(function(s) {
-        return ((s.title || '').toLowerCase().includes(q) ||
-                (s.session_id || '').toLowerCase().includes(q));
+        return window.kazmaSearchFold(s.title).includes(q) ||
+               window.kazmaSearchFold(s.session_id).includes(q);
       });
     }
     filtered = filtered.slice().sort(function(a, b) {
@@ -8731,7 +8731,7 @@
 
   function _setSessionFilter(raw) {
     var q = String(raw || '').trim();
-    var next = q.toLowerCase();
+    var next = window.kazmaSearchFold(q);
     var chip = document.getElementById('session-filter');
     if (chip) {
       var text = chip.querySelector('.session-filter-text');
