@@ -35,7 +35,6 @@ _WORD = re.compile("[\u0621-\u0652\u0670-\u06d3]+")
 DECLARED = {
     ("agent/tool_offer.py", frozenset({"أآ", "أشعار"})): "_OTHER_WORDS reads the text as written: folded, 'I forget' is 'forget!'",
     ("agent/tool_offer.py", frozenset({"حوّل", "شكّل", "قسّم"})): "_MARKED_AR reads the text as written: the mark tells the verb",
-    ("commitment/relative_time.py", frozenset({"ساعة"})): "_clock_in_text reads the original words beside normalized digits",
     ("commitment/relative_time.py", frozenset({"أاإ"})): "_RE_CALENDAR_AR reads the original spelling after digit conversion",
     ("commitment/relative_time.py", frozenset({"إا", "ةه"})): "_RE_CLOCK_PART_AR reads the original spelling after digit conversion",
     ("commitment/relative_time.py", frozenset({"أا", "أاآ", "أاإ", "ألـ", "ية", "عليّ"})): "_RE_THAT reads the person's own spelling",
