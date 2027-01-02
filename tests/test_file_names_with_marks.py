@@ -27,8 +27,9 @@ def workspace(tmp_path, monkeypatch):
 def test_explicit_path(workspace):
     for name in ("تقرير.docx", "تقرِير.docx", "تـقْرِير.docx"):
         (workspace / name).touch()
-        found = entities.resolve_entities(text="اقرأ " + name, attachments=None, acts=())
-        assert [f.filename for f in found.files] == [name]
+        for text in ("اقرأ " + name, "اقرأ:\n-" + name, "اقرأ ./" + name):  # a list's dash is no part of it
+            found = entities.resolve_entities(text=text, attachments=None, acts=())
+            assert [f.filename for f in found.files] == [name]
 
 
 def test_receipts():

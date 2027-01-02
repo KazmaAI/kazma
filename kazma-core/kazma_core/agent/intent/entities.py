@@ -127,7 +127,7 @@ def resolve_entities(
     # 2. Explicit paths in text
     text_candidates: list[ResolvedFile] = []
     pinned_names = {f.filename for f in att_candidates}
-    paths = (m[1] or m[2] or m[0] for m in _EXPLICIT_PATH_RE.finditer(text or ""))
+    paths = (m[1] or m[2] or m[0].lstrip("-") for m in _EXPLICIT_PATH_RE.finditer(text or ""))
     for raw in dict.fromkeys(paths):
         if raw not in pinned_names:
             matches = _candidates(raw, in_text=True)
