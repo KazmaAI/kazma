@@ -1136,28 +1136,23 @@ async def _before_ending(ledger: TaskLedger, messages: list[dict[str, Any]]) -> 
 
 
 _QUOTED = re.compile(r'"[^"]*"|“[^“”]*”|«[^«»]*»|`[^`]*`|(?<!\w)\'[^\'\n]+\'(?!\w)|https?://\S+')
-_SIGN_OFF = re.compile(
-    r"\b(?:any|some)thing else\b|\blet me know if (?:you (?:need|have|want|would like) (?:any|more|further|help)|there|any)"
-    r"|شيء? (?:آخر|اخر|ثاني)|(?:خبر|قل|قول)\w* (?:لي )?(?:إذا|اذا|لو|إن) \w+ (?:المزيد|أي|اي|شي|مساعد|سؤال)", re.IGNORECASE)
-_ASKED_FOR = re.compile(r"\b(?:tell me|let me know|just say|say (?:yes|so)|send me|[أا]?خبر(?:ني|يني)|قول?ي? لي|عط(?:ني|يني)"
-                        r"|[أا]رسلي? لي)\b", re.IGNORECASE)
-_ADVICE = re.compile(r"\b(?:recommend|suggest|otherwise|if not|by default|أنصح|أقترح|وإلا)\b", re.IGNORECASE)
+#: How a plain question about going on begins. Any other one costs a round, in which the model can say that it waits.
+_MAY_I = re.compile(
+    r"\b(?:shall|should) (?:I|we)\b|\b(?:want|like) me to\b|\b(?:do|did) you (?:mean|prefer)\b"
+    r"|^(?:(?:هل|تبيني|تبي|تبغاني|تبغى|تحب|تريدني|تريد|ترغب|في|أن) )*أ(?!ليس|نت|كيد|ين\b|ي\b)\w{2,}"
+    r"|^(?:في |من |إلى )?أي \w+ (?:أ\w{3,}|تبي|تريد|تقصد|تفضل)", re.IGNORECASE)
+_MORE = re.compile(r"\b(?:else|more|further|also|another)\b|آخر|اخر|أخرى|\bثاني\b", re.IGNORECASE)
 
 
 def _needs_answer(reply: str) -> bool:
-    """Whether *reply* ends with a question or a request to the person. In doubt the work goes on."""
+    """Whether *reply* ends by asking the person how to go on. In doubt the work goes on."""
     from kazma_core.agent.task_ledger import _closing_prose
 
     lines = [line for line in reply.splitlines() if not re.match(r"\s*(?:[-*•]|\d+[.)])\s", line)]
     prose = _QUOTED.sub("", "\n".join(_closing_prose("\n".join(lines))))
-    for said in reversed(re.split(r"(?<=[.!?؟]) +|\n", prose)):
-        if not re.search(r"\w", said) or _SIGN_OFF.search(said):
-            continue
-        if said.rstrip(" *_)]").endswith(("?", "؟")) or _ASKED_FOR.search(said):
-            return True
-        if not _ADVICE.search(said):
-            return False
-    return False
+    parts = [part for part in re.split(r"(?<=[.!?؟]) +|\n", prose) if re.search(r"\w", part)]
+    last = parts[-1].strip(" *_()") if parts else ""
+    return last.endswith(("?", "؟")) and bool(_MAY_I.search(last)) and not _MORE.search(last)
 
 
 async def _progress(ledger: TaskLedger, state: SupervisorState, messages: list[dict[str, Any]],
@@ -1268,7 +1263,8 @@ def _nudge_open_step(
     if open_step is not None:
         extra.append(
             f"Open step: {open_step.id} ({open_step.kind}) — {open_step.title}. "
-            "Continue executing this step and close it via task_plan(action='done', ...)."
+            "Continue executing this step and close it via task_plan(action='done', ...). Only if it can't go on without "
+            "the person's answer: task_plan(action='block', reason=what you need from them), then ask them once."
         )
     note_text = (block + "\n" + "\n".join(extra)).strip() if block else ("[KAZMA:TASK-LEDGER]\n" + "\n".join(extra))
     return _back_to_supervisor(

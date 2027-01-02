@@ -175,15 +175,22 @@ def test_an_empty_check_shows_nothing_internal(web, arabic, second):
 
 
 @pytest.mark.parametrize("waits,replies", [
-    (True, "Shall I write it now?|Which city do you mean? Once you tell me, I'll go on.|Should I write it? 😊|Tell me the folder."),
-    (True, "PDF or Word? I'd recommend PDF.|Shall I save it? Let me know if you need anything else.|Please send me the file."),
-    (True, "أكتب الملف الآن؟|أي مدينة تقصد؟ أنصح بالأولى.|خبرني أي مجلد أستخدم.|أخبريني باسم الملف.|تبيه PDF؟ خبرني إذا احتجت المزيد."),
-    (False, "What is two plus two? It is four.|What was the total?\nSeven, so the note is saved.|Let me know if you need more."),
-    (False, "Is there anything else I can do?|Hope this helps.|The button says 'ready?'|It prints `ok?`|See https://kazma.ai/path?"),
-    (False, "كم المجموع؟ سبعة.|خبرني إذا احتجت المزيد.|هل تحتاج إلى شيء آخر؟|شي ثاني؟|كتب في الرسالة «متى تصل؟»|تم."),
+    (True, "Shall I write it now?|Should I save it as PDF or Word? 😊|Which folder should I use?|Do you want me to send it?"),
+    (True, "Did you mean the second file?|أكتب الملف الآن؟|هل أرسله الآن؟|تبيني أرسله؟|أي مدينة تقصد؟|أي مجلد أستخدم؟"),
+    (False, "What is two plus two? It is four.|What should I do?\nI wrote the note.|Let me know if you have questions.|Done."),
+    (False, "Is there anything else I should do?|Any questions?|The button says 'Shall I save it?'|https://kazma.ai/path?"),
+    (False, "كم المجموع؟ سبعة.|خبرني إذا تبي أعدل شي.|هل تحتاج إلى شيء آخر؟|عندك أي استفسار؟|أليس كذلك؟|كتب «هل أرسله؟»"),
 ])
-def test_only_an_open_question_waits(waits, replies):
+def test_only_a_plain_question_waits_at_once(waits, replies):
     from kazma_core.agent import task_check as check
 
     for reply in replies.split("|"):
         assert check._needs_answer("The draft is ready. " + reply) is waits, reply
+
+
+@pytest.mark.parametrize("ask", ["Tell me the title.", "ما العنوان المطلوب؟"])
+def test_the_model_says_that_it_waits(web, ask):
+    block = _TC("block", "task_plan", dict(action="block", step_id="s1", reason="the title"))
+    plan, n, *texts = web("Prepare the report", _plan("Save report.md", "write"), ask, block, answer=ask)
+    assert n == 2 and plan.waits_for_information and plan.waiting_on["ref"] == "s1"
+    assert all(t.count(ask) == 1 and "Task stopped" not in t for t in texts), texts
