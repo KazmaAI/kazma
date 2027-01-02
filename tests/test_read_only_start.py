@@ -350,10 +350,9 @@ async def test_restart_before_acceptance_and_redelivery(offline, replace, tmp_pa
     msg = gateway.IncomingMessage("telegram", "telegram:1", "canary" * 2000, context_metadata={"chat_id": 1, "message_id": 2})
     await offline[0](msg)
     first = gateway.GatewayManager()
-    first.on_message(AsyncMock(return_value=False, side_effect=None if replace else OSError()))
+    first.on_message(AsyncMock(return_value=False))
     assert await rom.drain_inbox(first) == 1
-    with nullcontext() if replace else pytest.raises(OSError):
-        await first._handler(first.queue.get_nowait())
+    await first._handler(first.queue.get_nowait())
     second = gateway.GatewayManager()
     second.on_message(answer := AsyncMock())
     assert await rom.drain_inbox(second) == 1
@@ -373,6 +372,18 @@ async def test_only_confirmed_notice_counts(offline):
     for text in ("one", "two", "three"):
         await receive(gateway.IncomingMessage("telegram", "telegram:1", text))
         assert send.await_count == (1 if text == "one" else 2)
+
+
+async def test_work_that_failed_was_told_and_never_runs_again(offline):
+    """The gateway tells the person of a handler's error (``_say_it_failed``)."""
+    await offline[0](gateway.IncomingMessage("telegram", "telegram:1", "pay the bill"))
+    live = gateway.GatewayManager()
+    live.on_message(AsyncMock(side_effect=OSError()))
+    assert await rom.drain_inbox(live) == 1
+    with pytest.raises(OSError):
+        await live._handler(live.queue.get_nowait())
+    assert await rom.drain_inbox(gateway.GatewayManager()) == 0
+    assert [r[:2] for r in _rows()] == [("handed", "")]
 
 
 def _rows():

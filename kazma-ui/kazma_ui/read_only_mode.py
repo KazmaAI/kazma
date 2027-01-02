@@ -211,10 +211,10 @@ async def drain_inbox(gateway: Any) -> int:
             return None if known and _delivery_key(incoming) in known else await gateway.registered_handler(incoming)
         if not await asyncio.to_thread(update, "UPDATE inbox SET state='begun' WHERE id=? AND state='kept'", row):
             return
-        finish = "UPDATE inbox SET state='kept' WHERE id=?"
+        finish = handed  # also after an error: the gateway told the person of it
         try:
-            if await gateway.registered_handler(incoming) is not False:
-                finish = handed
+            if await gateway.registered_handler(incoming) is False:
+                finish = "UPDATE inbox SET state='kept' WHERE id=?"
         except asyncio.CancelledError:
             finish = None
             raise
