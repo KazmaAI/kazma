@@ -116,7 +116,7 @@ def test_wait_then_yes(web, arabic, repeat):
     again = first.upper().replace(" ", "  ").rstrip(".") + "!"
     plan, n, *texts = web("جهز التقرير" if arabic else "Prepare the report", _plan("Save report.md", "write"),
                           *([first] if repeat else []), answer=(again if repeat else first) + " " + ask)
-    assert n == 1 + repeat and plan.waits_for_information and plan.waiting_on["ref"] == "s1"
+    assert n == 2 and plan.waits_for_information and plan.waiting_on["ref"] == "s1"
     assert all(" ".join(t.split()) == first + " " + ask for t in texts), texts
     resumed, n, *_ = web("نعم" if arabic else "yes", _TC("write", "file_write", {"path": "report.md"}),
                          _TC("done", "task_plan", dict(action="done", step_id="s1", call_id="write")), answer="OK.")
@@ -126,7 +126,7 @@ def test_wait_then_yes(web, arabic, repeat):
 
 @pytest.mark.parametrize("title,cut,last", [
     ("Read notes.txt", True, "العدد سبعة."), ("Read other.txt", False, 'مثال: "من هنا؟"'),
-    ("Read https://example.org", False, "أمثلة:\n1. متى؟\n2. لماذا؟"), ("Run shell_exec", False, "Anything else?"),
+    ("Read https://example.org", False, "متى؟ الآن."), ("Run shell_exec", False, "Done."),
 ])
 def test_standstill(web, title, cut, last):
     plan, n, tokens, parts, saved = web("اقرأ الملف", _plan(title), "العدد سبعة.", "العدد  سبعة! والباقي اثنان.",
@@ -163,29 +163,24 @@ async def test_telegram(runtime):
     assert sent.count("Draft ready. Shall I save it?") == sent.lower().count("ready") == 1
 
 
+@pytest.mark.parametrize("asks", [True, False])
 @pytest.mark.parametrize("second", ["", "1-"])
 @pytest.mark.parametrize("arabic", [True, False])
-def test_an_empty_check_shows_nothing_internal(web, arabic, second):
-    first = "العدد سبعة." if arabic else "The total is seven."
-    *_, tokens, parts, saved = web("جهز التقرير" if arabic else "Prepare the report", _plan("Save report.md", "write"),
+def test_an_empty_check_shows_nothing_internal(web, arabic, second, asks):
+    first = ("أكتب الملف الآن؟" if asks else "العدد سبعة.") if arabic else "Shall I write it?" if asks else "Seven."
+    plan, _, tokens, parts, saved = web("جهز التقرير" if arabic else "Prepare the report", _plan("Save report.md", "write"),
                                    first, answer=second)
     for text in (tokens, parts, saved):
         assert "[KAZMA" not in text and text.count(first) == 1, text
-    assert ("توقّفت المهمة" if arabic else "Task stopped") in saved
+    assert (("توقّفت المهمة" if arabic else "Task stopped") in saved) is (not asks)
+    assert plan.waits_for_information is asks
 
 
-@pytest.mark.parametrize("waits,replies", [
-    (True, "Shall I write it now?|Should I save it as PDF or Word? 😊|Which folder should I use?|Do you want me to send it?"),
-    (True, "Did you mean the second file?|أكتب الملف الآن؟|هل أرسله الآن؟|تبيني أرسله؟|أي مدينة تقصد؟|أي مجلد أستخدم؟"),
-    (False, "What is two plus two? It is four.|What should I do?\nI wrote the note.|Let me know if you have questions.|Done."),
-    (False, "Is there anything else I should do?|Any questions?|The button says 'Shall I save it?'|https://kazma.ai/path?"),
-    (False, "كم المجموع؟ سبعة.|خبرني إذا تبي أعدل شي.|هل تحتاج إلى شيء آخر؟|عندك أي استفسار؟|أليس كذلك؟|كتب «هل أرسله؟»"),
-])
-def test_only_a_plain_question_waits_at_once(waits, replies):
-    from kazma_core.agent import task_check as check
+def test_what_ends_with_a_question():
+    from kazma_core.agent.task_check import _ends_with_question as asks
 
-    for reply in replies.split("|"):
-        assert check._needs_answer("The draft is ready. " + reply) is waits, reply
+    assert all(asks(t) for t in ("Save it as PDF or Word? 😊", "**Shall I write it?**", "أكتب الملف الآن؟", "(Ready?)\n"))
+    assert not any(asks(t) for t in ("", "Two plus two? Four.", "The button says 'Save it?'", "كتب «هل أرسله؟»", "تم؟ نعم."))
 
 
 @pytest.mark.parametrize("ask", ["Tell me the title.", "ما العنوان المطلوب؟"])

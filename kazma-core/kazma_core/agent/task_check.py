@@ -93,8 +93,8 @@ def _latest_assistant_message(messages: list[dict[str, Any]]) -> str:
 
 
 def _ends_with_question(text: str) -> bool:
-    stripped = str(text or "").rstrip()
-    return stripped.endswith("?") or stripped.endswith("؟")
+    """Its last sign counts, apart from a smiley or a bracket after it. A quoted question is no question."""
+    return next((c for c in reversed(str(text or "")) if c.isalnum() or c in "?؟\"'”»`"), "") in ("?", "؟")
 
 
 def _resolve_exit_cause(state: dict[str, Any], *, ignore_settings_cap: bool = False) -> str:
@@ -1135,41 +1135,11 @@ async def _before_ending(ledger: TaskLedger, messages: list[dict[str, Any]]) -> 
     return None
 
 
-_QUOTED = re.compile(r'"[^"]*"|“[^“”]*”|«[^«»]*»|`[^`]*`|(?<!\w)\'[^\'\n]+\'(?!\w)|https?://\S+')
-#: How a plain question about going on begins. Any other one costs a round, in which the model can say that it waits.
-_MAY_I = re.compile(
-    r"\b(?:shall|should) (?:I|we)\b|\b(?:want|like) me to\b|\b(?:do|did) you (?:mean|prefer)\b"
-    r"|^(?:(?:هل|تبيني|تبي|تبغاني|تبغى|تحب|تريدني|تريد|ترغب|في|أن) )*أ(?!ليس|نت|كيد|ين\b|ي\b)\w{2,}"
-    r"|^(?:في |من |إلى )?أي \w+ (?:أ\w{3,}|تبي|تريد|تقصد|تفضل)", re.IGNORECASE)
-_MORE = re.compile(r"\b(?:else|more|further|also|another)\b|آخر|اخر|أخرى|\bثاني\b", re.IGNORECASE)
-
-
-def _needs_answer(reply: str) -> bool:
-    """Whether *reply* ends by asking the person how to go on. In doubt the work goes on."""
-    from kazma_core.agent.task_ledger import _closing_prose
-
-    lines = [line for line in reply.splitlines() if not re.match(r"\s*(?:[-*•]|\d+[.)])\s", line)]
-    prose = _QUOTED.sub("", "\n".join(_closing_prose("\n".join(lines))))
-    parts = [part for part in re.split(r"(?<=[.!?؟]) +|\n", prose) if re.search(r"\w", part)]
-    last = parts[-1].strip(" *_()") if parts else ""
-    return last.endswith(("?", "؟")) and bool(_MAY_I.search(last)) and not _MORE.search(last)
-
-
 async def _progress(ledger: TaskLedger, state: SupervisorState, messages: list[dict[str, Any]],
                     cause: str, any_accepted: bool, refusal_notes: list[str]) -> dict[str, Any]:
     # The last message is still the check's own note when the model gave nothing that can be shown.
     said = cause == "model_done" and bool(messages) and messages[-1].get("role") == "assistant"
     answer = _latest_assistant_message(messages) if said else ""
-    asked = not any_accepted and not state.get("scheduled_occurrence") and _needs_answer(answer)
-    if asked and (step := ledger.continuation_step()):
-        if route := await _before_ending(ledger, messages):
-            return route
-        step.status, step.blocked_reason = "blocked", "the person was asked how to go on"
-        ledger.wait_for_the_person(step)
-        if not await _save_ledger(ledger):
-            return _gone_meanwhile(ledger)
-        return {"next_node": NodeName.RESPOND, "task_check_nudge": False}
-
     # A further check uses the same quiet stream and final merge as a no-plan check.
     checked = state.get("checked_answer") or ""
     if answer and checked:
@@ -1177,6 +1147,20 @@ async def _progress(ledger: TaskLedger, state: SupervisorState, messages: list[d
 
         _finish_checked_answer(messages, checked, ledger.thread_id)
         answer = messages[-1]["content"]
+    kept = answer or checked
+    # Told to go on, the model did nothing and its answer ends with a question: it is the person's to answer.
+    asked = checked and not any_accepted and cause == "model_done" and not state.get("scheduled_occurrence")
+    if asked and _ends_with_question(kept) and (step := ledger.continuation_step()):
+        if route := await _before_ending(ledger, messages):
+            return route
+        step.status, step.blocked_reason = "blocked", "the person was asked how to go on"
+        ledger.wait_for_the_person(step)
+        if not await _save_ledger(ledger):
+            return _gone_meanwhile(ledger)
+        if not answer:
+            messages.append({"role": "assistant", "content": kept})
+        return {"next_node": NodeName.RESPOND, "task_check_nudge": False, "messages": messages, "checked_answer": kept}
+
     no_prog = 0 if any_accepted else int(ledger.counters.get("no_progress", 0) or 0) + 1
     ledger.counters["no_progress"] = no_prog
     if no_prog >= _MAX_NO_PROGRESS:
@@ -1187,7 +1171,6 @@ async def _progress(ledger: TaskLedger, state: SupervisorState, messages: list[d
         if not await _save_ledger(ledger):
             return _gone_meanwhile(ledger)
         # An unsupported declaration of completion still yields to the stop notice.
-        kept = answer or checked
         if all(re.fullmatch(r"(?:(?:all |everything (?:is )?)?(?:done|finished|complete)|تم(?: كل شيء)?|اكتمل العمل)",
                             line.strip(), re.IGNORECASE) for line in re.split(r"[.!\n]+", kept) if line.strip()):
             kept = ""
@@ -1197,7 +1180,7 @@ async def _progress(ledger: TaskLedger, state: SupervisorState, messages: list[d
     # A finished step's update is narration. The next step starts its own answer.
     if not await _save_ledger(ledger):
         return _gone_meanwhile(ledger)
-    return _nudge_open_step(ledger, messages, refusal_notes, "" if any_accepted else answer or checked)
+    return _nudge_open_step(ledger, messages, refusal_notes, "" if any_accepted else kept)
 
 
 async def _route_without_task(
