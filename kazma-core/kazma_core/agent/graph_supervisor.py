@@ -293,6 +293,7 @@ async def supervisor_node(
     authority: Any,  # ContextAuthority
     tracer: Any,  # KazmaTracer
     model_router: Any | None = None,  # ModelRouter for multi-model routing
+    allow_interrupt: bool = False,
     personality_prompt: str | None = None,  # Active personality system prompt
 ) -> dict[str, Any]:
     """Supervisor node — the brain of the ReAct loop.
@@ -385,10 +386,19 @@ async def supervisor_node(
     # A task turn's cap is the frozen ledger budget. There is no mission
     # wave that resets the iteration counter past Settings max_iterations.
 
-    # ── Reset tool circuit breaker and cost breaker timer on new user turn ──
-    # The breaker trips after 2 consecutive empty/failed tool results.
-    # Without this reset, the breaker stays tripped permanently across
-    # all subsequent turns (state persists in the checkpointer).
+    # A question restarts this node. Ask before resetting the breaker or writing the task ledger.
+    from kazma_core.agent.local_memory_consent import focus_for_call, may_retry_open, prepare
+    from kazma_core.agent.turn_input import extract_latest_user_text
+
+    last_user_content = extract_latest_user_text(messages, image_marker=False)
+    focus, query = await asyncio.to_thread(focus_for_call, state, messages, last_user_content)
+    turn_llm, routed_model = await _turn_client(llm, state, query if last_user_content else "", model_router)
+    sharing, memory_read = await prepare(
+        state, turn_llm, routed_model, allow_interrupt, messages, last_user_content, focus, query)
+    if sharing["local_memory_mode"] == "closed" and state.get("local_memory_mode") != "closed":
+        stale = {"memory_recall", "memory_incomplete", "memory_changes", "past_chats", "self_improvement"}
+        messages = [m for m in messages if note_kind(m) not in stale]
+    _stop_gen_patch.update(sharing)
     breaker_reset = dict(_stop_gen_patch)
     if iteration == 0:
         from kazma_core.safety.outside_text_fetch import outside_text_at_turn_start
@@ -596,7 +606,7 @@ async def supervisor_node(
 
     try:
         # The asker's own text in a shared space (Spaces S1-11, N31).
-        _about = await asyncio.to_thread(about_for_turn, space_of_state(state), bound_asker())
+        _about = await memory_read(about_for_turn, space_of_state(state), bound_asker())
     except sqlite3.Error:
         logger.warning("[Supervisor] About me unreadable; this call goes without it", exc_info=True)
         _about = {"about": ""}
@@ -616,7 +626,7 @@ async def supervisor_node(
         from kazma_core.spaces.scope import NoSpaceBound
 
         try:
-            _lessons_note = await asyncio.to_thread(space_lessons_note, space_of_state(state))
+            _lessons_note = await memory_read(space_lessons_note, space_of_state(state))
         except NoSpaceBound:
             logger.warning("[Supervisor] no space is bound to this turn: it reads no lessons")
             _lessons_note = ""
@@ -656,7 +666,7 @@ async def supervisor_node(
 
         try:
             _changes_tenant = space_of_state(state)
-            _changes_note, _changes_told = await asyncio.to_thread(
+            _changes_note, _changes_told = await memory_read(
                 read_changes_note, tenant_id=_changes_tenant,
                 thread_id=str(state.get("thread_id") or ""),
             )
@@ -670,22 +680,12 @@ async def supervisor_node(
         if _changes_note:
             messages.insert(1, {"role": "system", "content": _changes_note})
 
-    # ── LLM call ──────────────────────────────────────────────────
-    # Extract the latest user message (used by both the model router and
-    # per-turn memory retrieval below).
-    # The text parts only: ``str(content)`` of a photo turn is the Python
-    # repr of the parts, base64 and all -- recall embedded 200,000 characters
-    # and built a 6,000-term keyword query (Memory audit M17).
-    from kazma_core.agent.turn_input import extract_latest_user_text
-
-    last_user_content = extract_latest_user_text(messages, image_marker=False)
-
     # Same-session short continuations ("Proceed", "try now") must inherit
     # the prior task — expand recall query + pin a continuity system note.
     # Opposite case: bulk "add this to ShipX memory" after a reminder thread
     # must NOT inherit ZCode/session topics via recall session_boost.
     # Topic shifts drop session boost and supersede the open task focus.
-    _recall_query = last_user_content
+    _recall_query = query
     _store_intent = False
     _graph_cleanup = False
     _multi_part = False
@@ -706,23 +706,12 @@ async def supervisor_node(
     try:
         from kazma_core.agent.state import TaskStatus
         from kazma_core.agent.turn_input import (
-            classify_turn_intent,
-            extract_store_focus_query,
             latest_turn_priority_note,
-            prior_substantive_user_texts,
         )
 
         _prev_status = str(state.get("task_status") or TaskStatus.IDLE)
         _prev_goal = str(state.get("task_goal_summary") or "")
-        # The drift check embeds the text; the rules read settings (audit 2026-10-26 AUD-111).
-        _intent_mode = await asyncio.to_thread(
-            classify_turn_intent,
-            last_user_content,
-            messages=messages,
-            task_status=_prev_status,
-            task_goal_summary=_prev_goal,
-            use_embedding_drift=(iteration == 0),
-        )
+        _intent_mode = focus
         _graph_cleanup = _intent_mode == "cleanup"
         _multi_part = _intent_mode == "multi_part"
         _store_intent = _intent_mode in ("store", "multi_part")
@@ -847,8 +836,7 @@ async def supervisor_node(
 
         if _graph_cleanup:
             # Focus list/merge tools on named projects in the message
-            _store_focus = extract_store_focus_query(last_user_content) or "kazma entities graph"
-            _recall_query = _store_focus
+            _store_focus = query
             _recall_session_id = None
             intent_patch["task_status"] = TaskStatus.IN_PROGRESS
             intent_patch["task_goal_summary"] = (_store_focus or last_user_content)[:240]
@@ -857,12 +845,7 @@ async def supervisor_node(
                 words_for_log(_recall_query),
             )
         elif _store_intent or _multi_part:
-            _store_focus = extract_store_focus_query(last_user_content)
-            if _multi_part and not _store_focus:
-                # Prefer project names from the user line for multi-part PAT/read work
-                _store_focus = (last_user_content or "")[:200]
-            if _store_focus:
-                _recall_query = _store_focus
+            _store_focus = query
             # Drop same-thread session boost so prior reminder turns do not
             # drown a document-store request in ZCode/Grok quota facts.
             _recall_session_id = None
@@ -876,18 +859,8 @@ async def supervisor_node(
                 words_for_log(_recall_query),
             )
         elif _is_continue:
-            prev_users = prior_substantive_user_texts(
-                messages, exclude=last_user_content, min_chars=8, limit=3
-            )
-            if prev_users:
-                # Prefer last 3 substantive user turns as the real goal.
-                _recall_query = " | ".join(prev_users[-3:])
-                intent_patch["task_goal_summary"] = _recall_query[:240]
-                logger.info(
-                    "[Supervisor] intent_mode=continue phrase=%r expanded_recall from %d prior user turns",
-                    words_for_log(last_user_content),
-                    len(prev_users[-3:]),
-                )
+            if query != last_user_content:
+                intent_patch["task_goal_summary"] = query[:240]
             # Keep open focus; only re-open if we were idle/completed.
             if _prev_status in ("", TaskStatus.IDLE, TaskStatus.COMPLETED, TaskStatus.SUPERSEDED):
                 intent_patch["task_status"] = TaskStatus.IN_PROGRESS
@@ -1360,11 +1333,6 @@ async def supervisor_node(
     if _ledger_clarify:
         effective_tool_definitions = []
 
-    # Classify as a hint; models.defaults.<kind> wins over keywords / YAML.
-    turn_llm, routed_model = await _turn_client(
-        llm, state, (_recall_query or last_user_content) if last_user_content else "", model_router,
-    )
-
     # ── Per-turn memory retrieval (RAG) ──────────────────────────
     # Retrieve relevant memories for the current user message and inject
     # them as a system message before the LLM call. Gated on iteration==0
@@ -1471,7 +1439,7 @@ async def supervisor_node(
                 # — running it on the loop stalled concurrent SSE/WS turns.
                 # Timed and recorded, one record per turn (part H, F14).
                 _recall_started = time.perf_counter()
-                result = await asyncio.to_thread(
+                result = await memory_read(
                     recall,
                     _recall_query or last_user_content,
                     limit=_top_k,
@@ -1497,7 +1465,7 @@ async def supervisor_node(
                 if not result.empty:
                     # The model's block: no channel tags (finding 8); the
                     # explanation goes to the "Memory used" row below.
-                    mem_block = await asyncio.to_thread(format_recall_block, result)
+                    mem_block = await memory_read(format_recall_block, result)
                     if mem_block:
                         messages.insert(1, {"role": "system", "content": mem_block})
                         logger.info(
@@ -1520,7 +1488,7 @@ async def supervisor_node(
                         )
 
                         if await asyncio.to_thread(transcript_fallback_enabled):
-                            _tx_hits = await asyncio.to_thread(
+                            _tx_hits = await memory_read(
                                 search_transcripts,
                                 _recall_query or last_user_content,
                                 exclude_session_id=_recall_session_id,
@@ -1553,7 +1521,7 @@ async def supervisor_node(
 
                     _had_inject = (not result.empty) or bool(_kb_hits_for_explain)
                     if _explain or _had_inject:
-                        _payload = await asyncio.to_thread(build_memory_explain_payload,
+                        _payload = await memory_read(build_memory_explain_payload,
                             query=_recall_query or last_user_content,
                             result=result if not result.empty else None,
                             kb_hits=_kb_hits_for_explain,
@@ -2217,6 +2185,10 @@ async def supervisor_node(
                 try:
                     client = await failover.candidate(registry, fb_model)
                     if client is None or (refused and not other_vendor(turn_llm, client)):
+                        continue
+                    if sharing["local_memory_mode"] == "open" and not await asyncio.to_thread(
+                        may_retry_open, client, state, sharing
+                    ):
                         continue
                     logger.warning(
                         "[Failover] Primary model '%s' %s — "
