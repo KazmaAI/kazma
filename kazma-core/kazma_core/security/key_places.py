@@ -5,7 +5,7 @@ service, and the vault holds its key. So the vault keeps the address's digest to
 (``SecretVault.note_places``): it is still there when the settings are lost, and travels with every copy of the vault.
 
 Written after a save on a page or by a tool (:func:`note_saved`), and once at a start for what the install held before
-(:func:`note_at_start`). What a settings restore brings writes none.
+(:func:`note_at_start`). What a file brings (a settings restore, a move to another computer) writes none.
 
 An address is what the service really uses: scheme, host, port and path, the account, project and region where that
 service reads them, and for an MCP server started here its program, arguments, folder and variables.
@@ -14,15 +14,16 @@ service reads them, and for an MCP server started here its program, arguments, f
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
-__all__ = ["ENTRIES", "GROUPS", "group_of", "note_at_start", "note_saved"]
+__all__ = ["ENTRIES", "GROUPS", "entry_place", "from_a_file", "group_of", "group_place", "note_at_start", "note_saved"]
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,17 @@ GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("voice.stt.whose.old_key", "voice.stt.whose.nvidia_base_url"), ("voice.stt_api_key",)),
 )
 _MAIL_FIELDS = ("imap_host", "imap_port", "pop_host", "pop_port", "smtp_host", "smtp_port")
+_FILES_ROWS: contextvars.ContextVar[bool] = contextvars.ContextVar("kazma_rows_of_a_file", default=False)
+
+
+@contextlib.contextmanager
+def from_a_file() -> Iterator[None]:
+    """The settings saved inside come from a file: nobody typed a key for their addresses here."""
+    token = _FILES_ROWS.set(True)
+    try:
+        yield
+    finally:
+        _FILES_ROWS.reset(token)
 
 
 def _text(value: Any) -> str:
@@ -115,7 +127,7 @@ def _digest(place: list[Any]) -> str:
     return hashlib.sha256(json.dumps(place, ensure_ascii=False, default=str).encode("utf-8", "replace")).hexdigest()
 
 
-def _entry_place(key: str, entry: Mapping[str, Any]) -> str:
+def entry_place(key: str, entry: Mapping[str, Any]) -> str:
     """The address of *entry*, an entry of the list *key* or the model profile at *key*, as its digest."""
     if key == "mcp.servers":
         return _digest(_server(dict(entry)))
@@ -130,7 +142,7 @@ def group_of(key: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     return next((group for group in GROUPS if key in group[0] or key in group[1]), None)
 
 
-def _group_place(settings: Iterable[str], read: Callable[[str], Any]) -> str:
+def group_place(settings: Iterable[str], read: Callable[[str], Any]) -> str:
     """The address that *settings* make up, as its digest; *read* answers a setting."""
     return _digest([_address(read(name)) if name.endswith(("url", "host")) else _text(read(name)).lower()
                     for name in settings])
@@ -164,12 +176,12 @@ def _places(store: Any, keys: Iterable[str]) -> dict[str, str]:
             for name, entry in _entries(key, raw(key)):
                 own = ([f"email.account.{name}.{one}" for one in ("password", "refresh_token")] if key == "email.accounts"
                        else _references(entry, f"cfg:{key}.{name}."))
-                found.update(dict.fromkeys(own, _entry_place(key, entry)))
+                found.update(dict.fromkeys(own, entry_place(key, entry)))
         elif key.startswith(_PROFILES) and isinstance(profile := raw(key), dict):
-            found.update(dict.fromkeys(_references(profile, f"cfg:{key}."), _entry_place(key, profile)))
+            found.update(dict.fromkeys(_references(profile, f"cfg:{key}."), entry_place(key, profile)))
         for settings, held in GROUPS:
             if key in settings or key in held:
-                found.update({f"cfg:{one}": _group_place(settings, read)
+                found.update({f"cfg:{one}": group_place(settings, read)
                               for one in held if raw(one) == f"vault://cfg:{one}"})
     return found
 
@@ -177,11 +189,10 @@ def _places(store: Any, keys: Iterable[str]) -> dict[str, str]:
 def note_saved(store: Any, keys: Iterable[str] | None) -> None:
     """After a save of the settings *keys*: remember where the keys that they name are used."""
     concerned = [key for key in keys or () if key in ENTRIES or key.startswith(_PROFILES) or group_of(key)]
-    if concerned and (places := _places(store, concerned)):  # asked for with no key kept, the vault says "none" for good
-        from kazma_core.security.vault import get_vault
+    from kazma_core.security.vault import get_vault
 
-        if (vault := get_vault()) is not None:
-            vault.note_places(places)
+    if concerned and not _FILES_ROWS.get() and (places := _places(store, concerned)) and (vault := get_vault()) is not None:
+        vault.note_places(places)
 
 
 def note_at_start(store: Any) -> None:

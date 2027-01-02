@@ -141,7 +141,9 @@ def build_resume_command(
         if semantic_option is not None:
             value: Any = {tcid: semantic_option}
         elif choices:
-            value = dict(choices)
+            # Only the questions this card asked: a client's other words never reach another card.
+            ids = {str(i.get("tool_call_id") or "") for i in items if isinstance(i, dict)}
+            value = {k: v for k, v in choices.items() if k in ids} or build_resume_value(payload, False)
         else:
             value = build_resume_value(payload, bool(approved))
         return Command(resume=_keyed(value, interrupt_id))
@@ -186,11 +188,23 @@ def build_resume_command(
     # The calls the card showed, from the card itself: the answer decides
     # those calls and no other, whatever a standing approval made while it
     # waited would say (graph_tool_worker._card_answer, 2026-12).
+    rv.pop("card_binding", None)
+    if approved and payload.get("tools"):
+        rv["card_binding"] = card_binding(payload)
     rv.pop("calls", None)
     calls = card_calls(payload)
     if calls:
         rv["calls"] = calls
     return Command(resume=_keyed(rv, interrupt_id))
+
+
+def card_binding(payload: dict[str, Any]) -> str | None:
+    """Bind the answer to what was shown, even if a resolver changes a value on resume."""
+    from kazma_core.safety.call_authority import call_arguments_digest
+
+    return call_arguments_digest({"calls": [
+        (t.get("id"), t.get("name"), t.get("args")) for t in payload["tools"] if isinstance(t, dict)
+    ]})
 
 
 def card_calls(payload: dict[str, Any] | None) -> list[str]:

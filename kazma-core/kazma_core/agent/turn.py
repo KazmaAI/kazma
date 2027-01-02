@@ -258,9 +258,11 @@ async def run_agent_turn(
     except Exception as exc:
         logger.exception("[turn] ainvoke failed thread=%s", thread_id)
         try:
+            from kazma_core.agent.plan_fence import latest_person_text
             from kazma_core.retry import friendly_llm_error
 
-            err = friendly_llm_error(exc)
+            said = latest_person_text(state.get("messages")) if isinstance(state, dict) else ""
+            err = friendly_llm_error(exc, user_text=said or None)
         except Exception:
             err = str(exc)
         text = err

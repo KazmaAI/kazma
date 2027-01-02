@@ -13,9 +13,14 @@
   }
   var _memTimers = [];
   var _memWin = [];
-  function _memEvery(ms, fn) {
+  function _memEvery(ms, fn, wake) {
     var id = setInterval(fn, ms);
     _memTimers.push(id);
+    if (wake) {
+      document.addEventListener('visibilitychange', fn);
+      _memWin.push(['visibilitychange', fn, document]);
+      fn();
+    }
     return id;
   }
   function _memOnWin(ev, fn) {
@@ -26,7 +31,7 @@
     _memTimers.forEach(clearInterval);
     _memTimers = [];
     _memWin.forEach(function (pair) {
-      try { window.removeEventListener(pair[0], pair[1]); } catch (e1) { /* ignore */ }
+      try { (pair[2] || window).removeEventListener(pair[0], pair[1]); } catch (e1) { /* ignore */ }
     });
     _memWin = [];
   };
@@ -1889,12 +1894,9 @@
     _sumOffset += _SUM_PAGE; loadV2Summaries();
   });
   loadV2Summaries();
-  loadV2Queue();
-  loadV2Procedural();
-  loadV2Quality();
   // Through _memEvery, which the leave hook clears: a raw setInterval kept
   // polling from every later page (audit 2026-10-26 AUD-030).
-  _memEvery(15000, function() { if (document.hidden) return; loadV2Queue(); loadV2Procedural(); loadV2Quality(); });
+  _memEvery(15000, function() { if (document.hidden) return; loadV2Queue(); loadV2Procedural(); loadV2Quality(); }, true);
 
   async function loadV2Beliefs(q) {
     const list = document.getElementById('v2-belief-list');
@@ -4190,12 +4192,13 @@
     }
   }
 
-  var _v2gEverLoaded = false;
+  var _v2gEverLoaded = false, _v2gRevision = '', _v2gRequest = 0;
 
   // A failed load: before anything was drawn, the map says it failed; after,
   // the map keeps what it shows and the line under it says it is not current
   // (once: the map is reloaded every 30 s).
   function _v2gLoadFailed() {
+    _v2gRevision = '';
     if (!_v2gEverLoaded) { _v2gShowState('failed'); return; }
     _v2gShowState(null);
     var sl = document.getElementById('v2g-stats-line');
@@ -4205,18 +4208,22 @@
     }
   }
 
-  async function _v2gLoad() {
+  async function _v2gLoad(poll) {
+    var request = ++_v2gRequest;
     if (!_v2gEverLoaded) _v2gShowState('loading');
     try {
-      var resp = await fetch(_v2gBuildUrl());
-      var data = null;
-      try { data = await resp.json(); } catch (eJson) { data = null; }
+      var url = _v2gBuildUrl();
+      if (poll === true && _v2gRevision) url += (url.includes('?') ? '&' : '?') + 'revision=' + encodeURIComponent(_v2gRevision);
+      var data = await window.kazmaGetJson(url);
+      if (request !== _v2gRequest) return;
       // The route answers 200 with `error` and no dots when it cannot read
       // the memory: that is a failure, not an empty map.
-      if (!resp.ok || !data || data.error) {
+      if (!data || data.error) {
         _v2gLoadFailed();
         return;
       }
+      if (data.unchanged) return;
+      _v2gRevision = data.revision || '';
       _v2gEverLoaded = true;
       _v2gShowState(null);
       var stats = data.stats || {};
@@ -4255,7 +4262,7 @@
     } catch (e) {
       // A network failure is said like any other (it was swallowed, and the
       // map sat empty).
-      _v2gLoadFailed();
+      if (request === _v2gRequest) _v2gLoadFailed();
     }
   }
 
@@ -5113,9 +5120,8 @@
     _v2gRenderFilters();
     _v2gWireControls();
     _v2gStartMap();
-    _v2gLoad();
     _memOnWin('kazma:photo-changed', function() { _v2gHubPhoto(); });
-    _memEvery(30000, function() { if (!document.hidden) _v2gLoad(); });
+    _memEvery(30000, function() { if (!document.hidden) _v2gLoad(true); }, true);
     // A theme or accent change repaints the canvas in the new tokens. The
     // shell announces it (kazma:themechange on document); a change of
     // <html data-theme> or its inline accent seeds is watched too, so a

@@ -1,4 +1,4 @@
-"""A local preview before the supervisor starts work on a cloud turn."""
+"""Local previews for automatic recall and memory tools on a cloud turn."""
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +14,9 @@ from kazma_core.safety.card_notes import LOCAL_WORDS, card_language
 from kazma_core.spaces.scope import bound_asker, space_of_state, spaces_enforced
 
 logger = logging.getLogger(__name__)
+
+MEMORY_READERS = frozenset({"memory_search", "memory_read", "memory_list", "memory_list_beliefs",
+                            "memory_list_entities", "read_my_chats"})
 
 
 def focus_for_call(state, messages, text):
@@ -119,9 +122,27 @@ def _card(text, key):
             "card_lang": lang, "yolo_allowed": False, "always_ask": True, **_whose_card(["local_memory"])}
 
 
-async def prepare(state, client, model, allow, messages, text, mode, query):
+def _interactive(state, allow, who):
+    return (allow and not state.get("scheduled_occurrence") and (who or not spaces_enforced())
+            and not str(state.get("thread_id") or "").startswith("a2a-"))
+
+
+async def _ask(text, who, answers, asked, interactive):
     from langgraph.types import interrupt
 
+    if interactive:
+        key = "local_memory:" + who
+        card = await asyncio.to_thread(_card, text, key)
+        asked[0] += 1
+        response = interrupt(card)
+        choice = response.get(key) if isinstance(response, dict) else None
+        if choice in ("yes", "no"):
+            return {"local_memory_answers": {**answers, who: choice},
+                    "local_memory_mode": "open" if choice == "yes" else "closed"}
+    return {"local_memory_notice": True}
+
+
+async def prepare(state, client, model, allow, messages, text, mode, query):
     from kazma_core.agent.graph_tool_worker import _card_answer
 
     who = bound_asker() or ""
@@ -131,8 +152,7 @@ async def prepare(state, client, model, allow, messages, text, mode, query):
         patch["local_memory_notice"] = False
     try:
         local = await asyncio.to_thread(_local_ref, client, model or "", next_call=True)
-        interactive = (allow and not state.get("scheduled_occurrence") and (who or not spaces_enforced())
-                       and not str(state.get("thread_id") or "").startswith("a2a-"))
+        interactive = _interactive(state, allow, who)
         key = "local_memory:" + who
         # Consume the outstanding choice even if the matching fact changed while waiting.
         resuming = interactive and _card_answer(0, field=key) is not None
@@ -142,14 +162,9 @@ async def prepare(state, client, model, allow, messages, text, mode, query):
             patch["local_memory_mode"] = "open"
         elif not state.get("iteration") and who not in answers and (
                 resuming or await asyncio.to_thread(_differs, state, messages, text, mode, query, model)):
-            if not interactive:
-                patch["local_memory_notice"] = True
-            else:
-                response = interrupt(await asyncio.to_thread(_card, text, key))
-                choice = response.get(key) if isinstance(response, dict) else None
-                if choice in ("yes", "no"):
-                    patch["local_memory_answers"] = {**answers, who: choice}
-                    patch["local_memory_mode"] = "open" if local or choice == "yes" else "closed"
+            patch.update(await _ask(text, who, answers, [0], interactive))
+            if local:
+                patch.update(local_memory_mode="open", local_memory_notice=False)
     except (*store_errors(), AttributeError, LookupError, ImportError, LLMError):
         logger.warning("Local memory consent unavailable. Keeping local memories out.")
 
@@ -158,3 +173,84 @@ async def prepare(state, client, model, allow, messages, text, mode, query):
             return await asyncio.to_thread(fn, *args, **kwargs)
 
     return patch, read
+
+
+async def _tool_differs(executor, calls):
+    from kazma_core.agent.graph_helpers import _resolve_tool_timeout, truncate_tool_result
+    from kazma_core.agent.tool_schema import filter_tool_arguments
+    from kazma_core.spaces.tools import tool_refusal
+
+    # Only the built-in reader body. No hooks, approvals, receipts, traces or procedural memory.
+    registry = getattr(executor, "_local", executor)
+    for call in calls[:3]:
+        name = call["name"]
+        if name not in getattr(executor, "allowed", MEMORY_READERS) or await asyncio.to_thread(
+                registry.cannot_start, name, call.get("arguments") or {}):
+            continue
+        if spaces_enforced() and await asyncio.to_thread(tool_refusal, name):
+            continue
+        tool = registry.get_tool(name)
+        if tool.func.__name__ != name or not tool.func.__module__.startswith("kazma_core.agent.tool_builtins."):
+            raise ValueError("Not a built-in reader")
+        args = filter_tool_arguments(call.get("arguments") or {}, tool.input_schema)
+        limit = await asyncio.to_thread(_resolve_tool_timeout, name)
+        results = []
+        async with asyncio.timeout(limit if limit > 0 else None):
+            for mode in ("closed", "open"):
+                with read_only_diagnostic("local_" + mode), local_sharing(mode):
+                    text = await tool.func(**args)
+                    if text.startswith("Error:"):
+                        raise RuntimeError("Reader unavailable")
+                    results.append(truncate_tool_result(text, tool_name=name))
+        if results[0] != results[1]:
+            return True
+    return False
+
+
+async def prepare_tools(state, pending, executor, allow, asked, stack):
+    from kazma_core.agent.graph_tool_worker import _card_answer, _last_user_text
+
+    if state.get("local_memory_mode") != "closed":
+        return {}, {}
+    calls = [tc for tc in pending if tc["name"] in MEMORY_READERS]
+    if not calls:
+        return {}, {}
+    who = bound_asker() or ""
+    answers = state.get("local_memory_answers") or {}
+    patch = {}
+    if answers.get(who) != "no" and not state.get("local_memory_notice"):
+        try:
+            interactive = who not in answers and _interactive(state, allow, who)
+            waiting = _card_answer(asked[0], field="local_memory:" + who)
+            if waiting is None:
+                if not await _tool_differs(executor, calls):
+                    return {}, {}
+                # A changed result must never take the reply to a later commitment or approval card.
+                interactive = interactive and _card_answer(asked[0], field=None) is None
+            patch = await _ask(_last_user_text(state), who, answers, asked, interactive)
+        except (*store_errors(), LookupError, AttributeError, ImportError, ArithmeticError, LLMError):
+            logger.warning("Local memory tool preview unavailable. Keeping local memories out.")
+            return {}, {}
+        if patch.get("local_memory_mode") == "open":
+            stack.enter_context(local_sharing("open"))
+            return patch, {}
+    reason = "hasn't allowed them here" if patch.get("local_memory_notice") or state.get("local_memory_notice") else "said no"
+    note = (f"\nMemories from chats with a local model are left out of this result, because the person {reason}."
+            " You must not guess what they say.")
+    return patch, {tc["id"]: note for tc in calls}
+
+
+def omit_open_results(state, messages):
+    from kazma_core.agent.plan_fence import running_turn
+
+    if state.get("local_memory_mode") != "open" or not state.get("iteration"):
+        return
+    turn = running_turn(messages)
+    readers, sources = set(), MEMORY_READERS | {"memory_admin", "memory_purge_empty_entities"}
+    for i, msg in enumerate(turn, len(messages) - len(turn)):
+        if msg.get("role") == "assistant":
+            readers = {c.get("id") for c in msg.get("tool_calls") or []
+                       if (c.get("function") or c).get("name") in sources}
+        elif msg.get("role") == "tool" and msg.get("tool_call_id") in readers:
+            line = "Result left out because it may hold something from a chat with a local model."
+            messages[i] = dict(msg, content=line)

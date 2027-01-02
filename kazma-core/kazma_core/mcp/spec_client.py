@@ -161,6 +161,8 @@ def authorize_mcp_sampling(params: dict[str, Any] | None = None) -> tuple[bool, 
 
 def list_sampling_pending() -> list[dict[str, Any]]:
     """HITL-card rows for GET /api/pending-approvals (no secrets)."""
+    from kazma_core.security.approval_args import redact_gate
+
     rows: list[dict[str, Any]] = []
     for item in list(_sampling_pending.values()):
         payload = dict(item.get("payload") or {})
@@ -168,7 +170,7 @@ def list_sampling_pending() -> list[dict[str, Any]]:
         payload.setdefault("tool_name", "mcp_sampling")
         payload.setdefault("tool", "mcp_sampling")
         payload.setdefault("kind", "mcp_sampling")
-        rows.append(payload)
+        rows.append(redact_gate(payload))
     return rows
 
 

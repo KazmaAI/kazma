@@ -51,7 +51,7 @@ function plan(digest, changed) {
     kept: { runtime: 0, credentials: 0, keys: 1, learned: 0, retired_defaults: 0 },
     kept_keys: ["connectors.slack.bot_token"],
     keys_restored: ["providers.list:deepseek.api_key"],
-    keys_to_reenter: [],
+    keys_to_reenter: ["mcp.servers:docs.env.KEY"], enter_for: { "mcp.servers:docs.env.KEY": "https://docs.example" },
     refused: {},
     not_selected: 0,
     digest,
@@ -143,6 +143,7 @@ const TEXT = "kazma_settings_backup: 1\nsettings:\n  agent.language: ar\n";
     const msg = ui.confirms[0] && ui.confirms[0].message;
     ok("the preview names the settings and the source", msg.includes("agent.language") && msg.includes("kazma-settings-2026-09-30.yaml"), msg);
     ok("the preview says which keys come back without entering them", msg.includes("Keys brought back") && msg.includes("providers.list:deepseek.api_key"), msg);
+    ok("the preview pairs the key with its address", msg.includes("mcp.servers:docs.env.KEY") && msg.includes("https://docs.example"), msg);
     ok("the preview says nothing is deleted", msg.includes("Nothing is deleted"), msg);
     ok("a restart is offered when the server recommends one", ui.restarts.length === 1, ui.restarts);
     ok("no error shown", !ui.toasts.some((t) => t.type === "error"), ui.toasts);

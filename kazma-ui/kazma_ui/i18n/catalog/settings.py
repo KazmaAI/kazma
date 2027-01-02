@@ -914,6 +914,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The off-site backup address in this bundle is another server than the one the password here belongs to. Nothing was imported. Save that address with its password here first, then import again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه الحزمة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. لم يُستورد شيء. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستيراد.",
     },
+    "settings.restore_list_damaged": {
+        "en": "The list {list} in this backup is damaged: an entry has no {field}. The list here stays as it is.",
+        "ar": "القائمة {list} في هذه النسخة الاحتياطية تالفة: فيها عنصر بلا {field}. تبقى القائمة هنا كما هي.",
+    },
+    "settings.restore_entry_damaged": {
+        "en": "This entry is damaged in the backup: {field} must be true or false.",
+        "ar": "هذا الإدخال تالف في النسخة الاحتياطية: يجب أن تكون قيمة الحقل «{field}» صوابًا أو خطأً.",
+    },
+    "settings.restore_checked": {
+        "en": "This install holds the server password, so its TLS settings stay as they are. You can change them in Settings.",
+        "ar": "كلمة مرور الخادم محفوظة على هذا الجهاز، لذا تبقى إعدادات TLS كما هي. يمكنك تغييرها من صفحة الإعدادات.",
+    },
     "settings.restore_mcp_damaged": {
         "en": "The MCP server list in this backup is damaged.",
         "ar": "قائمة خوادم MCP في هذه النسخة الاحتياطية تالفة.",
@@ -926,9 +938,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
     },
+    "settings.restore_enter_for": {
+        "en": "Enter {key} again for {address}.",
+        "ar": "أعد كتابة المفتاح «{key}» للعنوان «{address}».",
+    },
     "settings.restore_key_address": {
-        "en": "The key set here may be for another address. Both stay as they are now; to change them, use Settings.",
-        "ar": "قد يكون المفتاح المضبوط هنا لعنوان آخر. يبقى الاثنان كما هما الآن، ولتغييرهما استخدم الإعدادات.",
+        "en": "Skipped {address}. To use this destination, set it in Settings and enter its key there.",
+        "ar": "تم تخطي {address}. لاستخدام هذا العنوان، اضبطه في الإعدادات وأدخل مفتاحه هناك.",
+    },
+    "settings.restore_vault_unreadable": {
+        "en": "Kazma can't read its saved keys at the moment, so nothing was changed. Try again in a minute.",
+        "ar": "لا تستطيع كاظمه قراءة المفاتيح المحفوظة الآن، لذلك لم يتغير شيء. حاول مرة أخرى بعد دقيقة.",
     },
     "settings.migrate.state_failed": {
         "ar": "تعذّر حذف جلسات التثبيت السابق وموافقاته من الإعدادات المستوردة، فتوقف الاستيراد",

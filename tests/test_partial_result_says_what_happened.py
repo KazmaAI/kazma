@@ -231,6 +231,66 @@ def _honest(reply: str) -> bool:
             and "file_write" in reply and "file_read" not in reply and "step limit" not in reply)
 
 
+@pytest.mark.parametrize("cause,en,ar", [
+    (httpx.ConnectError("Connection refused"), "refused", "رفض"),
+    (httpx.ReadTimeout("private"), "timed out", "المهلة"),
+    (httpx.ReadError("private"), "dropped", "انقطع"),
+    (RuntimeError("HTTP 429: private"), "limiting requests", "يحدّ"),
+    (RuntimeError("HTTP 500: private"), "server error (HTTP 500)", "خادم المزوّد"),
+    (RuntimeError("status_code=503"), "server error (HTTP 503)", "خادم المزوّد"),
+])
+def test_provider_failure_names_the_cause(cause, en, ar):
+    error = LLMError("network failure", transient=True)
+    error.__cause__ = cause
+    for prompt, wanted, other in [("Write a note", en, ar), ("اكتب ملاحظة", ar, en)]:
+        said = friendly_llm_error(error, user_text=prompt)
+        assert ("Send your message again in a moment" if wanted == en else "أعد إرسال رسالتك بعد قليل") in said
+        assert wanted in said and other not in said and "private" not in said
+
+
+@pytest.mark.parametrize("prefix", ["LLM call failed (HTTP 400) for model 'm' at host.example: ", ""])
+def test_provider_reason_is_short_and_masked(prefix):
+    error = LLMError(prefix + "no image input, password=sentinel " + "z" * 300)
+    for ask, label in [("Read this", "The provider says: "), ("اقرأ هذا", "نصّ المزوّد: ")]:
+        said = friendly_llm_error(error, user_text=ask)
+        assert label + "no image input" in said and "sentinel" not in said
+        assert len(said.partition(label)[2]) <= 240
+
+
+@pytest.mark.parametrize("ask,retry,shorter", [("Read the file", "again", "shorter answer"),
+                                               ("اقرأ الملف", "أعد إرسال", "إجابة أقصر")])
+def test_reads_leave_nothing_to_repeat(monkeypatch, ask, retry, shorter):
+    from tests.test_answer_receipts import _turn
+
+    messages, state = _turn(friendly_llm_error(TimeoutError(), user_text=ask),
+                            [("file_read", {}, "notes", False), ("web_search", {}, "results", False)], user=ask)
+    results = state["tool_results"]
+    assert _respond(monkeypatch, _state(messages, results, turn_failed=True), None) == messages[-1]["content"]
+    assert retry in _respond(monkeypatch, _state(messages[:-1], results), _Synth(TimeoutError()))
+    assert shorter in _respond(monkeypatch, _state(messages[:-1], results, _last_finish_reason="length"), _Synth())
+
+
+@pytest.mark.parametrize("ask,next_step", [("Write my file", "continue"), ("اكتب كلمة سبعة في الملف noteTrueFalse.txt", "كمّل")])
+@pytest.mark.parametrize("summary", [False, True])
+def test_failure_leads_with_only_verified_work(monkeypatch, ask, next_step, summary):
+    from tests.test_answer_receipts import WROTE_MD, _turn
+
+    failure = LLMError("connection refused", transient=True)
+    calls = [WROTE_MD, ("file_write", {"path": "failed.md"}, "error", True),
+             ("file_write", {"path": "unknown.md"}, "unconfirmed", False)]
+    if summary:
+        calls.append(("send_message", {}, "Sent", False))
+    messages, results = _turn(friendly_llm_error(failure, user_text=ask), calls, user=ask)
+    results["tool_results"]["c2"]["effect_uncertain"] = True
+    state = _state(messages[:-1] if summary else messages, results["tool_results"], turn_failed=not summary)
+    said = _respond(monkeypatch, state, _Synth(failure))
+    assert said.startswith("⚠️") and "kuwait.md" in said.splitlines()[0]
+    if summary:
+        assert "send_message" in said.splitlines()[0] and said.count("send_message") == 1
+    assert next_step in said and "again" not in said and "أعد" not in said and ("continue" in said) == (next_step == "continue")
+    assert "failed.md" not in said and "unknown.md" not in said and "reports/" not in said
+
+
 def test_a_cut_off_turn_says_nothing_ran(monkeypatch):
     messages, results = _chat()
     synth = _Synth()

@@ -371,6 +371,30 @@ def test_no_broker_address_names_the_guard_that_must_be_restarted(store, tmp_pat
 # ── the outdated image, once per build ──────────────────────────────────
 
 
+def test_waiting_for_the_broker_needs_no_build_warning(store, monkeypatch):
+    from kazma_core import guard_dependencies
+    from kazma_core.documents import worker_image
+    from kazma_core.observability import ops_alerts
+
+    monkeypatch.setenv(ENV, "container")
+    build = "a" * 64
+    monkeypatch.setattr(broker_supervision, "local_build_fingerprint", lambda: build)
+    monkeypatch.setattr(worker_container, "isolation_report", lambda: {
+        "action": {"code": "build_image", "command": "build"},
+        "supervisor": {"by": "guard", "broker": {"state": "running"}},
+    })
+    alerts = []
+    monkeypatch.setattr(ops_alerts, "alert", lambda key, *a, **kw: alerts.append(key))
+    present = {worker_image.tag_for(build)}
+    monkeypatch.setattr(guard_dependencies, "_docker", lambda args:
+                        object() if args[:2] == ["image", "inspect"] and args[-1] in present else None)
+    assert not broker_supervision._report_outdated_image()
+    assert not alerts and not store.get(broker_supervision.ALERTED_KEY)
+    present.clear()
+    assert broker_supervision._report_outdated_image()
+    assert alerts == ["documents.worker_image_outdated"]
+
+
 def test_an_image_older_than_the_code_is_alerted_once_per_build(store, monkeypatch):
     from kazma_core.observability import ops_alerts
 

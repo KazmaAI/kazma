@@ -101,7 +101,7 @@ def mem(tmp_path, monkeypatch):
     monkeypatch.setattr("kazma_core.memory.embedder.get_embedding_model_name", lambda: "concepts-test")
     scorer = _ScriptedReranker()
     monkeypatch.setattr("kazma_core.memory.reranker.get_reranker", lambda: scorer)
-    db = sqlite3.connect(str(tmp_path / "memory_state.db"))
+    db = sqlite3.connect(str(tmp_path / "memory_state.db"), check_same_thread=False)
     db.row_factory = sqlite3.Row
     ensure_primary_schema(db)
     dual_write._reset_mirror()

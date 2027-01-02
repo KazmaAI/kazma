@@ -15,6 +15,7 @@ import base64
 import os
 import sqlite3
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -152,8 +153,8 @@ def _recall_work(mp, words: int) -> tuple[int, int]:
     It was the median of five wall-clock runs: on a loaded CI runner 20 words
     took 27 ms and 2,000 words 91 ms, over twice + 20 ms, and main went red
     (79892806f, 2026-12-04) with the bounds in place (AGENTS.md section 28: a
-    timing input is never certain). Recall runs on the calling thread here
-    (no embedder), so after one warm run of each length the counts repeat
+    timing input is never certain). Count the caller and the search worker
+    (no embedder). After one warm run of each length the counts repeat
     exactly; :func:`_warm_work` holds that."""
     from kazma_core.memory.recall import recall
 
@@ -178,11 +179,14 @@ def _recall_work(mp, words: int) -> tuple[int, int]:
 
     query = " ".join(f"word{i}" for i in range(words))
     mp.setattr(sqlite3, "connect", connect)
+    previous = threading.getprofile()
+    threading.setprofile(profile)
     sys.setprofile(profile)
     try:
         recall(query, tenant_id="t", local_only=True)
     finally:
         sys.setprofile(None)
+        threading.setprofile(previous)
         mp.setattr(sqlite3, "connect", real)
     return calls[0], steps[0]
 

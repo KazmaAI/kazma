@@ -796,10 +796,10 @@ def _approved_forget(tc: Any, approval: Any) -> Any:
 # and it decides every call its card showed.
 
 
-def _card_answer(asked: int, *, field: str = "approved") -> dict[str, Any] | None:
+def _card_answer(asked: int, *, field: str | None = "approved") -> dict[str, Any] | None:
     """The answer a person gave to this step's approval card, when the step
     runs again to carry it out; None on a first run, outside a graph run, or
-    when the answer does not carry *field* (security by default).
+    when the answer does not carry *field* (security by default, None for any card).
 
     Read without taking it: the ``interrupt()`` below takes it. *asked* is
     how many interrupts this run of the step has made before (the semantic
@@ -825,7 +825,7 @@ def _card_answer(asked: int, *, field: str = "approved") -> dict[str, Any] | Non
     else:
         peek = getattr(pad, "get_null_resume", None)
         value = peek(False) if callable(peek) else None
-    return value if isinstance(value, dict) and field in value else None
+    return value if isinstance(value, dict) and (field is None or field in value) else None
 
 
 def _calls_answered(answer: dict[str, Any] | None) -> set[str] | None:
@@ -1041,7 +1041,10 @@ async def tool_worker_node(
     from kazma_core.agent.task_runtime_config import task_runtime_enabled as _tw_rt_fn
 
     _tw_rt_on = await asyncio.to_thread(_tw_rt_fn)
-    pending = state.get("tool_calls_pending", [])
+    from kazma_core.agent.tool_registry import typed_tool_arguments
+
+    pending = [PendingToolCall(**{**tc, "arguments": typed_tool_arguments(
+        tool_executor, tc["name"], tc.get("arguments") or {})}) for tc in state.get("tool_calls_pending", [])]
     if not pending:
         logger.warning("[ToolWorker] No pending tool calls — routing back")
         return {"next_node": NodeName.SUPERVISOR}
@@ -1307,7 +1310,9 @@ async def tool_worker_node(
         allow_interrupt = False
 
     called = pending
+    sharing = contextlib.ExitStack()
     try:
+        from kazma_core.agent.local_memory_consent import prepare_tools
         from kazma_core.agent.turn_input import extract_latest_user_text
 
         pending, preflight_refused = await _refuse_unrunnable_calls(
@@ -1330,6 +1335,7 @@ async def tool_worker_node(
         # to_thread copies -- the way a sync node's interrupt runs in a
         # worker thread -- and its GraphInterrupt propagates through the await.
         _asked = [0]  # the interrupts this run made before the approval card
+        memory_patch, omissions = await prepare_tools(state, pending, tool_executor, allow_interrupt, _asked, sharing)
         choice_words: list[str] = []
         # Five approved cards without a result: a question, no further card (agent.approval_stop).
         _no_more_cards = bool(state.get("cards_without_result")) and await asyncio.to_thread(
@@ -1339,6 +1345,9 @@ async def tool_worker_node(
             _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked,
             choice_words=choice_words, held=_held,
         )
+        # A semantic answer can supply fresh arguments before the security card.
+        for tc in pending:
+            tc["arguments"] = typed_tool_arguments(tool_executor, tc["name"], tc.get("arguments") or {})
         pending, unstartable = await asyncio.to_thread(_refuse_unstartable_calls, pending, tool_executor)
         semantic_blocked = [*preflight_refused, *semantic_blocked, *unstartable]
 
@@ -1347,7 +1356,8 @@ async def tool_worker_node(
             stopped = await asyncio.to_thread(
                 approval_stop.stop_round, state, answered, card, _last_user_text(state))
             _show_refused_steps(state, [*answered, *stopped.pop("shown")])
-            return {**stopped, "messages": [_normalize_msg(m) for m in state["messages"]] + stopped["messages"],
+            return {**memory_patch, **stopped,
+                    "messages": [_normalize_msg(m) for m in state["messages"]] + stopped["messages"],
                     "next_node": NodeName.RESPOND, **({"exit_cause": "breaker"} if _tw_rt_on else {})}
 
         if _held:
@@ -2354,11 +2364,18 @@ async def tool_worker_node(
         # ── Execute/deny danger tools ─────────────────────────────────
         if danger_tools:
             from kazma_core.agent.tool_registry import _hitl_approved_ctx, call_authority
+            from kazma_core.safety.commitment.resume import card_binding
+            from kazma_core.security.secret_compare import same_secret
 
             marks = dict(approval.get("file_marks") or {}) if isinstance(approval, dict) else {}
+            changed_card = approved and "card_binding" in approval and not same_secret(
+                approval["card_binding"], card_binding(approval_input))
             for index, tc in enumerate(danger_tools):
                 tc_id = str(tc.get("id") or "")
                 allow = approved and (approved_ids is None or tc_id in approved_ids)
+                if changed_card:
+                    results.append(_not_on_the_card(tc))
+                    continue
                 if allow and (tc_id in _unread or (tc_id in _repeat and not _card_named(approval, tc))):
                     # Never run on an answer to a card that did not say it
                     # might repeat an earlier action (its receipts unread now,
@@ -2580,7 +2597,7 @@ async def tool_worker_node(
                 {
                     "role": "tool",
                     "tool_call_id": tr["tool_call_id"],
-                    "content": tr["content"],
+                    "content": tr["content"] + omissions.get(tr["tool_call_id"], ""),
                 }
             )
 
@@ -2673,6 +2690,7 @@ async def tool_worker_node(
 
         _claim_recorded_now = any(_is_task_plan_claim(tr) for tr in results)
         out: dict[str, Any] = {
+            **memory_patch,
             "messages": messages + tool_messages,
             "tool_calls_pending": [],  # all consumed
             "tool_calls_done": list(results),
@@ -2731,6 +2749,7 @@ async def tool_worker_node(
     finally:
         # Always restore prior ContextVar values, even if a tool raised or
         # the graph was interrupted by HITL.
+        sharing.close()
         reset_current_session_messages(_messages_token)
         TURN_SENT.reset(_sent_token)
         reset_answered_model(_answered_token)
