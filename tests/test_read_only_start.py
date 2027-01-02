@@ -14,12 +14,14 @@ from __future__ import annotations
 import asyncio
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from kazma_core import config_store
 from kazma_core.config_availability import ConfigStoreUnavailableError, wait_for_settings_store
 from kazma_core.settings_snapshot import SettingsReadOnly, load_snapshot, write_snapshot
+from kazma_gateway import chat_adapters, gateway
 from kazma_ui import read_only_mode as rom
 
 
@@ -186,7 +188,7 @@ async def _no_gateway(snapshot, state):
     return None
 
 
-def test_each_chat_is_told_once_and_its_messages_are_kept_then_answered(tmp_path, monkeypatch):
+async def test_each_chat_is_told_once_and_its_messages_are_kept_then_answered(tmp_path, monkeypatch):
     monkeypatch.setattr(rom, "_inbox_path", lambda: str(tmp_path / "chat_inbox.db"))
     msg = SimpleNamespace(platform="telegram", sender_id="telegram:42", text="مرحبا",
                           context_metadata={"chat_id": 42}, timestamp=100.0)
@@ -197,14 +199,17 @@ def test_each_chat_is_told_once_and_its_messages_are_kept_then_answered(tmp_path
 
     handed = []
 
-    class _Queue:
-        async def put(self, incoming):
-            handed.append((incoming.sender_id, incoming.text, incoming.context_metadata))
+    async def accept(incoming):
+        handed.append((incoming.sender_id, incoming.text, incoming.context_metadata))
 
-    assert asyncio.run(rom.drain_inbox(SimpleNamespace(queue=_Queue()))) == 3
+    live = gateway.GatewayManager()
+    live.on_message(accept)
+    assert await rom.drain_inbox(live) == 3
+    while not live.queue.empty():
+        await live._handler(live.queue.get_nowait())
     assert [h[1] for h in handed] == ["مرحبا", "hello again", "مرحبا"], "in the order received"
     assert handed[0][2] == {"chat_id": 42}
-    assert asyncio.run(rom.drain_inbox(SimpleNamespace(queue=_Queue()))) == 0, "each handed once"
+    assert await rom.drain_inbox(gateway.GatewayManager()) == 0, "each handed once"
 
 
 def test_a_help_question_kept_through_an_outage_is_the_command_alone(tmp_path, monkeypatch):
@@ -301,3 +306,71 @@ def test_when_the_database_answers_kazma_restarts_normally(settings, tmp_path, m
             time.sleep(0.05)
     config_store.reset_config_store()
     assert restarted == [True]
+
+
+@pytest.fixture
+async def offline(tmp_path, monkeypatch):
+    monkeypatch.setattr(rom, "_inbox_path", lambda: str(tmp_path / "held.db"))
+    fake = SimpleNamespace(start=AsyncMock(), on_message=Mock(), send=AsyncMock(return_value=True))
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway, "GatewayManager", lambda: fake)
+        patch.setattr(chat_adapters, "ChatAdapters", Mock())
+        await rom._start_gateway(None, {"since": 1.0})
+    return fake.on_message.call_args.args[0], fake.send
+
+
+@pytest.mark.parametrize("app", ["telegram", "whatsapp", "slack"])
+async def test_only_the_reference_survives(offline, app, monkeypatch):
+    receive, _ = offline
+    key = "whatsapp_media_id" if app == "whatsapp" else "file_id"
+    file = gateway.Attachment("file", "text/plain", "a.txt", b"old", meta={key: "ref"})
+    await receive(gateway.IncomingMessage(app, app + ":1", "read", [file]))
+    from kazma_gateway.adapters import downloads
+
+    monkeypatch.setattr(downloads, "public_attachment_download", AsyncMock(return_value=b"fresh"))
+    info = {"ok": True, "file": {"url_private": "https://files.slack.com/a"}}
+    adapter = SimpleNamespace(name=app, _download_media_file=AsyncMock(return_value=b"fresh"),
+                              _client=SimpleNamespace(download_media=AsyncMock(return_value=(b"fresh", ""))),
+                              _http=SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(json=lambda: info))),
+                              _bot_token="test")
+    live = gateway.GatewayManager()
+    live.add_adapter(adapter)
+    assert await rom.drain_inbox(live) == 1
+    msg = live.queue.get_nowait()
+    assert msg.attachments[0].meta[key] == "ref" and msg.attachments[0].data == b"fresh"
+
+
+@pytest.mark.parametrize("text,again", [("read it", "again"), ("اقرأ الملف", "مرة أخرى")])
+async def test_no_reusable_id_means_resend(offline, text, again):
+    receive, send = offline
+    for _ in range(2):
+        await receive(gateway.IncomingMessage("discord", "discord:1", text, [gateway.Attachment("file", "text/plain")]))
+    send.assert_awaited_once()
+    assert again in send.call_args.args[0].text
+
+
+async def test_restart_before_acceptance_and_redelivery(offline):
+    receive, _ = offline
+    msg = gateway.IncomingMessage("telegram", "telegram:1", "keep", context_metadata={"chat_id": 1, "message_id": 2})
+    await receive(msg)
+    first = gateway.GatewayManager()
+    first.on_message(AsyncMock(side_effect=OSError()))
+    assert await rom.drain_inbox(first) == 1
+    with pytest.raises(OSError):
+        await first._handler(first.queue.get_nowait())
+    second = gateway.GatewayManager()
+    second.on_message(answer := AsyncMock())
+    assert await rom.drain_inbox(second) == 1
+    await second._handler(second.queue.get_nowait())
+    await second._handler(msg)
+    await receive(msg)
+    assert await rom.drain_inbox(gateway.GatewayManager()) == 0
+    answer.assert_awaited_once()
+
+
+async def test_only_confirmed_notice_counts(offline):
+    receive, send = offline
+    send.side_effect = [False, True]
+    for text in ("one", "two", "three"):
+        await receive(gateway.IncomingMessage("telegram", "telegram:1", text))
+        assert send.await_count == (1 if text == "one" else 2)
