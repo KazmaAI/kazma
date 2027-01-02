@@ -83,7 +83,8 @@ def test_the_stream_names_what_the_provider_sent(monkeypatch, case):
     assert err.kind == "unusable_answer" and err.transient, err
     assert named in err.answer
     text = friendly_llm_error(err, model="stub")
-    assert text.startswith("⚠️") and named in text and "step limit" not in text
+    assert text.startswith("⚠️") and named.split(":")[0] in text and "step limit" not in text
+    assert "upstream overloaded" not in text and "upstream said no" not in text
 
 
 @pytest.mark.parametrize("case", sorted(BAD_BODIES))
@@ -229,6 +230,38 @@ def _honest(reply: str) -> bool:
     """Names the cut-off, nothing from an earlier turn, and no step limit."""
     return ("cut off by its output limit" in reply and "No tool ran this turn" in reply
             and "file_write" in reply and "file_read" not in reply and "step limit" not in reply)
+
+
+@pytest.mark.parametrize("cause,en,ar", [
+    (httpx.ConnectError("Connection refused"), "refused", "رفض"),
+    (httpx.ReadTimeout("private"), "timed out", "المهلة"),
+    (httpx.ReadError("private"), "dropped", "انقطع"),
+    (RuntimeError("HTTP 500: private"), "server error (HTTP 500)", "خادم المزوّد"),
+    (RuntimeError("status_code=503"), "server error (HTTP 503)", "خادم المزوّد"),
+])
+def test_provider_failure_names_the_cause(cause, en, ar):
+    error = LLMError("network failure", transient=True)
+    error.__cause__ = cause
+    for prompt, wanted, other in [("Write a note", en, ar), ("اكتب ملاحظة", ar, en)]:
+        said = friendly_llm_error(error, user_text=prompt)
+        assert wanted in said and other not in said and "private" not in said
+
+
+@pytest.mark.parametrize("ask,next_step", [("Write my file", "continue"), ("اكتب كلمة سبعة في الملف noteTrueFalse.txt", "كمّل")])
+@pytest.mark.parametrize("summary", [False, True])
+def test_failure_leads_with_only_verified_work(monkeypatch, ask, next_step, summary):
+    from tests.test_answer_receipts import WROTE_MD, _turn
+
+    failure = LLMError("connection refused", transient=True)
+    calls = [WROTE_MD, ("file_write", {"path": "failed.md"}, "error", True),
+             ("file_write", {"path": "unknown.md"}, "unconfirmed", False)]
+    messages, results = _turn(friendly_llm_error(failure, user_text=ask), calls, user=ask)
+    results["tool_results"]["c2"]["effect_uncertain"] = True
+    state = _state(messages[:-1] if summary else messages, results["tool_results"], turn_failed=not summary)
+    said = _respond(monkeypatch, state, _Synth(failure))
+    assert said.startswith("⚠️") and "kuwait.md" in said.splitlines()[0]
+    assert next_step in said and "again" not in said and "أعد" not in said and ("continue" in said) == (next_step == "continue")
+    assert "failed.md" not in said and "unknown.md" not in said and "reports/" not in said
 
 
 def test_a_cut_off_turn_says_nothing_ran(monkeypatch):

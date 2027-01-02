@@ -79,7 +79,7 @@ class TestLLMRetry:
         from kazma_core.retry import friendly_llm_error
 
         error_msg = friendly_llm_error(last_exc)
-        assert "lost the connection" in error_msg.lower()
+        assert "refused the connection" in error_msg.lower()
 
     @pytest.mark.asyncio
     async def test_llm_no_retry_on_4xx(self) -> None:
@@ -173,18 +173,16 @@ class TestFriendlyErrors:
     """Tests for friendly error messages after retry exhaustion."""
 
     def test_friendly_llm_error_connection(self) -> None:
-        """ConnectionError maps to 'model service unavailable'."""
         from kazma_core.retry import friendly_llm_error
 
         msg = friendly_llm_error(ConnectionError("refused"))
-        assert "lost the connection" in msg.lower()
+        assert "refused the connection" in msg.lower()
 
     def test_friendly_llm_error_timeout(self) -> None:
-        """TimeoutError maps to 'model service unavailable'."""
         from kazma_core.retry import friendly_llm_error
 
         msg = friendly_llm_error(TimeoutError("timed out"))
-        assert "lost the connection" in msg.lower()
+        assert "timed out" in msg.lower() and "lost the connection" not in msg.lower()
 
     def test_friendly_llm_error_unauthorized_401(self) -> None:
         """401 errors map to credential guidance."""
@@ -228,11 +226,10 @@ class TestFriendlyErrors:
         assert "timed out" in msg
 
     def test_friendly_tool_error_generic(self) -> None:
-        """Other exceptions pass through."""
         from kazma_core.retry import friendly_tool_error
 
         msg = friendly_tool_error(RuntimeError("something broke"))
-        assert "something broke" in msg
+        assert "something broke" not in msg and "tool failed" in msg
 
 
 class TestRetryModuleInternals:
@@ -289,24 +286,14 @@ class TestRetryModuleInternals:
         )
 
     def test_friendly_llm_error_generic(self) -> None:
-        """Generic exceptions pass through with message."""
         from kazma_core.retry import friendly_llm_error
 
         msg = friendly_llm_error(RuntimeError("something weird"))
-        assert "something weird" in msg
+        assert "something weird" not in msg and "model request failed" in msg
 
 
 class TestAuthErrorNamesTheProvider:
-    """A 401 must say WHICH provider rejected the call.
-
-    With several providers configured, "update your credentials" does not say
-    whose. On 2026-09-11 an operator had one working provider and eight
-    carrying a placeholder key; every model they picked outside the working one
-    produced this message, and it took five rounds of debugging to learn that
-    the credential was fine and the *provider behind the chosen model* was not.
-    The message had all the information it needed at the call site and threw it
-    away.
-    """
+    """Identify the model on a 401 without exposing its endpoint."""
 
     @staticmethod
     def _auth_error():
@@ -314,7 +301,7 @@ class TestAuthErrorNamesTheProvider:
 
         return LLMError("LLM call failed (HTTP 401): invalid api key", transient=False)
 
-    def test_the_endpoint_and_model_are_named(self):
+    def test_the_model_is_named_without_the_address(self):
         from kazma_core.retry import friendly_llm_error
 
         msg = friendly_llm_error(
@@ -323,7 +310,7 @@ class TestAuthErrorNamesTheProvider:
             base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         )
         assert "qwen3.8-max" in msg
-        assert "dashscope-intl.aliyuncs.com" in msg
+        assert "dashscope-intl.aliyuncs.com" not in msg
 
     def test_it_still_reads_cleanly_with_no_context(self):
         """Callers that do not know the provider must not emit a dangling 'by'."""

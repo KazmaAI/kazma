@@ -15,7 +15,7 @@ tool receipts -- the calls the model made and the results they got:
 
 Conservative by design: only file names with an extension are judged, a
 sentence that negates, offers, plans or points to an earlier turn is not a
-claim, and nothing is added to a failed turn, a JSON or code answer, or a
+claim. Failed turns lead with confirmed work. Nothing is added to a JSON or code answer, or a
 reply the user asked to keep to one paragraph.
 """
 
@@ -82,7 +82,7 @@ def _calls(turn: list[dict[str, Any]]) -> dict[str, tuple[str, dict[str, Any]]]:
     return calls
 
 
-def _receipts(state: dict[str, Any], turn: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+def _receipts(state: dict[str, Any], turn: list[dict[str, Any]], done: list[str] | None = None) -> tuple[list[str], list[str]]:
     """(texts of the writes and sends that succeeded, the files they wrote or sent)."""
     from kazma_core.agent.tool_loop_breaker import ToolOutcome, classify_tool_result
 
@@ -95,12 +95,20 @@ def _receipts(state: dict[str, Any], turn: list[dict[str, Any]]) -> tuple[list[s
             continue
         call_id = str(m.get("tool_call_id") or "")
         name, args = calls.get(call_id, (str(m.get("name") or ""), {}))
-        if name not in WRITERS:
+        if done is None and name not in WRITERS:
             continue
         result = dict(recorded.get(call_id) or {})
+        if done is not None and (call_id not in calls or result.get("name", name) != name
+                                 or (result.get("is_error") is not False and result.get("outcome") != "ok")):
+            continue
         result.setdefault("content", m.get("content") or "")
         result["name"] = name
-        if classify_tool_result(result) != ToolOutcome.OK or result.get("is_error"):
+        if (classify_tool_result(result) != ToolOutcome.OK or result.get("is_error")
+                or result.get("effect_uncertain") or result.get("not_run") or result.get("refused")):
+            continue
+        if done is not None and re.fullmatch(r"[\w-]{1,100}", name):
+            done.append(name)
+        if name not in WRITERS:
             continue
         content = str(result.get("content") or "")
         texts.append(json.dumps(args, ensure_ascii=False) + "\n" + content)
@@ -137,7 +145,7 @@ def _unconfirmed_claims(answer: str, texts: list[str]) -> list[str]:
 def check_answer_receipts(messages: list[dict[str, Any]], state: dict[str, Any]) -> list[dict[str, Any]]:
     """The terminal answer with its correction and files lines, when due.
     Pure: no I/O, never raises on odd input (returns *messages*)."""
-    if state.get("turn_failed") or not messages:
+    if not messages:
         return messages
     final = messages[-1]
     text = final.get("content") if isinstance(final, dict) else None
@@ -145,9 +153,28 @@ def check_answer_receipts(messages: list[dict[str, Any]], state: dict[str, Any])
             or not isinstance(text, str) or not text.strip()):
         return messages
     from kazma_core.agent.answer_format import _protected, _requests_one_paragraph
-    from kazma_core.agent.plan_fence import running_turn
+    from kazma_core.agent.plan_fence import latest_person_text, running_turn
     from kazma_core.agent.turn_input import extract_latest_user_text
+    from kazma_core.retry import failure_words
 
+    partial = final.get("task_notice") and text.startswith("⚠️") and not state.get("approval_stop")
+    if state.get("turn_failed") or partial:
+        from kazma_core.errors import redact_secrets
+        done: list[str] = []
+        _, files = _receipts(state, running_turn(messages), done)
+        if not done:
+            return messages
+        prompt = latest_person_text(messages)
+        tools = ", ".join(dict.fromkeys(done))[:300]
+        shown = ", ".join(f for f in files[:8] if re.fullmatch(r"[\w. -]{1,200}", f))
+        work = redact_secrets(f"{tools} ({shown})" if shown else tools)
+        lead = failure_words(prompt, f"Completed this turn: {work}.", f"اكتمل في هذه الدورة: {work}.")
+        if shown and set(done) == {"file_write"}:
+            lead = failure_words(prompt, f"I wrote {redact_secrets(shown)}.", f"كتبتُ {redact_secrets(shown)}.")
+        if not partial and text.startswith("⚠️"):
+            text += failure_words(prompt, " I couldn't finish the answer. Send **continue** to finish.",
+                                  " لم أتمكن من إكمال الإجابة. أرسل «كمّل» لإتمام العمل.")
+        return [*messages[:-1], {**final, "content": f"⚠️ {lead}\n\n{text.removeprefix('⚠️').strip()}"}]
     if _protected(text) or _requests_one_paragraph(extract_latest_user_text(messages)):
         return messages
     turn = running_turn(messages)

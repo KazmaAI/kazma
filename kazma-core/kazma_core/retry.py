@@ -16,7 +16,7 @@ import logging
 import re
 from typing import Any
 
-__all__ = ["MAX_ATTEMPTS", "MAX_WAIT", "MIN_WAIT", "RETRYABLE_EXCEPTIONS", "friendly_llm_error", "friendly_tool_error", "load_retry_config"]
+__all__ = ["MAX_ATTEMPTS", "MAX_WAIT", "MIN_WAIT", "RETRYABLE_EXCEPTIONS", "failure_words", "friendly_llm_error", "friendly_tool_error", "load_retry_config"]
 
 logger = logging.getLogger(__name__)
 
@@ -82,19 +82,24 @@ def load_retry_config() -> dict[str, Any]:
 # bare ``"401" in message`` matched request ids, byte counts, and model
 # names that happen to contain the digits, misreporting unrelated failures
 # as invalid-API-key.
-_STATUS_TEXT_RE = re.compile(r"(?:HTTP|status[ _-]?code|Error)\D{0,4}(401|403)\b", re.IGNORECASE)
+_STATUS_TEXT_RE = re.compile(r"(?:HTTP|status[ _-]?code|Error)\D{0,4}([45][0-9]{2})\b", re.IGNORECASE)
 
 
-def _extract_http_status_code(exc: Exception) -> int | None:
-    """Extract HTTP status code from an exception or its cause chain."""
+def _causes(exc: Exception):
     current: BaseException | None = exc
     visited: set[int] = set()
 
     while current is not None and id(current) not in visited:
         visited.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
 
+
+def _extract_http_status_code(exc: Exception) -> int | None:
+    """Extract HTTP status code from an exception or its cause chain."""
+    for current in _causes(exc):
         response = getattr(current, "response", None)
-        status_code = getattr(response, "status_code", None)
+        status_code = getattr(response, "status_code", getattr(current, "status_code", None))
         if isinstance(status_code, int):
             return status_code
 
@@ -102,161 +107,130 @@ def _extract_http_status_code(exc: Exception) -> int | None:
         if match:
             return int(match.group(1))
 
-        current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
-
     return None
+
+
+def _prompt(text: str) -> str:
+    # A Latin filename can outweigh every word of an Arabic request.
+    return " ".join(w for w in text.split() if not re.fullmatch(r"\S+\.[a-zA-Z0-9]{1,10}\W*", w)) or text
+
+
+def failure_words(user_text: str | None, en: str, ar: str) -> str:
+    if user_text is None:
+        try:
+            from kazma_ui.i18n import current_language
+        except ImportError:
+            return en
+        return ar if current_language() == "ar" else en
+    from kazma_core.language_lock import in_their_language
+    return in_their_language(_prompt(user_text), en, ar)
 
 
 def friendly_llm_error(
     exc: Exception, *, model: str = "", base_url: str = "", user_text: str | None = None
 ) -> str:
-    """Map LLM call failures to user-friendly messages after retries exhausted.
+    """Describe the failure without quoting the endpoint, exception or response body."""
+    from kazma_core.errors import redact_secrets
 
-    Prefixed with ``⚠️`` so a failure is never mistaken for a normal model
-    reply. Honors the ``transient`` flag on :class:`LLMError` to give an
-    actionable hint: transient failures invite a retry, permanent failures
-    point at the underlying cause.
+    def say(en: str, ar: str) -> str:
+        return "⚠️ " + failure_words(user_text, en, ar)
 
-    ``model`` / ``base_url`` name the endpoint that actually rejected the call.
-    Pass them whenever the caller knows them: with several providers
-    configured, "update your credentials" does not say *whose*, and an
-    operator with one working provider and eight placeholder keys has no way
-    to tell from the message which model they just picked. That ambiguity cost
-    five rounds of debugging on 2026-09-11 — the key was fine, the provider
-    behind the chosen model was not.
-    """
+    kind = getattr(exc, "kind", "")
+    model = redact_secrets(model.strip()) if re.fullmatch(r"[A-Za-z][\w-]*(?:\.\d[\w-]*)*", model.strip()) else ""
+    if kind == "content_refused":
+        from kazma_core.agent.content_refusal import refusal_failed_text
+        return refusal_failed_text(_prompt(user_text or ""), model, backup_tried=bool(getattr(exc, "backup_tried", False)))
+
+    if kind == "unusable_answer":
+        # Only the fixed category from _describe_body / _answer_problem, never its sample.
+        sent = getattr(exc, "answer", "")
+        descriptions = (
+            ("an HTML page", "صفحة HTML"), ("text that is not JSON", "نصًا بغير صيغة JSON"),
+            ("an empty body", "ردًا فارغًا"), ("an error instead of an answer", "رسالة خطأ"),
+            ("JSON that is not an answer", "بيانات JSON بلا إجابة"),
+            ("an answer with no choices", "ردًا بلا خيارات"), ("a stream with no choices", "بثًا بلا خيارات"),
+        )
+        en, ar = next((pair for pair in descriptions if sent.startswith(pair[0])), ("unusable data", "بيانات غير صالحة"))
+        return say(f"The provider replied with {en}, not with a model answer. Check the provider or switch models.",
+                   f"أرسل المزوّد {ar} بدلًا من إجابة النموذج. تحقّق من المزوّد أو اختر نموذجًا آخر.")
+
+    reasons = {
+        "model_not_allowed": ("This model is not one you may use. Choose another model or ask the admin.",
+                              "لا يُسمح لك باستخدام هذا النموذج. اختر نموذجًا آخر أو اسأل المسؤول."),
+        "daily_limit": ("You reached your daily limit. Use a model with your own key or wait until midnight.",
+                        "بلغت حدّك اليومي. اختر نموذجًا له مفتاح خاص بك أو انتظر حتى منتصف الليل."),
+        "own_key_unreadable": ("Kazma could not check your key and sent nothing. Check your account settings.",
+                               "تعذّر على كاظمه التحقّق من مفتاحك فلم ترسل الطلب. راجع إعدادات حسابك."),
+        "owner_environment": ("Only the owner's space can use this sign-in. Choose another provider.",
+                              "تسجيل الدخول هذا خاص بمساحة المالك. اختر مزوّدًا آخر."),
+        "context_overflow": ("The request exceeds the model's context window. Choose a model with a larger window.",
+                             "يتجاوز الطلب سعة سياق النموذج. اختر نموذجًا بسعة أكبر."),
+        "stream_truncated": ("The connection closed and the model's answer was cut off. Check the provider.",
+                             "انقطع الاتصال قبل اكتمال إجابة النموذج. تحقّق من المزوّد."),
+    }
+    if kind in reasons:
+        return say(*reasons[kind])
+    status = _extract_http_status_code(exc)
     variable = getattr(exc, "missing_key_env", "")
-    if variable or _extract_http_status_code(exc) in (401, 403):
-        from urllib.parse import urlsplit
-
-        from kazma_core.language_lock import in_their_language
-
+    if variable and not re.fullmatch(r"[A-Z0-9_]+_KEY", variable):
+        kind, variable = "auth", ""
+    if variable or kind == "auth" or status in (401, 403):
         try:
-            from kazma_ui.i18n import current_language, t
+            from kazma_ui.i18n import t
         except ImportError:
-            # A standalone core install has no interface catalog.
             if variable:
-                return f"⚠️ This model's provider has no API key. Add it in Settings > Providers & Connectors, or set {variable}."
-            return "⚠️ The provider rejected the API key."
+                return say(f"This model's provider has no API key. Add it in Settings > Providers & Connectors, or set {variable}.",
+                           f"مفتاح المزوّد مفقود. أضفه في الإعدادات أو اضبط المتغيّر {variable}.")
+            return say("The provider rejected the API key. Check it in Settings.", "رفض المزوّد المفتاح. راجعه في الإعدادات.")
 
         if variable:
-            host = getattr(exc, "missing_key_host", "") if variable == "CUSTOM_API_KEY" else ""
-            words = f"settings.provider_check.missing_{'server_' if host else ''}key"
-            en, ar = (t(words, lang, variable=variable, host=host) for lang in ("en", "ar"))
+            en, ar = (t("settings.provider_check.missing_key", lang, variable=variable) for lang in ("en", "ar"))
             if getattr(exc, "openai_key_unused", False):
                 en, ar = (f"{said} {t('settings.provider_check.openai_key_scope', lang)}"
                           for said, lang in ((en, "en"), (ar, "ar")))
         else:
-            try:
-                host = urlsplit(base_url.strip()).hostname
-            except ValueError:
-                host = None
-            from kazma_core.errors import redact_secrets
+            en = t("settings.provider_check.rejected_key", "en", target=f" by {model}" if model else "")
+            ar = t("settings.provider_check.rejected_key", "ar", target=f" ({model})" if model else "")
+        return say(en, ar)
 
-            where = redact_secrets(" / ".join(p for p in (model.strip(), host) if p))
-            en = t("settings.provider_check.rejected_key", "en", target=f" by {where}" if where else "")
-            ar = t("settings.provider_check.rejected_key", "ar", target=f" ({where})" if where else "")
-        if user_text is None:
-            return "⚠️ " + (ar if current_language() == "ar" else en)
-        return "⚠️ " + in_their_language(user_text, en, ar)
-
-    if getattr(exc, "kind", "") == "rate_limit_exhausted":
-        # Said from what was tried (FA-214): "lost the connection" sent the
-        # owner looking at the network over a provider that answered 429.
+    if status == 402 or "has no credit left" in str(exc):
+        return say("The provider account has no credit left. Top it up or switch providers.",
+                   "نفد رصيد حساب المزوّد. اشحن الرصيد أو اختر مزوّدًا آخر.")
+    if kind == "rate_limit_exhausted" or status == 429:
         attempts = int(getattr(exc, "attempts", 0) or 0)
         waited = float(getattr(exc, "waited_s", 0.0) or 0.0)
-        where = f" ({model.strip()})" if model.strip() else ""
-        tried = (
-            f" It refused {attempts} requests in a row, over {waited:.0f} seconds of waiting."
-            if attempts > 1 else " It refused the request."
-        )
-        return (
-            f"⚠️ The model provider{where} is limiting how often Kazma may call it "
-            f"(HTTP 429).{tried} Send your message again in a minute, or switch "
-            "provider in Settings > Providers & Connectors."
-        )
-
-    if getattr(exc, "kind", "") == "unusable_answer":
-        # Named for what came (FA-211): read as an empty answer, a provider's
-        # error page was reported as "hit the tool-round limit ... continue".
-        where = f" ({model.strip()})" if model.strip() else ""
-        sent = str(getattr(exc, "answer", "") or "something that is not an answer")
-        return (
-            f"⚠️ The model provider{where} answered, but not with a model answer: it "
-            f"sent {sent}. Kazma asked again and got the same. Send your message "
-            "again in a minute; if it keeps happening, check the provider (or a "
-            "proxy in front of it), or switch provider in Settings > Providers & Connectors."
-        )
-
-    if getattr(exc, "kind", "") == "content_refused":
-        # The provider's filter, not Kazma's and not the key: what can be done.
-        from kazma_core.agent.content_refusal import refusal_failed_text
-
-        return refusal_failed_text(user_text, model.strip(), backup_tried=bool(getattr(exc, "backup_tried", False)))
-
-    if getattr(exc, "kind", "") == "model_not_allowed":
-        # Spaces S2-03: the model is not one the person may use; nothing was sent.
-        where = f" ({model.strip()})" if model.strip() else ""
-        return (
-            f"⚠️ This model{where} is not one you may use, so Kazma did not call it. "
-            "Choose another model in the chat's model picker, or ask the admin, who "
-            "chooses each person's models in Settings > People."
-        )
-
-    if getattr(exc, "kind", "") == "daily_limit":
-        # Spaces S2-02/S2-04: past the person's daily limit only their own
-        # keys are used, and this call would have gone out on the install's.
-        where = f" ({model.strip()})" if model.strip() else ""
-        return (
-            f"⚠️ You reached your daily limit, and this model{where} is not one you hold a "
-            "key of your own for, so Kazma did not call it. Choose a model you added your "
-            "own key for (Settings > My account), or wait until after midnight."
-        )
-
-    if getattr(exc, "kind", "") == "stream_truncated":
-        return (
-            "⚠️ The model's answer was cut off before it finished: its connection "
-            "closed mid-answer, and asking again did not get a whole one. Send your "
-            "message again; if it keeps happening, the provider (or a proxy in front "
-            "of it) is closing connections early."
-        )
-
-    is_transient = bool(getattr(exc, "transient", False))
-    # Inspect the cause chain too — some LLMErrors wrap a network exception.
-    cause = getattr(exc, "__cause__", None) or getattr(exc, "__context__", None)
-    if not is_transient and cause is not None:
-        is_transient = bool(getattr(cause, "transient", False)) or isinstance(
-            cause, (ConnectionError, TimeoutError, asyncio.TimeoutError)
-        )
-
-    if isinstance(exc, (ConnectionError, TimeoutError, asyncio.TimeoutError)) or is_transient:
-        return (
-            "⚠️ I lost the connection to the model mid-turn (it was retried "
-            "automatically but kept failing). Please send your message again — "
-            "transient network/rate-limit blips usually clear on the next turn."
-        )
-    exc_name = type(exc).__name__
-    if "ConnectError" in exc_name or "TimeoutException" in exc_name:
-        return (
-            "⚠️ The model service is unavailable. Please try again in a moment."
-        )
-    if "RemoteProtocolError" in exc_name or "ReadError" in exc_name:
-        return (
-            "⚠️ The connection to the model dropped mid-response. Please try again."
-        )
-    # Permanent content/schema error — surface a short reason so the user
-    # can act (e.g. switch model, drop an attachment, fix config).
-    msg = str(exc)
-    # Trim very long provider error bodies for readability.
-    if len(msg) > 240:
-        msg = msg[:240] + "…"
-    return f"⚠️ The model rejected the request: {msg}"
+        en = f" It refused {attempts} requests in a row, over {waited:.0f} seconds of waiting." if attempts > 1 else ""
+        ar = f" عدد الطلبات المرفوضة تباعًا {attempts}، ومدة الانتظار بالثواني {waited:.0f}." if attempts > 1 else ""
+        return say(f"The provider is limiting requests (HTTP 429).{en} Wait a minute or switch providers.",
+                   f"يحدّ المزوّد من عدد الطلبات (HTTP 429).{ar} انتظر دقيقة أو اختر مزوّدًا آخر.")
+    if status and 500 <= status < 600:
+        return say(f"The provider reported a server error (HTTP {status}). Wait a moment or switch providers.",
+                   f"حدث خطأ في خادم المزوّد (HTTP {status}). انتظر قليلًا أو اختر مزوّدًا آخر.")
+    if status and 400 <= status < 500 and status != 408:
+        return say(f"The provider rejected the request (HTTP {status}). Check the request or switch models.",
+                   f"رفض المزوّد الطلب (HTTP {status}). راجع الطلب أو اختر نموذجًا آخر.")
+    import httpx
+    for cause in _causes(exc):
+        if isinstance(cause, (TimeoutError, httpx.TimeoutException)) or status == 408:
+            return say("The request timed out waiting for the model. Check the provider.",
+                       "انتهت المهلة أثناء انتظار ردّ النموذج. تحقّق من المزوّد.")
+        if (isinstance(cause, ConnectionRefusedError) or "connection refused" in str(cause).lower()
+                or isinstance(cause, (ConnectionError, httpx.ConnectError)) and str(cause).lower() == "refused"):
+            return say("The provider refused the connection. Check the model service.",
+                       "رفض المزوّد الاتصال. تحقّق من خدمة النموذج.")
+        if isinstance(cause, (httpx.RemoteProtocolError, httpx.ReadError, ConnectionResetError)):
+            return say("The connection dropped during the reply. Check the provider.",
+                       "انقطع الاتصال أثناء الردّ. تحقّق من المزوّد.")
+        if isinstance(cause, (ConnectionError, httpx.ConnectError)):
+            return say("Could not connect to the model. Check the service.", "تعذّر الاتصال بالنموذج. تحقّق من الخدمة.")
+    return say("The model request failed. Check the provider or choose another model.",
+               "فشل طلب النموذج. تحقّق من المزوّد أو اختر نموذجًا آخر.")
 
 
-def friendly_tool_error(exc: Exception) -> str:
+def friendly_tool_error(exc: Exception, *, user_text: str | None = None) -> str:
     """Map tool execution failures to user-friendly messages."""
     if isinstance(exc, ConnectionError):
-        return "Error: Could not connect to the service. Check your internet connection."
+        return failure_words(user_text, "Error: Could not connect to the service.", "خطأ: تعذّر الاتصال بالخدمة.")
     if isinstance(exc, TimeoutError):
-        return "Error: The request timed out. Please try again."
-    return f"Error: {exc}"
+        return failure_words(user_text, "Error: The request timed out.", "خطأ: انتهت مهلة الطلب.")
+    return failure_words(user_text, "Error: The tool failed.", "خطأ: تعذّر تنفيذ الأداة.")

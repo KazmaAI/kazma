@@ -121,11 +121,11 @@ def test_the_old_stream_path_ended_the_turn_on_one_429(monkeypatch, waits):
     fix), one 429 is the turn's answer, worded as a lost connection."""
     monkeypatch.setattr(llm_provider, "_RATE_LIMIT_RETRIES", 0)
     prov, seen = _provider(monkeypatch, refusals=1)
-    with pytest.raises(LLMError):
+    with pytest.raises(LLMError) as raised:
         _ask(prov)
     assert seen["requests"] == 1 and waits == []
-    old_wording = friendly_llm_error(LLMError("x", transient=True))
-    assert "lost the connection" in old_wording
+    assert "429" in friendly_llm_error(raised.value)
+    assert "lost the connection" not in friendly_llm_error(LLMError("x", transient=True))
 
 
 def test_the_blocking_path_counts_its_attempts_too(monkeypatch, waits):
