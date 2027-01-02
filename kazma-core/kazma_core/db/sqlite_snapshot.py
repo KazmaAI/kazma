@@ -23,7 +23,8 @@ from contextlib import closing, suppress
 from pathlib import Path
 from urllib.parse import quote
 
-__all__ = ["PinnedSource", "SnapshotChanged", "is_database", "snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
+__all__ = ["PinnedSource", "SnapshotChanged", "is_busy", "is_database",
+           "snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
 
 
 def _source_uri(src: str | Path) -> str:
@@ -67,11 +68,16 @@ def _open_source(src: str | Path, timeout_s: float, read_only: bool) -> sqlite3.
     return sqlite3.connect(uri + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=timeout_s)
 
 
+def is_busy(status: int) -> bool:
+    """SQLite's primary result code, including extended BUSY and LOCKED results."""
+    return (status & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
 def _busy_limit(timeout_s: float) -> Callable[[int, int, int], None]:
     deadline = time.monotonic() + timeout_s
 
     def check(status: int, remaining: int, total: int) -> None:
-        if (status & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+        if is_busy(status) and time.monotonic() >= deadline:
             raise sqlite3.OperationalError(f"database locked for {timeout_s:g}s")
 
     return check

@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 import contextlib
 import dataclasses
 from collections import OrderedDict
@@ -32,6 +33,7 @@ from datetime import UTC, datetime
 from typing import Any, Callable, Iterator
 
 from kazma_core.config_store import apply_sqlite_pragmas
+from kazma_core.db.sqlite_snapshot import is_busy
 from kazma_core.errors import is_disk_full
 from kazma_core.safety.card_notes import (
     CHAT_NOTES_AS_REFERENCES_KEY,
@@ -141,6 +143,9 @@ class ChatSession:
     title: str = ""
     archived: bool = False
     pinned: bool = False
+    # Set while this copy stands for a stored row that could not be read: the
+    # time up to which it knows that row ("0": not at all). The save joins them.
+    unread: str = ""
 
     def __post_init__(self) -> None:
         # When this copy was read or made; a copy of it keeps it. No field:
@@ -249,9 +254,8 @@ class SessionManager:
     :func:`get_session_manager` so a session created on one transport
     is immediately visible to the other.
 
-    The store is bounded by :data:`MAX_SESSIONS` per tenant. When the limit is
-    exceeded the least-recently-used session for the tenant is evicted from
-    both the in-memory cache and SQLite database.
+    Only the per-tenant cache is bounded. A turn may still hold an evicted
+    chat, so recover that same object before consulting either store.
     """
 
     def __init__(
@@ -287,11 +291,10 @@ class SessionManager:
             self._spool = None
         # Guard OrderedDict + sqlite across threadpool/async (audit M15)
         self._lock = threading.RLock()
-        # Chats the store's limit evicted under ``_lock``, whose runs end once
-        # it is released (``_locked``, ``_end_evicted``): an end of the same
-        # thread may be writing this store, so ending them under the lock froze
-        # every save for the end's wait (review of 974f2ae85, N1).
-        self._evicted: list[tuple[ChatSession | None, str]] = []
+        self._released: weakref.WeakValueDictionary[str, ChatSession] = weakref.WeakValueDictionary()
+        self._busy: set[tuple[str, str]] = set()
+        self._unreadable: tuple[str, str] | None = None  # the row the last read failed on
+        self._next_drain = 0.0
         # A list's database read and prunes: one caller at a time, at most
         # every LIST_REFRESH_SECONDS per tenant (FA-278).
         self._list_refresh_lock = threading.Lock()
@@ -351,6 +354,10 @@ class SessionManager:
             # Cap warm cache: load newest N only (full history still on disk)
             self._load_all_from_db(limit=min(max_sessions, 2000))
             self._drain_spool()
+            for tenant in {s.tenant_id for s in self._sessions.values()}:
+                self._evict_if_needed(tenant)
+            if self._conn is not None:  # opening may wait longer: another Kazma may still be closing
+                self._conn.execute("PRAGMA busy_timeout=1000")
         logger.info(
             "[SessionManager] Loaded %d sessions from %s",
             len(self._sessions),
@@ -450,9 +457,9 @@ class SessionManager:
             return session
         from kazma_ui.session_spool import merge_spooled
 
-        return self._session_from_payload(
-            merge_spooled(dataclasses.asdict(session), spooled)
-        )
+        joined = self._session_from_payload(merge_spooled(dataclasses.asdict(session), spooled))
+        joined.unread = ""
+        return joined
 
     def _spooled_only(self, tenant_id: str, session_id: str) -> ChatSession | None:
         """A session whose every save was refused: it exists only in the spool."""
@@ -473,7 +480,7 @@ class SessionManager:
                 # row that fell outside this load's LIMIT. Read as its own
                 # space's (S4-01): the list's is another's, or nothing's.
                 try:
-                    with statements_of(tenant_id):
+                    with statements_of(tenant_id), self._lock:
                         loaded = self._load_one_from_db(tenant_id, session_id)
                 except Exception as exc:
                     if not is_space_refusal(exc):
@@ -490,6 +497,7 @@ class SessionManager:
         if self._spool is not None:
             try:
                 self._spool.discard(tenant_id, session_id)
+                self._busy.discard((tenant_id, session_id))
             except sqlite3.Error:
                 logger.warning(
                     "[SessionManager] spool discard failed for %s:%s",
@@ -509,14 +517,23 @@ class SessionManager:
         tenant_id = session.tenant_id or OWNER_SPACE_ID
         if self._is_deleted(tenant_id, session.session_id, session.thread_id):
             raise ChatDeleted(session.session_id)
+        queued = bool(self._busy)
         try:
-            self._upsert_db(session)
+            if queued:  # queued saves need not wait out the same writer again
+                self._conn.execute("PRAGMA busy_timeout=0")
+            stored = self._joined(session) if session.unread else session
+            self._upsert_db(stored)
+            if stored is not session:  # only now: a refused save changes nothing
+                self._become(session, stored)
         except Exception as exc:
             if not self._spool_session(session, exc):
                 if is_disk_full(exc):
                     raise ChatDiskFull from exc
                 raise
             return
+        finally:
+            if queued:
+                self._conn.execute("PRAGMA busy_timeout=1000")
         # The session just written carried any spooled rows (every load
         # overlays the spool), so the entry is now redundant.
         spool = self._spool
@@ -530,6 +547,7 @@ class SessionManager:
                 "[SessionManager] spooled session %s written to the primary store",
                 session.session_id,
             )
+        self._retry_spool()
 
     def _spool_session(self, session: ChatSession, exc: BaseException) -> bool:
         spool = self._spool
@@ -564,31 +582,71 @@ class SessionManager:
             exc,
             spool.path,
         )
+        self._report_spooled(tenant_id, session.session_id, exc)
+        return True
+
+    def _report_spooled(self, tenant_id: str, session_id: str, exc: BaseException) -> None:
+        if not self._pg and is_busy(getattr(exc, "sqlite_errorcode", 0)):
+            now = time.monotonic()
+            if not self._busy:
+                self._alert_at = now + 60
+            self._busy.add((tenant_id, session_id))
+            if now < self._alert_at:
+                return
+            self._alert_at = float("inf")
+        else:
+            self._busy.discard((tenant_id, session_id))
         # ops_alerts.alert never raises (AGENTS.md §33).
         from kazma_core.observability.ops_alerts import alert
 
         alert(
             "session.persist_spooled",
             "The database refused a chat save; it is kept in the local spool.",
-            f"session={session.session_id[:12]} error={type(exc).__name__}. "
+            f"session={session_id[:12]} error={type(exc).__name__}. "
             "Nothing is lost: the chat shows it on reload and it is written "
             "to the database once the database accepts it.",
             severity="warning",
         )
-        return True
+
+    def _retry_spool(self) -> None:
+        """Opportunistic only: no extra wait behind the writer, even for many pending saves."""
+        if self._pg or not self._spool or not self._spool.keys():
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            with self._lock:
+                if time.monotonic() < self._next_drain:
+                    return
+                self._next_drain = time.monotonic() + 10
+                self._conn.execute("PRAGMA busy_timeout=0")
+                try:
+                    self._drain_spool()
+                finally:
+                    self._conn.execute("PRAGMA busy_timeout=1000")
 
     def _drain_spool(self) -> None:
-        """Retry every spooled session against the primary store (boot)."""
+        """Retry durable snapshots under the store lock. Never replace a turn's live object."""
         spool = self._spool
         if spool is None:
             return
         for tenant_id, session_id in sorted(spool.keys()):
             try:
                 with statements_of(tenant_id):
-                    session = self._load_one_from_db(tenant_id, session_id)
-                    if session is None:
+                    if (tenant_id, session_id) in self._deleted or tenant_id in self._erased:
+                        self._spool_discard(tenant_id, session_id)
                         continue
-                    self._upsert_db(session)
+                    if self._conn is not None:
+                        self._conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        session = self._load_one_from_primary(tenant_id, session_id, strict=True)
+                        session = session or self._spooled_only(tenant_id, session_id)
+                        if session is None:
+                            continue
+                        self._upsert_db(session)  # commits
+                    finally:
+                        if self._conn is not None:
+                            self._conn.rollback()
             except Exception as exc:
                 logger.warning(
                     "[SessionManager] spooled session %s:%s still refused (%s: %s); "
@@ -598,10 +656,14 @@ class SessionManager:
                     type(exc).__name__,
                     exc,
                 )
+                if not self._pg:
+                    self._report_spooled(tenant_id, session_id, exc)
+                    if is_busy(getattr(exc, "sqlite_errorcode", 0)):
+                        break
                 continue
             self._spool_discard(tenant_id, session_id)
-            key = f"{tenant_id}:{session_id}"
-            self._sessions[key] = session
+            with statements_of(tenant_id):
+                self._refresh_from_db(session_id, tenant_id)
             logger.info(
                 "[SessionManager] spooled session %s:%s written to the primary store",
                 tenant_id,
@@ -669,8 +731,8 @@ class SessionManager:
         )
         if limit is not None and limit > 0:
             sql += f" LIMIT {int(limit)}"
-        cursor = self._conn.execute(sql)
-        rows = cursor.fetchall()
+        with self._lock:
+            rows = self._conn.execute(sql).fetchall()
         for row in rows:
             (tenant_id, session_id, messages_str, created_at, total_cost,
              total_tokens, thread_id, updated_at, title, archived, pinned) = row
@@ -695,63 +757,37 @@ class SessionManager:
         # `self._lock` but this function did NOT, and a `put()` landing inside
         # the swap window saw a plain `dict` and raised
         # `AttributeError: 'dict' object has no attribute 'move_to_end'`.
-        # The reply was then not persisted. The DB read stays OUTSIDE the lock
-        # so a slow query cannot stall writers.
+        # Only SQLite's shared connection needs the lock during the query.
         self._load_all_from_db(limit=limit, target=scratch)
         with self._lock:
             for key, sess in scratch.items():
                 if key in before or key in self._sessions or self._of_before(sess):
                     continue
-                self._sessions[key] = sess
+                if (sess.tenant_id, sess.session_id) not in self._deleted and sess.tenant_id not in self._erased:
+                    self._cached(key, sess)
 
-    @contextlib.contextmanager
-    def _locked(self) -> Iterator[None]:
-        """The store's lock, for a method that may evict: the chats evicted
-        under it are ended once it is released (:meth:`_end_evicted`), never
-        under it."""
-        try:
-            with self._lock:
-                yield
-        finally:
-            self._end_evicted()
+    def _in_memory(self):
+        return itertools.chain(self._sessions.items(), self._released.items())
 
-    def _end_evicted(self) -> None:
-        """End what the chats evicted under the store's lock had running or
-        waiting (``chat_runs_end``), now that it is released; a caller still
-        holding it (a nested call) leaves them to the outermost one."""
-        if self._lock._is_owned():  # type: ignore[attr-defined]  # RLock: held by this thread
-            return
-        with self._lock:
-            evicted, self._evicted = self._evicted, []
-        for held, session_id in evicted:
-            self._chat_went_away(held, session_id, "chat_store_full")
+    def _cached(self, key: str, loaded: ChatSession | None = None) -> ChatSession | None:
+        """Prefer the live chat even when a concurrent list already read a row. Under _lock."""
+        session = self._sessions.get(key) or self._released.pop(key, None) or loaded
+        if session is not None:
+            if key not in self._sessions:
+                self._sessions[key] = session
+                self._evict_if_needed(session.tenant_id)
+            else:
+                self._sessions.move_to_end(key)
+        return session
 
     def _evict_if_needed(self, tenant_id: str) -> None:
-        """Evict the oldest session for this tenant if we exceed max_sessions.
-        What an evicted chat had running or waiting ends with it
-        (``chat_runs_end``), unless another chat is on its thread -- once the
-        store's lock is released (:meth:`_locked`). Under ``_lock``."""
+        """Let the oldest chats of a full cache go. They stay in the store (:class:`SessionManager`)."""
+        if len(self._sessions) <= self._max_sessions:
+            return
         tenant_keys = [key for key in self._sessions.keys() if key.startswith(f"{tenant_id}:")]
         while len(tenant_keys) > self._max_sessions:
             oldest_key = tenant_keys.pop(0)
-            evicted = self._sessions.pop(oldest_key, None)
-            _, session_id = oldest_key.split(":", 1)
-            self._evicted.append((evicted, session_id))
-            if self._pg:
-                from kazma_core.db.pg_helpers import get_pool
-
-                get_pool().execute(
-                    "DELETE FROM kazma_chat_sessions WHERE tenant_id = %s AND session_id = %s",
-                    (tenant_id, session_id),
-                )
-            else:
-                assert self._conn is not None
-                with self._conn:
-                    self._conn.execute(
-                        "DELETE FROM sessions WHERE tenant_id = ? AND session_id = ?",
-                        (tenant_id, session_id),
-                    )
-            self._spool_discard(tenant_id, session_id)
+            self._released[oldest_key] = self._sessions.pop(oldest_key)
 
     # ── DB helpers ──────────────────────────────────────────────────
 
@@ -850,14 +886,33 @@ class SessionManager:
             )
             raise
 
+    def _joined(self, session: ChatSession) -> ChatSession:
+        """An ``unread`` chat together with its stored row. Raises while that
+        row still cannot be read."""
+        from kazma_ui.session_spool import merge_spooled
+
+        row = self._load_one_from_primary(session.tenant_id or OWNER_SPACE_ID, session.session_id, strict=True)
+        # vars, no deep copy: a turn still writes into the messages it added.
+        joined = self._session_from_payload(merge_spooled(vars(row) if row else None, vars(session)))
+        joined.unread, joined.updated_at = "", session.updated_at
+        return joined
+
+    @staticmethod
+    def _become(live: ChatSession, loaded: ChatSession) -> None:
+        for field in dataclasses.fields(loaded):
+            setattr(live, field.name, getattr(loaded, field.name))
+
     # ── core CRUD ──────────────────────────────────────────────────
 
     def _load_one_from_db(self, tenant_id: str, session_id: str) -> ChatSession | None:
         """Load a single session (cache miss path): primary row, else the spool."""
         loaded = self._load_one_from_primary(tenant_id, session_id)
-        if loaded is not None:
-            return loaded
-        return self._spooled_only(tenant_id, session_id)
+        if loaded is None:
+            loaded = self._spooled_only(tenant_id, session_id)
+            if loaded is not None:
+                known = loaded.unread or loaded.updated_at
+                loaded.unread = known if self._unreadable == (tenant_id, session_id) else ""
+        return loaded
 
     def _load_one_from_primary(self, tenant_id: str, session_id: str, *,
                                strict: bool = False) -> ChatSession | None:
@@ -875,6 +930,7 @@ class SessionManager:
                     "FROM kazma_chat_sessions WHERE tenant_id = %s AND session_id = %s",
                     (tenant_id, session_id),
                 )
+                self._unreadable = None
                 if not row:
                     return None
                 return self._session_from_row(
@@ -895,8 +951,10 @@ class SessionManager:
         except Exception as exc:
             if strict or is_space_refusal(exc):
                 raise
+            self._unreadable = (tenant_id, session_id)
             logger.debug("[SessionManager] DB load failed for %s", session_id, exc_info=True)
             return None
+        self._unreadable = None
         if not row:
             return None
         (
@@ -915,16 +973,12 @@ class SessionManager:
             key = f"{tenant_id}:{session_id}"
             if (tenant_id, session_id) in self._deleted:
                 return None  # its row's removal may still be tried again
-            session = self._sessions.get(key)
-            if session is not None:
-                self._sessions.move_to_end(key)
-                return session
-
-            loaded = self._load_one_from_db(tenant_id, session_id)
-            if loaded is not None:
-                self._sessions[f"{loaded.tenant_id}:{loaded.session_id}"] = loaded
-                return loaded
-            return None
+            held = self._cached(key)
+            if held is None:
+                held = self._cached(key, self._load_one_from_db(tenant_id, session_id))
+            elif held.unread and not held.messages:  # an empty page: its row may be readable again
+                self._refresh_from_db(session_id, tenant_id)
+            return held
 
     def get_or_create(
         self,
@@ -948,7 +1002,7 @@ class SessionManager:
 
         Raises :class:`ChatDeleted` for a chat deleted in this process.
         """
-        with self._locked():
+        with self._lock:
             tenant_id = _space()
             if session_id:
                 if self._is_deleted(tenant_id, session_id, thread_id):
@@ -963,7 +1017,8 @@ class SessionManager:
 
             sid = session_id or str(uuid.uuid4())
             key = f"{tenant_id}:{sid}"
-            session = ChatSession(session_id=sid, tenant_id=tenant_id, thread_id=thread_id)
+            session = ChatSession(session_id=sid, tenant_id=tenant_id, thread_id=thread_id,
+                                  unread="0" if self._unreadable == (tenant_id, sid) else "")
             self._sessions[key] = session
             if durable:
                 self._write_durably(session)
@@ -980,8 +1035,7 @@ class SessionManager:
                 continue
             loaded = self._spooled_only(t, sid)
             if loaded is not None and loaded.thread_id == thread_id:
-                self._sessions[f"{t}:{sid}"] = loaded
-                return loaded
+                return self.get(sid)
         return None
 
     def thread_is_exclusive(self, thread_id: str) -> bool:
@@ -993,7 +1047,7 @@ class SessionManager:
         tenant_id = _space()
         with self._lock:
             if any(s.thread_id == thread_id and s.tenant_id != tenant_id
-                   for s in self._sessions.values()):
+                   for _, s in self._in_memory()):
                 return False
             if self._pg:
                 from kazma_core.db.pg_helpers import get_pool
@@ -1024,12 +1078,11 @@ class SessionManager:
             return None
         with self._lock:
             tenant_id = _space()
-            for key, session in self._sessions.items():
+            for key, session in self._in_memory():
                 if key.startswith(f"{tenant_id}:") and session.thread_id == thread_id:
                     if (tenant_id, session.session_id) in self._deleted:
                         continue  # another chat may be on the thread
-                    self._sessions.move_to_end(key)
-                    return session
+                    return self._cached(key)
 
             try:
                 if self._pg:
@@ -1073,8 +1126,7 @@ class SessionManager:
 
             if (tenant_id, loaded.session_id) in self._deleted:
                 return None
-            self._sessions[f"{loaded.tenant_id}:{loaded.session_id}"] = loaded
-            return loaded
+            return self._cached(f"{tenant_id}:{loaded.session_id}", loaded)
 
     # ── Deleted stays deleted ─────────────────────────────────────────
 
@@ -1160,24 +1212,7 @@ class SessionManager:
             for owner, session_id in self._spool.keys() if self._spool is not None else ():
                 if owner == space:
                     self._spool.discard(owner, session_id)
-
-    def _chat_went_away(self, held: ChatSession | None, session_id: str, reason: str) -> None:
-        """What the chat *session_id* (row *held*) had running or waiting
-        ends (``chat_runs_end``): its thread's turn, unless another chat of
-        the bound space is on the thread. Blocking; never raises."""
-        from kazma_core.db.pg_helpers import store_errors
-
-        thread_id = str(getattr(held, "thread_id", "") or session_id)
-        try:
-            if self.another_chat_on(thread_id, session_id):
-                return
-        except (*store_errors(), LookupError):  # the store's own removal stands; what still runs is said
-            logger.warning("[SessionManager] chat %s left the store (%s), but what it ran was not ended",
-                           session_id, reason, exc_info=True)
-            return
-        from kazma_ui.chat_runs_end import chat_went_away
-
-        chat_went_away(thread_id, reason=reason, title=str(getattr(held, "title", "") or ""))
+                    self._busy.discard((owner, session_id))
 
     def space_arrived(self, space: str) -> None:
         """*space* was brought in from its bundle (``spaces_api``): what this
@@ -1201,8 +1236,9 @@ class SessionManager:
 
     def _let_go(self, space: str) -> None:
         """Drop the space's cached chats. The caller holds the lock."""
-        for key in [k for k in self._sessions if k.startswith(f"{space}:")]:
-            del self._sessions[key]
+        for cache in (self._sessions, self._released):
+            for key in [k for k in cache if k.startswith(f"{space}:")]:
+                cache.pop(key, None)
         self._list_refreshed_at.pop(space, None)
 
     def store_card_notes_as_references(self) -> tuple[str, dict[str, int]]:
@@ -1231,7 +1267,7 @@ class SessionManager:
     def _put(self, session: ChatSession) -> None:
         """:meth:`put`, for a caller that says whether it was saved: raises
         :class:`ChatDeleted` when it is not written."""
-        with self._locked():
+        with self._lock:
             tenant_id = session.tenant_id or _space()
             session.tenant_id = tenant_id
             if self._is_deleted(tenant_id, session.session_id, session.thread_id) or self._of_before(session):
@@ -1243,30 +1279,34 @@ class SessionManager:
                 session.title = session.auto_title()
 
             key = f"{tenant_id}:{session.session_id}"
+            self._released.pop(key, None)
             self._sessions[key] = session
             # LRU: mark as most-recently-used.
             self._sessions.move_to_end(key)
             self._write_durably(session)
             self._evict_if_needed(tenant_id)
 
-    def _refresh_from_db(self, session_id: str) -> None:
+    def _refresh_from_db(self, session_id: str, tenant_id: str | None = None) -> None:
         """Force-reload a session from the database, bypassing the in-memory cache.
 
         For gw-* platform sessions (Telegram/Discord/Slack), the gateway
         writes directly to Postgres (bypassing this process's in-memory
         cache). The cache can be stale — missing the latest assistant
-        response. This method reloads from DB and replaces the cached entry
+        response. This method updates the live object from a newer row
         so the Web UI always shows current data.
 
         Safe to call even if the session doesn't exist in the DB yet.
         """
         with self._lock:
-            tenant_id = _space()
+            tenant_id = tenant_id or _space()
             loaded = self._load_one_from_db(tenant_id, session_id)
             if loaded is not None:
                 key = f"{loaded.tenant_id}:{loaded.session_id}"
-                self._sessions[key] = loaded
-                self._sessions.move_to_end(key)
+                live = self._cached(key, loaded)
+                # Never under a turn that is changing the chat: its own save follows.
+                if (live is not None and not loaded.unread and (live.unread or loaded.updated_at > live.updated_at)
+                        and not self._mutation(session_id).locked()):
+                    self._become(live, loaded)
 
     @contextlib.contextmanager
     def transact(self, session_id: str, *, sending: bool = False) -> Iterator[ChatSession]:
@@ -1346,7 +1386,7 @@ class SessionManager:
         the chat before (and the move does not happen) or is refused (the
         chat is deleted): never lost, never in both. The title, pin and
         archive are the chat's own at this moment."""
-        with self._mutation(session_id), self._mutation(to.session_id), self._locked():
+        with self._mutation(session_id), self._mutation(to.session_id), self._lock:
             current = self.get(session_id)
             if current is None or current.messages != messages:
                 return False
@@ -1433,7 +1473,7 @@ class SessionManager:
         tenant_id = _space()
         with self._lock:
             ids = {str(sid) for sid, _, _ in self._thread_rows(tenant_id, thread_id)}
-            ids.update(s.session_id for s in self._sessions.values()
+            ids.update(s.session_id for _, s in self._in_memory()
                        if (s.tenant_id or OWNER_SPACE_ID) == tenant_id
                        and thread_id in (s.thread_id, s.session_id))
             for owner, sid in self._spool.keys() if self._spool is not None else ():
@@ -1462,7 +1502,7 @@ class SessionManager:
                     and (tenant_id, sid) not in self._deleted)
 
         with self._lock:
-            if any(another(s.session_id, s.thread_id, s.archived) for s in self._sessions.values()
+            if any(another(s.session_id, s.thread_id, s.archived) for _, s in self._in_memory()
                    if (s.tenant_id or OWNER_SPACE_ID) == tenant_id):
                 return True
             rows = self._thread_rows(tenant_id, thread_id)
@@ -1485,6 +1525,7 @@ class SessionManager:
         """Take a session's row out of the cache, the store and the spool."""
         with self._lock:
             self._sessions.pop(f"{tenant_id}:{session_id}", None)
+            self._released.pop(f"{tenant_id}:{session_id}", None)
 
             if self._pg:
                 from kazma_core.db.pg_helpers import get_pool
@@ -1604,12 +1645,12 @@ class SessionManager:
         # The lock only for the copy: filtering and sorting 200 sessions
         # under it made every concurrent list wait for the others (FA-278).
         with self._lock:
-            held = list(self._sessions.items())
+            held = dict(self._in_memory())
         with self._deleted_lock:
             deleted = set(self._deleted)
         sessions: list[ChatSession] = []
         seen_sids: set[str] = set()
-        for key, sess in held:
+        for key, sess in held.items():
             if sess.session_id in seen_sids:
                 continue
             if not key.startswith(f"{tenant_id}:") or (tenant_id, sess.session_id) in deleted:
@@ -1650,6 +1691,7 @@ class SessionManager:
             last = self._list_refreshed_at.get(tenant_id)
             if last is not None and time.monotonic() - last < LIST_REFRESH_SECONDS:
                 return
+            self._retry_spool()
             if prune:
                 try:
                     self.prune_empty_web_sessions()
@@ -1720,12 +1762,12 @@ class SessionManager:
         WebSocket session-list / message-history endpoints see it. Raises
         :class:`ChatDeleted` for a chat deleted in this process.
         """
-        with self._locked():
+        with self._lock:
             tenant_id = _space()
             key = f"{tenant_id}:{session_id}"
             if self._is_deleted(tenant_id, session_id, str(data.get("thread_id") or "")):
                 raise ChatDeleted(session_id)
-            session = self._sessions.get(key)
+            session = self.get(session_id)
             if session is None:
                 session = ChatSession(session_id=session_id, tenant_id=tenant_id)
                 self._sessions[key] = session
@@ -1765,12 +1807,8 @@ class SessionManager:
                     (tenant_id,),
                 )
 
-        keys_to_remove = [
-            key for key in self._sessions.keys()
-            if key.startswith(f"{tenant_id}:")
-        ]
-        for key in keys_to_remove:
-            self._sessions.pop(key, None)
+        with self._lock:
+            self._let_go(tenant_id)
         if self._spool is not None:
             for t, sid in self._spool.keys():
                 if t == tenant_id:

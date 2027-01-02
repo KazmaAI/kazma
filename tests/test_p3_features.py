@@ -138,7 +138,8 @@ def test_session_manager_lru_eviction_bounded_per_tenant(tmp_path):
 
     # Verify alpha evicted its oldest session (sess-a-1), but kept sess-a-2 and sess-a-3
     with tenant_context("tenant-alpha"):
-        assert mgr.get("sess-a-1") is None
+        assert list(mgr._sessions.values()) == [s2, s3, s4, s5]
+        assert mgr.get("sess-a-1") is s1
         assert mgr.get("sess-a-2") is not None
         assert mgr.get("sess-a-3") is not None
 

@@ -112,6 +112,14 @@ class _MCPClient(httpx.AsyncClient):
 #: guarantees the process goes away.
 _TERMINATE_GRACE_SECONDS = 2.0
 _LOST_CONNECTION = (httpx.NetworkError, httpx.RemoteProtocolError)
+#: No connection was made, so the server got nothing.
+_NOT_REACHED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+def _time_limits(seconds: float) -> httpx.Timeout:
+    """A connection that can't be made ends before the whole call does: then it is known that nothing was sent."""
+    return httpx.Timeout(seconds, connect=seconds * 0.9, pool=seconds * 0.9)
+
 
 _active_mcp_manager: AsyncMCPManager | None = None
 
@@ -1856,7 +1864,13 @@ class AsyncMCPManager:
         try:
             params: dict[str, Any] = {"name": raw_tool_name, "arguments": arguments if arguments is not None else {}}
 
-            result = await self._send(handle, "tools/call", params)
+            try:
+                result = await self._send(handle, "tools/call", params)
+            except (MCPBridgeError, httpx.HTTPError) as exc:
+                if not any(isinstance(e, _NOT_REACHED) for e in (exc, exc.__cause__)):
+                    raise
+                logger.warning("[MCP] '%s' can't be reached: %s", server_name, await self._failure(handle, exc))
+                raise _NotSent("it can't be reached") from None
 
             duration_ms = (time.monotonic() - start) * 1000
 
@@ -2268,7 +2282,7 @@ class AsyncMCPManager:
         http = _MCPClient(
             base_url=url,
             headers=headers,
-            timeout=timeout,
+            timeout=_time_limits(timeout),
             verify=shared_ssl_context(),
         )
 
@@ -2611,7 +2625,7 @@ class AsyncMCPManager:
         http = _MCPClient(
             base_url=url,
             headers=headers,
-            timeout=timeout,
+            timeout=_time_limits(timeout),
             verify=shared_ssl_context(),
         )
 
