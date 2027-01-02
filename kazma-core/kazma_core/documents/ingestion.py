@@ -3273,12 +3273,11 @@ class DocumentIngestionService:
         self, *, dry_run: bool = False, actor_id: str | None = None
     ) -> dict[str, Any]:
         """Preview without writes, or run and audit one garbage-collection pass."""
-        if not dry_run:
-            self._require_writes_enabled()
+        if dry_run:
+            return self.gc.collect(dry_run=True).to_dict()
+        self._require_writes_enabled()
         report = self.gc.collect(dry_run=dry_run)
         data = report.to_dict()
-        if dry_run:
-            return data
         # Audit under a system tenant so operator GC actions are recorded.
         with install_statements("the garbage collection's audit row, of no space"):
             self.audit.record(

@@ -281,12 +281,12 @@ class DocumentGarbageCollector:
                     if key not in current or (current[key] != key[2] and r["state"] != "ready"
                                               and datetime.fromisoformat(str(r["updated_at"])) < soon):
                         candidates.add(key[:2])
-            plan = (item for key in sorted(candidates) for item in self._units(
-                run, catalog, queues, reservations, key, cfg, now, postgres and not dry_run))
-            gone = dict(islice(plan, cfg.gc_max_deletions_per_run))
-            if dry_run or not gone:
-                return gone
-            guard = local and run(local, "SELECT sql FROM sqlite_master WHERE name='document_job_events_no_delete'").fetchone()
+            plan = islice((item for key in sorted(candidates) for item in self._units(
+                run, catalog, queues, reservations, key, cfg, now, postgres and not dry_run)), cfg.gc_max_deletions_per_run)
+            if dry_run:
+                return dict(plan)
+            gone = dict(plan)
+            guard = gone and local and run(local, "SELECT sql FROM sqlite_master WHERE name='document_job_events_no_delete'").fetchone()
             if guard:
                 local.execute("DROP TRIGGER document_job_events_no_delete")
             for tenant, document, version in gone:

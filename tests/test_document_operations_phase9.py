@@ -651,7 +651,6 @@ def test_retention_expires_only_finished_documents(tmp_path, monkeypatch, backen
 
     def rows():
         return [(t, tuple(dict(r).values())) for c, names in tables for t in names.split() for r in c.execute(f"SELECT * FROM {t}")]
-
     before = rows()
     pool.sql_log.clear()
     with sqlite3.connect(cfg.storage_root / "documents.db") as writer:
