@@ -28,6 +28,8 @@ import logging
 import sqlite3
 from typing import Any
 
+from kazma_core.safety.card_notes import deny_only as _deny_only
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -68,14 +70,6 @@ async def _gate_row(gate_id: str) -> Any | None:
         return None
 
 
-def _deny_only(card: dict[str, Any]) -> bool:
-    """Whether *card* can only be denied: by its note, or by its calls, for one asked by an earlier Kazma. Blocking."""
-    from kazma_core.safety.card_notes import text_missing
-    from kazma_core.security.approval_args import covered_notes
-
-    return text_missing(card) or bool(covered_notes(card))
-
-
 async def gate_not_pending(thread_id: str, gate_id: str, *,
                            live: tuple[str, dict[str, Any]] | None = None, approved: bool = False) -> str:
     """Report recorded decisions. A live answer also needs positive proof of identity."""
@@ -105,7 +99,7 @@ async def gate_not_pending(thread_id: str, gate_id: str, *,
     if state == "pending" and live is not None:
         if not _matches(row, thread_id, *live):
             return "different"
-        if approved and (row.text_missing() or await asyncio.to_thread(_deny_only, live[1])):
+        if approved and (await asyncio.to_thread(_deny_only, live[1]) or row.text_missing()):
             return "text_missing"
     return "" if state == "pending" else (state or "")
 

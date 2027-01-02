@@ -918,6 +918,9 @@ class InProcessWorker(SwarmWorker):
                             "is_error": True,
                         }
                     else:
+                        from kazma_core.agent.tool_registry import typed_tool_arguments
+
+                        tc.arguments = typed_tool_arguments(tool_registry, tc.name, tc.arguments)
                         tc_args_str = _json.dumps(tc.arguments, sort_keys=True)
                         tc_key = f"{tc.name}:{tc_args_str}"
 

@@ -67,6 +67,7 @@
     if (el) { el.textContent = visible ? i18n(key) : ''; el.style.display = visible ? 'block' : 'none'; }
   }
   function readResults(url, field) {
+    if (field === 'sessions') url += '&cards=true';
     return fetch(url, { credentials: 'same-origin' }).then(function (r) {
       if (!r.ok) throw new Error('Unavailable');
       return r.json();
@@ -156,6 +157,9 @@
     if (_delegatedBound) return;
     _delegatedBound = true;
     _delegatedListeners = new AbortController();
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) page.load();
+    }, { signal: _delegatedListeners.signal });
     document.addEventListener('click', function (e) {
       var actEl = e.target.closest('[data-act]');
       if (!actEl) return;
@@ -220,7 +224,7 @@
     init: function () {
       left = false;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-      this.load();
+      if (!document.hidden) this.load();
       // Skip the poll while the tab is hidden (matches memory_console.js).
       pollTimer = setInterval(function() {
         if (!document.hidden) page.load();
@@ -494,16 +498,16 @@
     },
 
     searchArchived: function (e) {
-      var q = (e.target.value || '').toLowerCase();
+      var q = window.kazmaSearchFold(e.target.value);
       var filtered = q ? archivedTasks.filter(function (t) {
-        return (t.prompt || '').toLowerCase().indexOf(q) !== -1;
+        return window.kazmaSearchFold(t.prompt).indexOf(q) !== -1;
       }) : archivedTasks;
       renderArchivedList(filtered);
     },
 
     search: function (e) {
-      var q = (e.target.value || '').toLowerCase();
-      function matches(t) { return (t.prompt || '').toLowerCase().indexOf(q) !== -1; }
+      var q = window.kazmaSearchFold(e.target.value);
+      function matches(t) { return window.kazmaSearchFold(t.prompt).indexOf(q) !== -1; }
       renderList(q ? allTasks.filter(matches) : allTasks, q ? searchTasks.filter(matches) : searchTasks);
     },
 

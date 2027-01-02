@@ -283,6 +283,33 @@ test("negative control: the shipped scripts published them and called setIsThink
 
 const MEMORY = read("static/js/memory_console.js");
 
+for (const [script, route] of [
+  ["memory_console", "/api/memory/v2/quality"], ["memory_console", "/api/memory/v2/graph"],
+  ["research", "/api/research/sessions?limit=30&kind=research"], ["runs_panel", "/api/runs"],
+]) test(route + " rests while hidden, wakes once and stops on leave", () => {
+  const { window, document, ctx, run, fetched } = makeEnv({ pageElements: true });
+  document.createElement = anything;
+  const timers = new Set();
+  ctx.setInterval = fn => timers.add(fn) && fn;
+  ctx.clearInterval = fn => timers.delete(fn);
+  window.kazmaGetJson = async url => { fetched.push(url); return null; };
+  const calls = () => fetched.filter(url => url === route || url.startsWith(route + (route.includes("?") ? "&" : "?")));
+  function show(visible) { document.hidden = !visible; document.dispatch("visibilitychange"); }
+  show(false);
+  run(read("static/js/" + script + ".js"));
+  timers.forEach(fn => fn());
+  assert.equal(calls().length, 0);
+  show(true);
+  assert.equal(calls().length, 1);
+  if (script === "research") assert.match(calls()[0], /cards=true/);
+  show(false);
+  timers.forEach(fn => fn());
+  leavePage(window);
+  show(true);
+  timers.forEach(fn => fn());
+  assert.equal(calls().length, 1);
+});
+
 test("the Memory page leaves no poller behind", () => {
   const env = twoVisits(MEMORY, { pageElements: true });
   assert.equal(env.count().intervals, 0);

@@ -50,6 +50,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from kazma_core.memory.local_sharing import open_reader, sharing_closed
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -376,6 +377,20 @@ class _Reader:
         self._legacy: frozenset[str] = frozenset()
         self._forgotten_ids: set[str] | None = None
 
+    @functools.cached_property
+    def _local(self) -> tuple[set[str], set[str]]:
+        from contextlib import closing
+
+        from kazma_core.db.sqlite_session import connect_read_only
+        from kazma_core.memory.forget import _EPISODE_TURN_UID
+        from kazma_core.paths import primary_memory_db
+
+        # Only keys, including those of copies. Both chat readers use the same cut.
+        with closing(open_reader(primary_memory_db(), connect=connect_read_only)) as conn:
+            rows = conn.execute(f"SELECT session_id, {_EPISODE_TURN_UID} FROM main.episodes "
+                                "WHERE tenant_id=? AND local_model!=''", (self.tenant_id,)).fetchall()
+        return {r[0] for r in rows}, {r[1] for r in rows if r[1]}
+
     def hit(self, row: dict[str, Any]) -> dict[str, Any] | None:
         try:
             return self._hit(row)
@@ -396,7 +411,10 @@ class _Reader:
         found = self._read(title, stored)
         if found is None:
             return None
-        kept, items, readable = self.readable(row, stored)
+        visible = self.readable(row, stored)
+        if visible is None:
+            return None
+        kept, items, readable = visible
         if not items:
             return None
         score = int(row.get("score") or 0)
@@ -475,7 +493,7 @@ class _Reader:
         at = next((in_text[t] for t in self.terms if t in in_text), -1)
         return matched, _snippet(text, at), _window(text, at)
 
-    def readable(self, row: dict[str, Any], stored: str) -> tuple[str, list[dict[str, Any]], str]:
+    def readable(self, row: dict[str, Any], stored: str) -> tuple[str, list[dict[str, Any]], str] | None:
         """The searchable text, readable rows and safe name for either chat reader."""
         title = str(row.get("title") or "")
         session, thread = str(row.get("session_id") or ""), str(row.get("thread_id") or "")
@@ -485,6 +503,14 @@ class _Reader:
         if not isinstance(raw, list):
             raise ValueError("Invalid chat messages")
         items = [m for m in raw if isinstance(m, dict) and m.get("role")]
+        if sharing_closed():
+            from kazma_core.agent.turn_identity import uid_of
+            from kazma_core.memory.chat_history import checkpoint_models
+
+            chats, uids = self._local
+            if session in chats or thread in chats or any(uid_of(m) in uids for m in items) or any(
+                    checkpoint_models(thread or session).values()):
+                return None
         if len(items) != len(raw):
             kept = json.dumps(items, ensure_ascii=False)
         restricted |= self._any_forgotten and fork
@@ -616,7 +642,7 @@ def _stamped_in_memory(tenant_id: str, sessions: list[str], turns: Mapping[int, 
     if not path.is_file():
         return False
     try:
-        conn = connect_read_only(path)
+        conn = open_reader(path, connect=connect_read_only)
         try:
             rows = conn.execute(
                 f"SELECT turn_number, user_text, assistant_text, CASE WHEN {STAMPED_SQL} THEN 1 ELSE 0 END "  # nosec B608 - '?' placeholders and a constant only

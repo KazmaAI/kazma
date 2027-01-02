@@ -35,6 +35,8 @@
     ['\u0624', '\u0648'],
     ['\u0649\u0626\u06cc', '\u064a']
   ];
+  var SPACE = /[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+  var SPACES = new RegExp(SPACE.source + '+', 'g');
   var AS = {};
   SPELLINGS.forEach(function (row) {
     row[0].split('').forEach(function (ch) { AS[ch] = row[1]; });
@@ -43,7 +45,8 @@
   function once(text) {
     return text.normalize('NFKC').replace(MARKS, '').replace(DROPPED, '')
       .replace(/[\u0600-\u06ff]/g, function (ch) { return AS[ch] || ch; })
-      .replace(/[^\S\ufeff]+/g, ' ').replace(/^ | $/g, '').toLowerCase();
+      .replace(SPACES, ' ')
+      .replace(/^ | $/g, '').toLowerCase().replace(/ß/g, 'ss').replace(/ς/g, 'σ');
   }
 
   window.kazmaSearchFold = function (value) {
@@ -54,5 +57,29 @@
       folded = again;
     }
     return folded;
+  };
+  // A folded offset is not an offset into the displayed title. Track
+  // graphemes so even a mark at the end stays with its letter.
+  var segments = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
+  window.kazmaSearchRange = function (text, query) {
+    var folded = window.kazmaSearchFold(text);
+    var start = folded.indexOf(query);
+    if (start < 0) return null;
+    var end = start + query.length;
+    if (folded === text || /^[\x20-\x7e]+$/.test(text) && text.length === folded.length) return [start, end];
+    if (!segments) return text.length === folded.length ? [start, end] : null;
+    var offset = 0, left, space = false;
+    for (var part of segments.segment(text)) {
+      var word = window.kazmaSearchFold(part.segment);
+      if (!word) {
+        if (offset && SPACE.test(part.segment)) space = true;
+        continue;
+      }
+      offset += (space ? 1 : 0) + word.length;
+      space = false;
+      if (offset > start && left === undefined) left = part.index;
+      if (offset >= end) return [left, part.index + part.segment.length];
+    }
+    return null;
   };
 })();

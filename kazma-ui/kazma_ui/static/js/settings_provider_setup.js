@@ -60,10 +60,10 @@
 
         /** The catalog's rows for *query*, by group, empty groups left out. */
         groups(catalog, order, query) {
-            var q = String(query || "").trim().toLowerCase();
+            var q = window.kazmaSearchFold(query);
             var rows = (catalog || []).filter(function (r) {
                 if (!q) return true;
-                return (r.name + " " + r.id + " " + (r.base_url || "")).toLowerCase().indexOf(q) !== -1;
+                return window.kazmaSearchFold(r.name + " " + r.id + " " + (r.base_url || "")).indexOf(q) !== -1;
             });
             return (order || []).map(function (id) {
                 return { id: id, rows: rows.filter(function (r) { return (r.group || "api") === id; }) };
@@ -829,8 +829,8 @@
             },
 
             setupShownFiltered() {
-                const q = this.setup.shownQuery.trim().toLowerCase();
-                return this.setupShownList().filter(m => !q || m.toLowerCase().indexOf(q) !== -1).slice(0, 200);
+                const q = window.kazmaSearchFold(this.setup.shownQuery);
+                return this.setupShownList().filter(m => !q || window.kazmaSearchFold(m).indexOf(q) !== -1).slice(0, 200);
             },
 
             setupChosenModels() {

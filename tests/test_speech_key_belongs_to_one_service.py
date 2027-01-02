@@ -237,11 +237,11 @@ async def test_the_nvidia_key_goes_to_the_address_it_was_typed_for(services, for
     store = get_config_store()
     kept = backup_text(store)
     assert form("nvidia", LATER, other) == SHOWN
-    restore(kept, store)  # the first address again, with the key typed for the other one
-    assert store.get("voice.stt_base_url") == ADDRESS + "/" and form() == ""
+    assert "voice.stt_base_url" in restore(kept, store)["plan"]["refused"]
+    assert store.get("voice.stt_base_url") == other and form() == SHOWN
     await voice_helpers.transcribe_audio(AUDIO)
     keys = [key for _address, key in _asked(services)]
-    assert keys == [f"Bearer {TYPED}", "Bearer demo-key-of-nvidia", "Bearer demo-key-of-nvidia"]
+    assert keys == [f"Bearer {TYPED}", "Bearer demo-key-of-nvidia", f"Bearer {LATER}"] and _asked(services)[-1][0] == other + "/audio/transcriptions"
 
 
 async def test_the_next_service_is_asked_with_the_key_saved_for_it(services, form, monkeypatch) -> None:  # noqa: F811

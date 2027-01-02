@@ -44,7 +44,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
 
-from kazma_core.memory import fact_days, outside_source
+from kazma_core.memory import fact_days, local_sharing, outside_source
 from kazma_core.memory.episode_text import (
     display_at,
     display_parts,
@@ -439,6 +439,7 @@ def _normalised_once(fn: Callable[..., RecallResult]) -> Callable[..., RecallRes
 
 
 @_normalised_once
+@local_sharing.borrowed_reader
 def recall(
     query: str,
     *,
@@ -1387,6 +1388,7 @@ def _recall(
     try:
         from kazma_core.memory.state_backend import is_state_primary
 
+        local_only = local_only or local_sharing.sharing_closed()
         if not local_only and is_state_primary():
             return _recall_postgres_primary(
                 query,
@@ -1536,7 +1538,7 @@ def _connect_existing(path: str) -> sqlite3.Connection | None:
         target.stat()
     except FileNotFoundError:
         return None
-    return sqlite3.connect(
+    return local_sharing.open_reader(
         f"{target.resolve().as_uri()}?mode=rw", uri=True, check_same_thread=False
     )
 
@@ -5110,7 +5112,7 @@ def flush_access_bumps(conn: sqlite3.Connection, *, busy_ms: int | None = None) 
                 for start in range(0, len(ids), 500):
                     part = ids[start:start + 500]
                     conn.execute(
-                        f"UPDATE {table} SET access_count = COALESCE(access_count, 0) + ?, "  # nosec B608 - a table of a closed pair, '?' marks only
+                        f"UPDATE main.{table} SET access_count = COALESCE(access_count, 0) + ?, "  # nosec B608 - a table of a closed pair, '?' marks only
                         f"last_accessed = MAX(COALESCE(last_accessed, 0), ?) WHERE id IN ({','.join('?' * len(part))})",
                         (n, last, *part),
                     )

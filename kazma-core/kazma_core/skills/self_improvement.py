@@ -26,6 +26,7 @@ from typing import Any
 
 from kazma_core.config_store import get_config_store
 from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, read_turn
+from kazma_core.memory.local_sharing import sharing_closed
 from kazma_core.observability.llm_ledger import ledgered_chat
 
 __all__ = [
@@ -772,7 +773,7 @@ def worker_lessons(worker_name: str, *, space: str | None = None) -> list[str]:
     with _agent_evo_lock:
         data = _load_agent_evolution(space)
     entry = (data.get("agents") or {}).get(_worker_soul_id(worker_name)) or {}
-    return _lessons(str(entry.get("soul") or ""))[1]
+    return _prompt_lessons(entry)[1]
 
 
 def soul_space(space: str | None = None) -> str:
@@ -1144,6 +1145,15 @@ def self_improvement_enabled() -> bool:
     return raw not in ("0", "false", "no", "off", "disabled")
 
 
+def _prompt_lessons(entry: dict[str, Any]) -> tuple[str, list[str]]:
+    base, lessons = _lessons(str(entry.get("soul") or ""))
+    if sharing_closed():
+        marked = {str(h.get("delta")) for h in entry.get("history") or [] if isinstance(h, dict)
+                  and any(s.get("local_model") for s in _sources(h))}
+        lessons = [text for text in lessons if text not in marked]
+    return base, lessons
+
+
 def _agent_evolution_block(agent_id: str = _DEFAULT_AGENT_ID, *, space: str | None = None) -> str:
     """Return the cumulative [SelfImprovement] Soul block for the main agent.
 
@@ -1167,7 +1177,7 @@ def _agent_evolution_block(agent_id: str = _DEFAULT_AGENT_ID, *, space: str | No
         entry = (data.get("agents") or {}).get(agent_id) or {}
         # Read through the parser: a Soul written before 2026-11 carries the
         # template lines and runs of blank lines (FA-212).
-        return _render(*_lessons(str(entry.get("soul") or ""))).strip()
+        return _render(*_prompt_lessons(entry)).strip()
 
 
 def without_baked_soul(prompt: str) -> str:
@@ -1548,7 +1558,7 @@ def _held_lessons(agent_id: str, space: str | None, snapshot: dict | None = None
     entry = (data.get("agents") or {}).get(agent_id) or {}
     if snapshot is not None:
         snapshot.update(entry)
-    return _lessons(str(entry.get("soul") or ""))[1]
+    return _prompt_lessons(entry)[1]
 
 
 async def analyze_and_apply_chat_turn(
@@ -1606,6 +1616,8 @@ async def analyze_and_apply_chat_turn(
     delta = analysis.get("delta") or ""
     replaced = analysis.get("replaces") or (_lesson_of(delta) if _lesson_of(delta) in lessons else None)
     prior = _contributors(snapshot, replaced, _lesson_of(delta))
+    if local_model:
+        source = {**(source or {}), "local_model": local_model}
     ok = await asyncio.to_thread(apply_agent_mutation, agent_id, delta, source=source, space=space,
                                  replaces=replaced, question=user_message, prior=prior)
     analysis["applied"] = ok

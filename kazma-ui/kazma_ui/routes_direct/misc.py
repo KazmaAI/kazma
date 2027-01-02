@@ -211,7 +211,7 @@ def _with_forget_examples(items: list[Any], session: str = "") -> list[Any]:
     examples could not be read gets none: its card was not delivered whole
     (the recheck's Low). Blocking (the memory database)."""
     from kazma_core.memory.forget_by_text import render_examples
-    from kazma_core.safety.card_notes import is_forget_note
+    from kazma_core.safety.card_notes import is_forget_note, read_card
 
     from kazma_ui.forget_receipt import issue_receipt
 
@@ -228,12 +228,12 @@ def _with_forget_examples(items: list[Any], session: str = "") -> list[Any]:
         unread = space is None
         for note in notes:
             if space is not None and is_forget_note(note):
-                try:
-                    note = {**note, "examples": render_examples(note, tenant_id=space)}
-                except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                examples = read_card(render_examples, note, tenant_id=space)
+                if examples is None:
                     unread = True
-                    logger.warning("[HITL] a forget by text's examples could not be read: no receipt",
-                                   exc_info=True)
+                    shown.append({"code": "text_missing"})
+                else:
+                    note = {**note, "examples": examples}
             shown.append(note)
         receipt = "" if unread else issue_receipt(str(item.get("thread_id") or ""), shown, session)
         out.append({**item, "card_notes": shown, **({"forget_receipt": receipt} if receipt else {})})

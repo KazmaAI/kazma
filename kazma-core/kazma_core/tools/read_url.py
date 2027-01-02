@@ -1337,11 +1337,12 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
         return _failed_exception(exc, final_url)
 
     is_html = not _ct or "html" in _ct.lower()
-    page_data = ''
+    page_data = page_title = ''
     if is_html:
         trace = active_trace.get()
         parsed = await parse_document(html, final_url, profile='knowledge' if trace and trace.profile == 'knowledge' else 'generic')
         text, links, links_complete = parsed['text'], parsed['links'], parsed['links_complete']
+        page_title = parsed.get('title', '')
         if not trace or trace.profile == 'generic':  # a library and its walk over the links read the page only
             page_data = parsed.get('page_data', '')
     else:
@@ -1399,7 +1400,10 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             "Local recovery did not yield readable content. "
             "Hosted services require explicit acquisition policy permission." + hint)
 
-    return _succeeded(text, quality="thin" if thin else "usable")
+    result = _succeeded(text, quality="thin" if thin else "usable")
+    if page_title:
+        result.meta = {**result.meta, "title": page_title}
+    return result
 
 
 async def read_url(
@@ -1441,13 +1445,15 @@ async def read_url(
             message = f"Error: {_page_label(url)}\n{reason}\n{_RETRY_ADVICE}"
         return message + "\n" + result.notice()
     full = result.text
+    title = result.meta.get("title", "")
+    prefix = f"Title: {title}\n" if title and full.lstrip("# \n").partition("\n")[0].strip() != title else ""
     window = _slice_window(full, offset=int(offset or 0), max_chars=max_chars)
     # Fenced as untrusted (audit F-09). A fetched page is the single largest
     # source of attacker-controlled text in the system, and it used to reach
     # the model raw — despite the README claiming all retrieved context is
     # fenced. The window header stays outside the fence so paging metadata is
     # still readable as our own output.
-    return result.notice() + "\n" + fence_untrusted(window, source=f"web:{result.final_url or url}")
+    return result.notice() + "\n" + fence_untrusted(prefix + window, source=f"web:{result.final_url or url}")
 
 
 def _workspace_root() -> Path:

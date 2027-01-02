@@ -197,12 +197,12 @@ def test_named_lists_merge_by_name_and_keep_their_keys(store) -> None:
         {"name": "local", "base_url": "http://127.0.0.1:1234", "api_key": ""},
     ], category="providers")
     out = _restore(store, backup)
-    assert out["plan"]["lists"]["providers.list"] == {"added": [], "updated": ["deepseek", "zai"]}
+    assert out["plan"]["lists"]["providers.list"] == {"added": [], "updated": ["deepseek"]}
     by_name = {p["name"]: p for p in store._stored_raw("providers.list")}
     assert by_name["deepseek"]["base_url"] == "https://api.deepseek.com"
     assert by_name["deepseek"]["api_key"] == "vault://cfg:providers.list.deepseek.api_key"  # came back
-    assert "api_key" not in by_name["zai"]  # its key stays with the address it was saved for
-    assert by_name["zai"]["base_url"] == "https://old.z.example"
+    assert "providers.list:zai" in out["plan"]["refused"]
+    assert by_name["zai"] == {"name": "zai", "base_url": "https://z.example", "api_key": "vault://cfg:providers.list.zai.api_key"}
     assert "local" in by_name, "a provider added since the backup stays"
 
 
