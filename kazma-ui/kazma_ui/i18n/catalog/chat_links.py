@@ -4,6 +4,10 @@ Discord, Slack and WhatsApp accounts, linked to their Kazma account."""
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "chat_links.outage_cut": {
+        "en": "Kazma stopped while working on “{message}”, sent during the outage. If you got no reply, please send it again.",
+        "ar": "توقفت كاظمه أثناء معالجة رسالتك «{message}» التي أرسلتها أثناء الانقطاع. إن لم يصلك رد، فأرسلها مرة أخرى.",
+    },
     "chat_links.outage_text": {
         "en": "Kazma’s database is unavailable. I kept only the text. Please send the file again when the database is back.",
         "ar": "قاعدة بيانات كاظمه غير متاحة. حفظت النص فقط. أرسل الملف مرة أخرى عند عودة قاعدة البيانات.",

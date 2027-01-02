@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import closing, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -22,6 +23,7 @@ from kazma_core import config_store
 from kazma_core.config_availability import ConfigStoreUnavailableError, wait_for_settings_store
 from kazma_core.settings_snapshot import SettingsReadOnly, load_snapshot, write_snapshot
 from kazma_gateway import chat_adapters, gateway
+from kazma_gateway.adapters import downloads
 from kazma_ui import read_only_mode as rom
 
 
@@ -189,6 +191,7 @@ async def _no_gateway(snapshot, state):
 
 
 async def test_each_chat_is_told_once_and_its_messages_are_kept_then_answered(tmp_path, monkeypatch):
+    monkeypatch.setattr(rom, "time", SimpleNamespace(time=lambda: 102.0))
     monkeypatch.setattr(rom, "_inbox_path", lambda: str(tmp_path / "chat_inbox.db"))
     msg = SimpleNamespace(platform="telegram", sender_id="telegram:42", text="مرحبا",
                           context_metadata={"chat_id": 42}, timestamp=100.0)
@@ -197,16 +200,12 @@ async def test_each_chat_is_told_once_and_its_messages_are_kept_then_answered(tm
     assert rom.keep(SimpleNamespace(**{**msg.__dict__, "sender_id": "telegram:7"}), 1.0) is True
     assert "رسالتك محفوظة" in rom._notice("مرحبا") and "kept" in rom._notice("hello")
 
-    handed = []
-
-    async def accept(incoming):
-        handed.append((incoming.sender_id, incoming.text, incoming.context_metadata))
-
     live = gateway.GatewayManager()
-    live.on_message(accept)
+    live.on_message(accept := AsyncMock())
     assert await rom.drain_inbox(live) == 3
     while not live.queue.empty():
         await live._handler(live.queue.get_nowait())
+    handed = [(m.sender_id, m.text, m.context_metadata) for (m,), _ in accept.await_args_list]
     assert [h[1] for h in handed] == ["مرحبا", "hello again", "مرحبا"], "in the order received"
     assert handed[0][2] == {"chat_id": 42}
     assert await rom.drain_inbox(gateway.GatewayManager()) == 0, "each handed once"
@@ -321,12 +320,9 @@ async def offline(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("app", ["telegram", "whatsapp", "slack"])
 async def test_only_the_reference_survives(offline, app, monkeypatch):
-    receive, _ = offline
     key = "whatsapp_media_id" if app == "whatsapp" else "file_id"
     file = gateway.Attachment("file", "text/plain", "a.txt", b"old", meta={key: "ref"})
-    await receive(gateway.IncomingMessage(app, app + ":1", "read", [file]))
-    from kazma_gateway.adapters import downloads
-
+    await offline[0](gateway.IncomingMessage(app, app + ":1", "read", [file]))
     monkeypatch.setattr(downloads, "public_attachment_download", AsyncMock(return_value=b"fresh"))
     info = {"ok": True, "file": {"url_private": "https://files.slack.com/a"}}
     adapter = SimpleNamespace(name=app, _download_media_file=AsyncMock(return_value=b"fresh"),
@@ -349,21 +345,24 @@ async def test_no_reusable_id_means_resend(offline, text, again):
     assert again in send.call_args.args[0].text
 
 
-async def test_restart_before_acceptance_and_redelivery(offline):
-    receive, _ = offline
-    msg = gateway.IncomingMessage("telegram", "telegram:1", "keep", context_metadata={"chat_id": 1, "message_id": 2})
-    await receive(msg)
+@pytest.mark.parametrize("replace", [False, True])
+async def test_restart_before_acceptance_and_redelivery(offline, replace, tmp_path):
+    msg = gateway.IncomingMessage("telegram", "telegram:1", "canary" * 2000, context_metadata={"chat_id": 1, "message_id": 2})
+    await offline[0](msg)
     first = gateway.GatewayManager()
-    first.on_message(AsyncMock(side_effect=OSError()))
+    first.on_message(AsyncMock(return_value=False, side_effect=None if replace else OSError()))
     assert await rom.drain_inbox(first) == 1
-    with pytest.raises(OSError):
+    with nullcontext() if replace else pytest.raises(OSError):
         await first._handler(first.queue.get_nowait())
     second = gateway.GatewayManager()
     second.on_message(answer := AsyncMock())
     assert await rom.drain_inbox(second) == 1
+    if replace:
+        second.on_message(answer := AsyncMock())
     await second._handler(second.queue.get_nowait())
+    assert b"canary" not in (tmp_path / "held.db").read_bytes()
     await second._handler(msg)
-    await receive(msg)
+    await offline[0](msg)
     assert await rom.drain_inbox(gateway.GatewayManager()) == 0
     answer.assert_awaited_once()
 
@@ -374,3 +373,44 @@ async def test_only_confirmed_notice_counts(offline):
     for text in ("one", "two", "three"):
         await receive(gateway.IncomingMessage("telegram", "telegram:1", text))
         assert send.await_count == (1 if text == "one" else 2)
+
+
+def _rows():
+    with closing(rom._inbox()) as conn:
+        return conn.execute("SELECT state, text, context, delivery, place FROM inbox ORDER BY id").fetchall()
+
+
+@pytest.mark.parametrize("cut", [False, True])
+@pytest.mark.parametrize("word,again", [("invoice", "send it again"), ("الفاتورة", "مرة أخرى")])
+async def test_cut_work_is_only_notified_and_waiting_work_replays(offline, word, again, cut):
+    meta = {"chat_id": 42, "message_id": 7}
+    text = (word + " password=hideme " + word * 10)[:60] + "outside"
+    await offline[0](gateway.IncomingMessage("telegram", "telegram:1", text, context_metadata=meta))
+    await offline[0](gateway.IncomingMessage("telegram", "telegram:1", "waiting"))
+    live = gateway.GatewayManager()
+    live.on_message(AsyncMock(side_effect=asyncio.CancelledError))
+    assert await rom.drain_inbox(live) == 2
+    with pytest.raises(asyncio.CancelledError):
+        await live._handler(live.queue.get_nowait())
+    assert [r[:2] for r in _rows()] == [("begun", text), ("kept", "waiting")]
+    taken = asyncio.CancelledError if cut else gateway.SendResult.sent("telegram:1")
+    send = AsyncMock(side_effect=[gateway.SendResult.refused("offline"), taken])
+    for start in range(3):
+        live = gateway.GatewayManager()
+        live.send_result = send
+        live.on_message(answer := AsyncMock())
+        with pytest.raises(asyncio.CancelledError) if cut and start == 1 else nullcontext():
+            assert await rom.drain_inbox(live) == int(start == 0)
+        if start == 0:
+            await live._handler(live.queue.get_nowait())
+            assert answer.call_args.args[0].text == "waiting" and _rows()[0][0] == "begun"
+    notice = send.call_args.args[0]
+    assert send.await_count == 2 and not notice.durable and notice.context_metadata == meta and notice.target_id == "telegram:1"
+    assert word in notice.text and again in notice.text and "hideme" not in notice.text and "outside" not in notice.text
+    assert all(r[:3] == ("handed", "", "{}") and word not in str(r) for r in _rows())
+
+
+async def test_week_old_inbox_expires_even_without_a_handoff(offline):
+    with closing(rom._inbox()) as conn:
+        conn.executemany("INSERT INTO inbox(state,received) VALUES (?,1)", [("kept",), ("begun",), ("handed",)])
+    assert await rom.drain_inbox(gateway.GatewayManager()) == 0 and not _rows()

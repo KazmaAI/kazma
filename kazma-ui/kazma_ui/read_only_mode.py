@@ -34,6 +34,7 @@ import logging
 import os
 import sqlite3
 import time
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 # Module level: FastAPI resolves the routes' string annotations here.
@@ -95,6 +96,7 @@ def _inbox():
 
     conn = sqlite3.connect(_inbox_path(), timeout=10, isolation_level=None)
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA secure_delete=ON")
     conn.execute("CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, "
                  "sender_id TEXT, text TEXT, context TEXT, received REAL, outage REAL, told INTEGER, "
                  "state TEXT DEFAULT 'kept')")
@@ -179,49 +181,69 @@ def keep(msg: Any, outage: float) -> bool:
 
 
 async def drain_inbox(gateway: Any) -> int:
-    """Queue in order. Only completion of the registered handler releases a row."""
-    from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage
+    """Queue untouched messages in order. Only turn_resume may resume interrupted work."""
+    from kazma_core.errors import redact_secrets
+    from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage, send_once
 
     def rows() -> list[tuple]:
         if not os.path.exists(_inbox_path()):
             return []
         conn = _inbox()
         try:
+            conn.execute("DELETE FROM inbox WHERE received <= ?", (time.time() - 7 * 86400,))
             return conn.execute("SELECT id, platform, sender_id, text, context, received, delivery, state "
                                 "FROM inbox ORDER BY id").fetchall()
         finally:
             conn.close()
 
-    def handed(row_id: int) -> None:
-        # Handed on: the text is the chat's now; the row keeps no copy, and
-        # rows a week old go.
-        conn = _inbox()
-        try:
-            conn.execute("UPDATE inbox SET state = 'handed', text = '', context = '{}' WHERE id = ?", (row_id,))
-            conn.execute("DELETE FROM inbox WHERE state = 'handed' AND received < ?", (time.time() - 7 * 86400,))
-        finally:
-            conn.close()
+    def update(sql: str, row_id: int) -> int:
+        with closing(_inbox()) as conn:
+            return conn.execute(sql, (row_id,)).rowcount
 
+    handed = "UPDATE inbox SET state = 'handed', text = '', context = '{}' WHERE id = ?"
     batch = await asyncio.to_thread(rows)
-    handler = getattr(gateway, "_handler", None)
     known = {key for *_, key, state in batch if key}
     pending: dict[str, int] = {}
 
     async def dispatch(incoming: Any) -> None:
         row = pending.pop(incoming.correlation_id, None)
-        if row is None and _delivery_key(incoming) in known:
-            return  # the app redelivered an inbox message
-        if await handler(incoming) is not False and row is not None:
-            await asyncio.to_thread(handed, row)
+        if row is None:
+            return None if known and _delivery_key(incoming) in known else await gateway.registered_handler(incoming)
+        if not await asyncio.to_thread(update, "UPDATE inbox SET state='begun' WHERE id=? AND state='kept'", row):
+            return
+        finish = "UPDATE inbox SET state='kept' WHERE id=?"
+        try:
+            if await gateway.registered_handler(incoming) is not False:
+                finish = handed
+        except asyncio.CancelledError:
+            finish = None
+            raise
+        finally:
+            if finish:
+                await asyncio.to_thread(update, finish, row)
 
-    if batch and handler:
-        gateway.on_message(dispatch)
+    if batch and hasattr(gateway, "registered_handler"):
+        gateway.inbox_dispatch = dispatch
+        asyncio.get_running_loop().call_later(7 * 86400, setattr, gateway, "inbox_dispatch", None)
     count = 0
     for row_id, platform, sender, text, context, received, key, state in batch:
-        if state != "kept":
+        if state == "handed":
             continue
         meta = json.loads(context or "{}")
         refs = meta.pop("_kept_files", [])
+        if state == "begun":
+            # Reserve before sending. Only a definite refusal permits a second attempt.
+            preview = os.path.commonprefix([redact_secrets(text), redact_secrets(text[:60])])[:60]
+            notice = _notice(text, "chat_links.outage_cut").format(message=preview)
+            if await asyncio.to_thread(update, "UPDATE inbox SET told=3 WHERE id=? AND told IS NOT 3", row_id):
+                result = await send_once(gateway, OutboundMessage(sender, notice, context_metadata=meta))
+                if result.outcome != "sent":
+                    logger.warning("[read-only] interruption notice delivery %s", result.outcome)
+                if result.outcome == "not_sent":
+                    await asyncio.to_thread(update, "UPDATE inbox SET told=0 WHERE id=?", row_id)
+                    continue
+            await asyncio.to_thread(update, handed, row_id)
+            continue
         msg = IncomingMessage(platform, sender, text, context_metadata=meta, timestamp=received)
         for ref in refs:
             data = await _download(gateway.adapter_named(platform), ref["meta"])
@@ -402,8 +424,6 @@ async def _start_gateway(snapshot: SnapshotSettings, state: dict[str, Any]) -> A
     gateway = GatewayManager()
 
     def settle(place: str, kind: int, outcome: str) -> None:
-        from contextlib import closing
-
         with closing(_inbox()) as conn:
             conn.execute("UPDATE inbox SET told = ? WHERE place = ? AND outage = ? AND told = ?",
                          (kind if outcome == "sent" else 0, place, state["since"], -kind))

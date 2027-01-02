@@ -781,7 +781,8 @@ class GatewayManager:
             maxsize=max_queue_size,
         )
         self._shutdown = asyncio.Event()
-        self._handler: MessageHandler | None = None
+        self.registered_handler: MessageHandler | None = None
+        self.inbox_dispatch: MessageHandler | None = None
         self._consumer_task: asyncio.Task[None] | None = None
         # Strong refs to per-message handler tasks (concurrent dispatch) so
         # CPython can't GC them mid-turn, and stop() can drain them.
@@ -892,7 +893,11 @@ class GatewayManager:
 
     def on_message(self, handler: MessageHandler) -> None:
         """Register the Brain's message handler."""
-        self._handler = handler
+        self.registered_handler = handler
+
+    @property
+    def _handler(self) -> MessageHandler | None:
+        return (self.inbox_dispatch or self.registered_handler) if self.registered_handler else None
 
     async def start(self) -> None:
         """Start all adapters and the consumer loop."""
