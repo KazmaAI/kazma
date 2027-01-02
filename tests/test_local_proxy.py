@@ -12,6 +12,7 @@ import pytest
 
 from kazma_core.llm_provider import LLMConfig, LLMProvider
 from kazma_core.memory.embedder import OpenAICompatibleEmbedder
+from kazma_core.security.peer_integrity import open_server
 from kazma_core.voice.tts import _nvidia_tts_provider
 from tests.test_proxy_gets_the_checked_address import _Site
 
@@ -46,3 +47,29 @@ async def test_proxy(monkeypatch, source):
             assert (len(origin.got), len(proxy.got)) == ((3, 0) if host in local else (0, 3)), host
             origin.got.clear()
             proxy.got.clear()
+
+
+class _Elsewhere(_Site):
+    """Sends every request on to the address in its name."""
+
+    async def _serve(self, reader, writer) -> None:
+        self.got.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(f"HTTP/1.1 302 Found\r\nLocation: {self.name}\r\nContent-Length: 0\r\n\r\n".encode())
+        await writer.drain()
+        writer.close()
+
+
+async def test_a_proxys_sign_in_stays_with_the_proxy(monkeypatch):
+    for key in list(os.environ):
+        if key.lower().endswith("_proxy"):
+            monkeypatch.delenv(key)
+    async with _Site("here") as origin, _Elsewhere(f"http://127.0.0.1:{origin.port}/") as proxy:
+        monkeypatch.setenv("http_proxy", f"http://me:word@127.0.0.1:{proxy.port}")
+
+        def read() -> bytes:
+            with open_server(urllib.request.Request("http://192.168.1.5/"), timeout=10) as answer:
+                return answer.read()
+
+        assert await asyncio.to_thread(read) == b"here"
+    assert b"proxy-authorization" in proxy.got[0].lower()
+    assert b"proxy-authorization" not in origin.got[0].lower()

@@ -481,3 +481,19 @@ def test_a_state_file_it_cannot_use_never_keeps_kazma_down(pc, tmp_path, state):
     assert len(pc.kazma) == 1 and pc.kazma[0].born < 1000 + 2 * MIN and pc.kazma[0].how == "stopped"
     assert json.loads((tmp_path / "guard.state.json").read_text(encoding="utf-8"))["child_pid"] == 0
     assert not pc.pages, pc.pages
+
+
+@pytest.mark.parametrize("half", [None, "def open_server(", "x = 1\n"], ids=["missing", "cut off", "without it"])
+def test_the_guard_asks_while_an_update_replaces_its_opener(monkeypatch, tmp_path, half):
+    opener = tmp_path / "kazma-core/kazma_core/security/peer_integrity.py"
+    opener.parent.mkdir(parents=True)
+    monkeypatch.setattr(guard, "REPO_ROOT", tmp_path)
+    guard._peer_opener.cache_clear()
+    try:
+        if half is not None:
+            opener.write_text(half, encoding="utf-8")
+        assert guard._server_opener() is urllib.request.urlopen
+        opener.write_text("def open_server():\n    pass\n", encoding="utf-8")
+        assert guard._server_opener().__name__ == "open_server"
+    finally:
+        guard._peer_opener.cache_clear()
