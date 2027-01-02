@@ -5508,8 +5508,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Already as in the backup: {count}",
     },
     "settings.restore_nothing_deleted": {
-        "ar": "لا يُحذف شيء، ويمكنك التراجع عن هذه الاستعادة لاحقًا.",
-        "en": "Nothing is deleted, and you can undo this restore afterwards.",
+        "ar": "لا يُحذف شيء. يمكنك التراجع عن آخر استعادة فقط.",
+        "en": "Nothing is deleted. You can undo only the last restore.",
     },
     "settings.restore_restart_title": {
         "ar": "إعادة تشغيل كاظمه الآن؟",
@@ -5530,6 +5530,74 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.restore_confirm": {
         "ar": "استعادة",
         "en": "Restore",
+    },
+    "settings.restore_with_ticked": {
+        "ar": "مع الإعدادات التي تحددها أدناه:",
+        "en": "With the settings you tick below:",
+    },
+    "settings.restore_waiting_intro": {
+        "ar": "هذه إعدادات تقرّر أمورًا مهمة، فينتظر كل منها موافقتك: {count}. حدّد ما تريد استعادته، ثم اختر «استعادة الإعدادات المحددة».",
+        "en": "These settings decide something, so each waits for your yes: {count}. Tick what you want back, then choose \"Restore the ticked settings\".",
+    },
+    "settings.restore_group_where": {
+        "ar": "إلى أين تذهب المفاتيح والرسائل",
+        "en": "Where keys and messages go",
+    },
+    "settings.restore_group_programs": {
+        "ar": "البرامج",
+        "en": "Programs",
+    },
+    "settings.restore_group_who": {
+        "ar": "من يحق له استخدام كاظمه",
+        "en": "Who may use Kazma",
+    },
+    "settings.restore_group_safety": {
+        "ar": "الموافقات والحدود والأمان",
+        "en": "Approvals, limits and safety",
+    },
+    "settings.restore_group_all": {
+        "ar": "كل إعدادات هذه المجموعة",
+        "en": "All settings of this group",
+    },
+    "settings.restore_value_now": {
+        "ar": "الآن:",
+        "en": "Now:",
+    },
+    "settings.restore_value_then": {
+        "ar": "بعد الاستعادة:",
+        "en": "After the restore:",
+    },
+    "settings.restore_value_none": {
+        "ar": "غير محدد",
+        "en": "not set",
+    },
+    "settings.restore_together": {
+        "ar": "يُستعاد معه أيضًا: {names}",
+        "en": "Comes back together with: {names}",
+    },
+    "settings.restore_ticked": {
+        "ar": "استعادة الإعدادات المحددة",
+        "en": "Restore the ticked settings",
+    },
+    "settings.restore_ticked_title": {
+        "ar": "هل تستعيد هذه الإعدادات أيضًا؟",
+        "en": "Restore these settings too?",
+    },
+    "settings.restore_ticked_message": {
+        "ar": "تقرّر هذه الإعدادات إلى أين تذهب المفاتيح والرسائل، وما الذي يعمل، وكم قد يكلّف، ومن يحق له استخدام كاظمه، وما الذي يُوافَق عليه. لا توافق إلا إذا كنت تعرف مصدر هذا الملف.",
+        "en": "They decide where keys and messages go, what runs, what it may cost, who may use Kazma or what is approved. Say yes only if you know where this file comes from.",
+    },
+    "settings.restore_none_ticked": {
+        "ar": "لم يُحدَّد شيء.",
+        "en": "Nothing is ticked.",
+    },
+    "settings.restore_still_waiting": {
+        "ar": "بانتظار موافقتك: {count}",
+        "en": "Waiting for your yes: {count}",
+    },
+    "settings.restore_messages": {
+        "ar": "ستذهب رسائلك إلى {host} ({name}).",
+        "en": "Your messages will go to {host} ({name}).",
     },
     "settings.restore_done": {
         "ar": "الإعدادات المستعادة: {count}",
