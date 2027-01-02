@@ -1533,7 +1533,7 @@ def register_memory_tools(registry: Any) -> None:
         # Returns its results even when empty: an empty result is a real
         # "no memories match", not a signal to consult a legacy store.
         try:
-            from kazma_core.memory.recall import recall as v2_recall
+            from kazma_core.memory.recall import _CUT, recall as v2_recall
             from kazma_core.safety.hitl import get_current_tenant_id
             from kazma_core.spaces.scope import bound_asker
 
@@ -1572,6 +1572,13 @@ def register_memory_tools(registry: Any) -> None:
                     f"لم يُعرض {omitted} من النتائج، ويعرض memory_list كل الحقائق والمحادثات.",
                 ) if omitted else "",
             ) if note)
+            if result.degraded == _CUT:
+                note = in_their_language(
+                    query, "Memory search ran out of time and was incomplete.",
+                    "انتهت مهلة البحث في الذاكرة قبل اكتماله.",
+                )
+                note = f"{note} {mirror}".rstrip()
+                return (note + "\n" + body, False) if body else (note, True)
             if result.degraded:
                 # Not "nothing remembered": a search that could not look by
                 # meaning says so (Memory audit M16).
