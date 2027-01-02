@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from kazma_core.config_store import ConfigStore
-from kazma_core.settings_restore import backup_text, restore
+from tests._restore_all import backup_text, restore
 
 
 @pytest.mark.parametrize(

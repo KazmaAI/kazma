@@ -41,7 +41,7 @@ def test_first_start_and_later_yaml(machine, tmp_path):
 @pytest.mark.parametrize("source", ["settings_rows.json", "config.yaml", "restore"])
 def test_new_servers_ask_once(machine, tmp_path, source):
     from kazma_core.migration import importer
-    from kazma_core.settings_restore import restore
+    from tests._restore_all import restore
 
     store, _ = machine
     fp = command_key._stored_shape(ARG)

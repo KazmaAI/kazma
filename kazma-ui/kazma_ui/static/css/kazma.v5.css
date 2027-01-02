@@ -994,6 +994,11 @@ body.login-page .login-card .form-input { margin-block-end: var(--sp-3); }
 .confirmation-layer .modal-sm .modal-footer { padding: var(--sp-4); }
 .confirmation-layer .confirm-message { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
 .confirmation-layer .modal-footer { flex-wrap: wrap; gap: var(--sp-2); }
+.restore-waiting { margin-block-start: var(--sp-4); display: grid; gap: var(--sp-3); overflow-wrap: anywhere; }
+.restore-waiting bdi { white-space: pre-wrap; }
+.restore-waiting fieldset { min-inline-size: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-3); }
+.restore-waiting ul { margin: 0 0 var(--sp-2); padding-inline-start: var(--sp-6); list-style: none; font-size: .9rem; }
+.restore-waiting .modal-checkbox { min-block-size: 44px; align-items: center; }
 
 @media (max-width: 820px) {
   #settings-root .settings-subtabs-row { align-items: center; }

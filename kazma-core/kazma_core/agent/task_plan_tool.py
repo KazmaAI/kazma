@@ -400,7 +400,10 @@ def _act_done(store: Any, led: TaskLedger, *, step_id: str, call_id: str, output
             )
         target.pending_claim = {"kind": "synthesis", "output": out_text[:4000]}
     else:
-        if not cid:
+        from kazma_core.agent.task_check import read_attachment
+        from kazma_core.tools.export_session import get_current_session_messages
+
+        if not cid and not read_attachment(target, get_current_session_messages()):
             raise RefusedBeforeEffect(
                 f"Error: {target.kind} step '{target.id}' requires 'call_id' for action='done'"
             )

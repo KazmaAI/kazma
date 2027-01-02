@@ -57,7 +57,7 @@ from kazma_ui.models import (
     ShortcutUpdate,
     VoiceSettingsUpdate,
 )
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import server_client
 from kazma_ui.json_body import InvalidJsonBody, check_switches, invalid_json_response, read_json
 
 if TYPE_CHECKING:
@@ -2161,6 +2161,7 @@ class SettingsRouterBuilder:
             request: Request,
             dry_run: bool = Query(False),
             sections: str = Query(""),
+            yes: list[str] | None = Query(None),
             expect: str = Query(""),
         ) -> Any:
             """Preview (``dry_run=true``) or apply a restore of the settings
@@ -2171,7 +2172,8 @@ class SettingsRouterBuilder:
             where its reference opens in this vault; Kazma's own state and
             credentials are never written; nothing is deleted. ``expect`` is
             the preview's ``digest``: a plan that changed since is refused with
-            409 and nothing is written."""
+            409 and nothing is written. For waiting settings repeat ``yes``
+            for the selected names and pass ``waiting_digest`` as ``expect``."""
             text = await _read_backup_body(request)
             if is_volatile_store(config_store):
                 raise HTTPException(status_code=503, detail=_VOLATILE_SETTINGS)
@@ -2179,7 +2181,7 @@ class SettingsRouterBuilder:
             try:
                 result = await asyncio.to_thread(
                     _get_sm().restore_backup, text,
-                    dry_run=dry_run, sections=wanted, expect=expect,
+                    dry_run=dry_run, sections=wanted, expect=expect, yes=yes,
                 )
             except NotABackup as exc:
                 raise HTTPException(status_code=400, detail=validation_error(exc)) from None
@@ -2391,7 +2393,6 @@ class SettingsRouterBuilder:
         @router.post("/api/settings/test-model")
         async def api_test_model(req: ModelTestRequest) -> dict[str, Any]:
             """Test a model connection by sending a simple request."""
-            import httpx
             from kazma_core.provider_check import failure_sentence
 
             try:
@@ -2427,7 +2428,7 @@ class SettingsRouterBuilder:
                     "messages": [{"role": "user", "content": "Say 'ok' in one word."}],
                     "max_tokens": 10,
                 }
-                async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
+                async with server_client(req.base_url, timeout=15.0) as client:
                     resp = await client.post(
                         f"{req.base_url}/chat/completions",
                         json=payload,

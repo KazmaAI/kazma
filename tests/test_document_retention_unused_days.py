@@ -60,7 +60,7 @@ def test_an_older_kazma_yaml_is_ignored(tmp_path):
 
 
 def test_a_settings_backup_with_them_still_restores_the_rest():
-    from kazma_core.settings_restore import restore
+    from tests._restore_all import restore
 
     text = (
         "kazma_settings_backup: 1\nsettings:\n"

@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from kazma_core import settings_restore as sr
+from tests._restore_all import restore
 from tests.test_settings_restore import store  # noqa: F401 -- the settings store fixture
 
 HERE, THERE = "https://api.here.example/v1", "https://api.there.example/v1"
@@ -17,7 +18,7 @@ ZAI, DOCS = "vault://cfg:providers.list.zai.api_key", "vault://cfg:mcp.servers.d
 
 def _restore(cs, settings: dict, opens: bool | None = True, **kw) -> dict:
     """*opens*: whether the vault holds every key, or none; None asks the test's own vault."""
-    return sr.restore(yaml.safe_dump({sr.BACKUP_MARKER: 1, "settings": settings}), cs,
+    return restore(yaml.safe_dump({sr.BACKUP_MARKER: 1, "settings": settings}), cs,
                       vault_has=None if opens is None else lambda _n: opens, **kw)["plan"]
 
 

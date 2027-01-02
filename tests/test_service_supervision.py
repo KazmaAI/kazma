@@ -68,7 +68,7 @@ def _patch_urlopen(monkeypatch, result):
             raise result
         return result
 
-    monkeypatch.setattr(guard.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(guard, "_server_opener", lambda: fake)
 
 
 def test_ready_status_is_healthy(monkeypatch):

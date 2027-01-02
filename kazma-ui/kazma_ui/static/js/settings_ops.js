@@ -2327,12 +2327,12 @@
             await this.restoreSettings(await file.text(), { source: file.name });
         },
 
-        _restoreNames(names, max) {
-            const limit = max || 8;
-            const shown = _iso(names.slice(0, limit).join(', '));
-            return names.length > limit
-                ? shown + ' ' + _t('settings.restore_and_more', '… and {count} more', { count: names.length - limit })
-                : shown;
+        _restoreNames(names) {
+            return names.map(_iso).join(', ');
+        },
+
+        _restoreMessages(plan) {
+            return (plan.messages || []).map(({ host, name }) => _t('settings.restore_messages', 'Your messages will go to {host} ({name}).', { host: _iso(host), name: _iso(name) }));
         },
 
         _restoreLeftOut(plan) {
@@ -2349,7 +2349,7 @@
 
         // Show names, counts and destinations with credentials masked.
         _restorePreviewText(plan, source) {
-            const lines = [];
+            const lines = this._restoreMessages(plan);
             const fmt = window.KazmaFormat;
             const made = plan.backup || {};
             if (source) lines.push(_t('settings.restore_from', 'From: {source}', { source: _iso(source) }));
@@ -2363,7 +2363,10 @@
             }
             lines.push('');
             lines.push(_t('settings.restore_will_change', 'Settings that will change: {count}', { count: plan.changed.length }));
-            lines.push('  ' + this._restoreNames(plan.changed));
+            if (plan.changed.length) lines.push('  ' + this._restoreNames(plan.changed));
+            // A list or a key always belongs to a setting that waits for its tick.
+            const ticks = plan.waiting?.length && (Object.keys(plan.lists || {}).length || plan.keys_restored.length || plan.keys_to_reenter.length);
+            if (ticks) lines.push('', _t('settings.restore_with_ticked', 'With the settings you tick below:'));
             Object.entries(plan.lists || {}).forEach(([list, d]) => {
                 if (d.added && d.added.length) lines.push(_t('settings.restore_list_added', 'Back in {list}: {names}', { list: _iso(list), names: _iso(d.added.join(', ')) }));
                 if (d.updated && d.updated.length) lines.push(_t('settings.restore_list_updated', 'Updated in {list}: {names}', { list: _iso(list), names: _iso(d.updated.join(', ')) }));
@@ -2382,8 +2385,71 @@
             lines.push(...this._restoreLeftOut(plan));
             if (plan.unchanged) lines.push(_t('settings.restore_unchanged', 'Already as in the backup: {count}', { count: plan.unchanged }));
             lines.push('');
-            lines.push(_t('settings.restore_nothing_deleted', 'Nothing is deleted, and you can undo this restore afterwards.'));
+            lines.push(_t('settings.restore_nothing_deleted', 'Nothing is deleted. You can undo only the last restore.'));
             return lines.join('\n');
+        },
+
+        // The settings that decide something, each with its value now and after the restore, unticked but for
+        // what the person had *ticked* before they went back from the second dialog.
+        _restoreWaitingHtml(plan, ticked = []) {
+            const e = window.escapeHtml;
+            const tick = (attr, value, label) => `<label class="modal-checkbox"><input type="checkbox" ${attr}="${e(value)}"${ticked.includes(value) ? ' checked' : ''}><span>${label}</span></label>`;
+            const said = (key, en, value) => `<div><span>${e(_t(key, en))}</span> ${value
+                ? `<bdi dir="auto" translate="no">${e(value)}</bdi>` : `<em>${e(_t('settings.restore_value_none', 'not set'))}</em>`}</div>`;
+            const groups = {
+                where: _t('settings.restore_group_where', 'Where keys and messages go'),
+                programs: _t('settings.restore_group_programs', 'Programs'),
+                who: _t('settings.restore_group_who', 'Who may use Kazma'),
+                safety: _t('settings.restore_group_safety', 'Approvals, limits and safety'),
+            };
+            return '<section class="restore-waiting"><p>' + e(_t('settings.restore_waiting_intro', 'These settings decide something, so each waits for your yes: {count}. Tick what you want back, then choose "Restore the ticked settings".', { count: plan.waiting?.length })) + '</p>'
+                + Object.entries(groups).map(([id, name]) => {
+                    const mine = plan.waiting.filter((one) => one.group === id);
+                    if (!mine.length) return '';
+                    const all = plan.new_computer ? tick('data-restore-group', id, e(_t('settings.restore_group_all', 'All settings of this group'))) : '';
+                    return `<fieldset><legend>${e(name)}</legend>${all}${mine.map((one) => tick('data-restore-key', one.key, `<bdi dir="ltr" translate="no">${e(one.name || one.key)}</bdi>`)
+                        + '<ul>' + one.changes.map((c) => '<li>' + (c.at === (one.name || one.key) ? '' : `<bdi dir="ltr" translate="no">${e(c.at)}</bdi>`)
+                            + said('settings.restore_value_now', 'Now:', c.old) + said('settings.restore_value_then', 'After the restore:', c.new) + '</li>').join('')
+                        + (one.with?.length ? '<li>' + e(_t('settings.restore_together', 'Comes back together with: {names}', { names: this._restoreNames(one.with) })) + '</li>' : '') + '</ul>').join('')}</fieldset>`;
+                }).join('') + '</section>';
+        },
+
+        // The waiting settings ticked in the open preview, with what comes back together with them (a key and its
+        // address). A group's own tick stands for all of it.
+        _restoreTicked(plan) {
+            const on = (attr) => Array.from(document.querySelectorAll(`.restore-waiting input[${attr}]:checked`), (box) => box.getAttribute(attr));
+            const keys = on('data-restore-key');
+            const groups = on('data-restore-group');
+            const ticked = plan.waiting.filter((one) => keys.includes(one.key) || groups.includes(one.group));
+            return plan.waiting.filter((one) => ticked.includes(one) || ticked.some((other) => other.with?.includes(one.key)));
+        },
+
+        // Resolves null (closed), 'harmless' (the main button) or the ticked settings.
+        _askRestore(plan, source, ticked) {
+            const title = _t('settings.restore_preview_title', 'Restore settings?');
+            const message = this._restorePreviewText(plan, source);
+            const confirmText = _t('settings.restore_confirm', 'Restore');
+            if (!plan.waiting?.length) return window.kazmaConfirm({ title, message, confirmText }).then((ok) => (ok ? 'harmless' : null));
+            const modal = Alpine.store('modal');
+            return new Promise((resolve) => {
+                const answer = (value) => () => { modal._onClose = null; resolve(value()); };
+                const actions = [
+                    { label: _t('common.cancel', 'Cancel'), variant: 'btn-outline', handler: answer(() => null) },
+                    { label: _t('settings.restore_ticked', 'Restore the ticked settings'), variant: 'btn-outline', handler: answer(() => this._restoreTicked(plan)) },
+                ];
+                if (plan.changed.length) actions.push({ label: confirmText, variant: 'btn-primary', handler: answer(() => 'harmless') });
+                modal.show({ title, size: 'lg', actions, onClose: () => resolve(null), body: `<p class="confirm-message">${window.escapeHtml(message)}</p>` + this._restoreWaitingHtml(plan, ticked) });
+            });
+        },
+
+        // The second yes: names exactly what was ticked.
+        _confirmTicked(plan, ticked) {
+            const lines = ticked.flatMap((one) => one.changes.map((c) => _iso(c.at) + ': ' + _iso(c.new || _t('settings.restore_value_none', 'not set'))));
+            return window.kazmaConfirm({
+                title: _t('settings.restore_ticked_title', 'Restore these settings too?'),
+                message: [...this._restoreMessages(plan), _t('settings.restore_ticked_message', 'They decide where keys and messages go, what runs, what it may cost, who may use Kazma or what is approved. Say yes only if you know where this file comes from.'), '', ...lines].join('\n'),
+                confirmText: _t('settings.restore_ticked', 'Restore the ticked settings'),
+            });
         },
 
         async _offerRestartAfterRestore() {
@@ -2397,14 +2463,17 @@
 
         // Preview, confirm, write: the server writes exactly the plan the
         // owner confirmed (its digest), or answers 409 with the plan as it is
-        // now, which is shown again.
+        // now, which is shown again. What waits for a yes of its own is asked
+        // for until the preview is closed or nothing waits.
         async restoreSettings(text, opts = {}) {
             if (!text || !String(text).trim()) {
                 showToast(_t('settings.paste_or_upload', 'Paste or upload config data'), 'error');
                 return;
             }
             const url = (params) => {
-                const q = new URLSearchParams(params);
+                const { yes = [], ...rest } = params;
+                const q = new URLSearchParams(rest);
+                yes.forEach((key) => q.append('yes', key));
                 if (opts.sections && opts.sections.length) q.set('sections', opts.sections.join(','));
                 return '/api/settings/system/restore?' + q.toString();
             };
@@ -2416,31 +2485,42 @@
             this.restoring = true;
             try {
                 let plan = (await post({ dry_run: 'true' })).plan;
-                for (let shown = 0; shown < 3; shown++) {
-                    if (!plan.changed.length) {
+                let restart = false;
+                let kept = [];
+                for (;;) {
+                    if (!plan.changed.length && !plan.waiting?.length) {
                         const lines = this._restoreLeftOut(plan);
                         if (!lines.length) lines.push(_t('settings.restore_nothing_to_do', 'Your settings already match this backup; nothing to restore.'));
                         await window.kazmaAlert({ title: _t('settings.restore_preview_title', 'Restore settings?'), message: lines.join('\n') });
-                        return;
+                        break;
                     }
-                    const ok = await window.kazmaConfirm({
-                        title: _t('settings.restore_preview_title', 'Restore settings?'),
-                        message: this._restorePreviewText(plan, opts.source),
-                        confirmText: _t('settings.restore_confirm', 'Restore'),
-                    });
-                    if (!ok) return;
+                    const answer = await this._askRestore(plan, opts.source, kept);
+                    if (!answer) break;
+                    const ticked = answer === 'harmless' ? null : answer.map((one) => one.key);
+                    if (ticked && !ticked.length) {
+                        showToast(_t('settings.restore_none_ticked', 'Nothing is ticked.'), 'info');
+                        continue;
+                    }
+                    kept = ticked || [];
+                    if (ticked && !(await this._confirmTicked(plan, answer))) continue;
+                    kept = [];
                     try {
-                        const done = await post({ expect: plan.digest });
-                        showToast(_t('settings.restore_done', 'Settings restored: {count}', { count: done.restored }), 'success');
+                        const done = await post(ticked ? { expect: plan.waiting_digest, yes: ticked } : { expect: plan.digest });
+                        const waiting = done.plan.waiting?.length;
+                        showToast(_t('settings.restore_done', 'Settings restored: {count}', { count: done.restored })
+                            + (waiting ? ' ' + _t('settings.restore_still_waiting', 'Waiting for your yes: {count}', { count: waiting }) : ''), 'success');
+                        restart = restart || done.restart_recommended;
                         await this.loadRestoreUndo();
-                        if (done.restart_recommended) await this._offerRestartAfterRestore();
-                        return;
+                        if (!waiting && !(ticked && plan.changed.length)) break;
+                        plan = (await post({ dry_run: 'true' })).plan;
+                        if (!plan.changed.length && !plan.waiting?.length) break;
                     } catch (e) {
                         if (e.status !== 409 || !e.body || !e.body.plan) throw e;
                         showToast(_t('settings.restore_changed_since', 'Your settings changed since the preview; here is the plan as it is now.'), 'info');
                         plan = e.body.plan;
                     }
                 }
+                if (restart) await this._offerRestartAfterRestore();
             } catch (e) {
                 showToast(_t('settings.restore_failed', 'Restore failed: {error}', { error: e.message }), 'error');
             } finally {

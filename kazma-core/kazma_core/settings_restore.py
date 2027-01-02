@@ -14,7 +14,8 @@ password inside a URL are written as ``****``.
 
 **A restore** (:func:`_plan_restore`, then :func:`_apply_restore`):
 
-- writes the backup's settings, each through the check the Settings page
+- writes only harmless settings directly. Each other change waits for explicit confirmation;
+- checks the backup's settings, each through the check the Settings page
   applies (:mod:`kazma_core.settings_validation`); a value the page would
   refuse is listed, never written;
 - never writes Kazma's running state or a credential;
@@ -80,6 +81,7 @@ from kazma_core.config_store import (
 )
 from kazma_core.security.key_places import ENTRIES, GROUPS, entry_place, group_place
 from kazma_core.security.url_credentials import display_address, mask_url_credentials, same_address, url_has_credentials
+from kazma_core.settings_shown import plain, spelled
 from kazma_core.settings_names import FREE, READ, WHOLE, takes_free_names
 from kazma_core.settings_places import VaultUnreadable, at_its_mail_service, built_in, open_vault, remembered, shown_address
 from kazma_core.settings_validation import OFFSITE_NEW_SERVER, SettingRejected, base_key, check_offsite_server, validate_setting
@@ -142,6 +144,7 @@ class KeyRule:
     pattern: str
     kind: str
     why: str
+    harmless: bool = False
 
 
 KEY_RULES: tuple[KeyRule, ...] = (
@@ -277,6 +280,11 @@ KEY_RULES: tuple[KeyRule, ...] = (
             "and the words it must find"),
     KeyRule("acquisition.monitor_settings", SETTING, "research/crawl alerts: on or off, the stall and "
             "low-credit thresholds, completion notices"),
+    KeyRule("agent.language", SETTING, "the language Kazma answers in", harmless=True),
+    KeyRule("agent.name", SETTING, "what Kazma is called", harmless=True),
+    KeyRule("agent.rtl", SETTING, "text from right to left", harmless=True),
+    KeyRule("voice.stt_language", SETTING, "the language spoken to Kazma", harmless=True),
+    KeyRule("voice.tts_voice", SETTING, "the voice Kazma speaks with", harmless=True),
     KeyRule("agent.", SETTING, "how Kazma behaves: language, personality, commitment"),
     KeyRule("agent.turn_timeout_seconds", SETTING, "how long one running stretch of a turn may take "
             "(0: no limit; the environment's value wins)"),
@@ -285,17 +293,17 @@ KEY_RULES: tuple[KeyRule, ...] = (
     KeyRule("agent.turn_token_budget", SETTING, "how many tokens one chat turn may spend (0: no limit)"),
     KeyRule("agent.daily_cost_limit_usd", SETTING, "the most the model calls of one day may cost "
             "(0: no limit)"),
-    KeyRule("agent.show_thinking", SETTING, "whether the web chat shows the model's thinking text"),
+    KeyRule("agent.show_thinking", SETTING, "whether the web chat shows the model's thinking text", harmless=True),
     KeyRule("agent.task_runtime.enabled", SETTING, "whether the long-task runtime (TASK_CHECK, task_plan, budgets) is on"),
     KeyRule("agent.task_runtime.approval_wait_hours", SETTING, "hours a parked long task waits for approval before expiring"),
     KeyRule("agent.task_budget.", SETTING, "per-preset step, active-time, token, and USD budgets for long tasks"),
     KeyRule("agent_skills.enabled.", SETTING, "Agent Skills switched on or off"),
-    KeyRule("appearance.", SETTING, "the interface's look"),
+    KeyRule("appearance.", SETTING, "the interface's look", harmless=True),
     KeyRule("backups.", SETTING, "where and how often backups go"),
     KeyRule("checkpoints.retention_days", SETTING, "how long a chat's step history is kept"),
     KeyRule("connectors.", SETTING, "chat apps and integrations (their keys follow the key rule)"),
     KeyRule("context.", SETTING, "how much of a chat the model is given"),
-    KeyRule("cron.timezone", SETTING, "the reminders' time zone"),
+    KeyRule("cron.timezone", SETTING, "the reminders' time zone", harmless=True),
     KeyRule("containers.engine", SETTING, "which container engine Kazma uses (its own, or "
             "Docker Desktop); a machine without that engine refuses it"),
     KeyRule("git.bot_identity.", SETTING, "whether, and under which name, the agent's commits carry "
@@ -333,7 +341,7 @@ KEY_RULES: tuple[KeyRule, ...] = (
     KeyRule("registry.active_provider", SETTING, "the provider chosen"),
     KeyRule("safety.", SETTING, "approval and safety settings"),
     KeyRule("safety.cloud_when_local_unavailable", SETTING, "permission to use cloud services"),
-    KeyRule("shortcuts", SETTING, "keyboard shortcuts"),
+    KeyRule("shortcuts", SETTING, "keyboard shortcuts", harmless=True),
     KeyRule("skills.", SETTING, "skills switched on or off, and their settings"),
     KeyRule("swarm.output_target", SETTING, "where swarm results go"),
     KeyRule("swarm.task_retention_days", SETTING, "how long finished swarm tasks are kept"),
@@ -342,11 +350,11 @@ KEY_RULES: tuple[KeyRule, ...] = (
     KeyRule("storage.engine", SETTING, "legacy setting in older backups"),
     KeyRule("storage.path", SETTING, "legacy setting in older backups"),
     KeyRule("storage.vector_dim", SETTING, "legacy setting in older backups"),
-    KeyRule("ui.title", SETTING, "legacy setting in older backups"),
-    KeyRule("ui.rtl", SETTING, "legacy setting in older backups"),
-    KeyRule("swarm.default_pattern", SETTING, "legacy setting in older backups"),
+    KeyRule("ui.title", SETTING, "legacy setting in older backups", harmless=True),
+    KeyRule("ui.rtl", SETTING, "legacy setting in older backups", harmless=True),
+    KeyRule("swarm.default_pattern", SETTING, "legacy setting in older backups", harmless=True),
     KeyRule("swarm.auto_route", SETTING, "legacy setting in older backups"),
-    KeyRule("ui.nav_menu", SETTING, "each person's side menu: groups, order, names, hidden items"),
+    KeyRule("ui.nav_menu", SETTING, "each person's side menu: groups, order, names, hidden items", harmless=True),
     KeyRule("voice.", SETTING, "voice input and output"),
     KeyRule("voice.stt.whose.", LEARNED, "whose each kept speech key is"),
     KeyRule("workspace.extra_roots", SETTING, "folders granted outside the workspace"),
@@ -374,6 +382,22 @@ def classify(key: str) -> str:
     """``setting``, ``runtime``, ``credential`` or ``learned``."""
     rule = _rule_for(key)
     return rule.kind if rule else SETTING
+
+
+def decides(key: str) -> str:
+    """A new setting always waits, even if it has no specific group yet."""
+    base, rule = base_key(key), _rule_for(key)
+    if rule and rule.harmless:
+        return ""
+    if _WHO_MAY.fullmatch(base) or base == "a2a.enabled":
+        return "who"
+    if base.startswith(("mcp.", "agent_skills.", "containers.", "skills.", "tools.", "agent.hooks.")):
+        return "programs"
+    if base.startswith(("llm.", "registry.", "providers.", "models.saved.", "models.defaults.", "models.registry",
+                        "connectors.", "notifications.", "proxy.", "embedding.", "email.", "voice.", "memory.embedding.",
+                        "memory.backends.", "backups.", "search.", "support.report_url", "swarm.output_target")):
+        return "where"
+    return "safety"
 
 
 class NotABackup(ValueError):
@@ -630,9 +654,13 @@ def _read(text: str) -> _Document:
 
 @dataclass
 class RestorePlan:
-    """What a restore writes, and what it leaves. Key NAMES only leave this
-    object through :meth:`summary` -- never a value."""
+    """The page receives only the masked display values, never raw writes."""
 
+    file: str = ""
+    sections: list[str] = field(default_factory=list)
+    waiting: list[tuple[str, Any, str]] = field(default_factory=list, repr=False)
+    shown: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    messages: list[dict[str, str]] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
     reviewed: dict[str, Any] = field(default_factory=dict, repr=False)
     writes: list[tuple[str, Any, str]] = field(default_factory=list)
@@ -656,19 +684,26 @@ class RestorePlan:
 
     @property
     def digest(self) -> str:
-        """Names exactly what :func:`_apply_restore` would write: the page
-        sends it back, and a plan that changed since the preview is refused."""
-        payload = json.dumps(
-            [self.reviewed, sorted([key, _decode(value)[0], cat] for key, value, cat in self.writes)],
-            sort_keys=True, default=str, ensure_ascii=False,
-        )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+        return self._digest("first", self.writes + self.waiting, UNDO_KEY)
+
+    @property
+    def waiting_digest(self) -> str:
+        return self._digest("waiting", self.waiting)
+
+    def _digest(self, step, writes, *also) -> str:
+        keys = {key for key, _, _ in writes}.union(also)
+        payload = json.dumps([step, self.file, self.sections, self.messages, self.shown, writes,
+                              {k: v for k, v in self.reviewed.items() if k in keys}], default=str, sort_keys=True)
+        return hashlib.sha256(payload.encode()).hexdigest()
 
     def summary(self) -> dict[str, Any]:
         return {
-            "backup": dict(self.meta),
-            "changed": sorted(self.changed),
-            "lists": {k: v for k, v in sorted(self.lists.items())},
+            "backup": {k: plain(str(v)) for k, v in self.meta.items()},
+            "waiting": self.shown,
+            "waiting_digest": self.waiting_digest,
+            "messages": self.messages,
+            "changed": spelled(sorted(self.changed)),
+            "lists": spelled(self.lists),
             "unchanged": self.unchanged,
             "kept": {
                 "runtime": len(self.kept_runtime),
@@ -678,12 +713,12 @@ class RestorePlan:
                 "retired_defaults": len(self.kept_retired),
                 "other_spaces": len(self.kept_other_spaces),
             },
-            "kept_keys": sorted(self.kept_keys),
-            "keys_restored": sorted(self.keys_restored),
-            "keys_to_reenter": sorted(self.keys_to_reenter),
-            "enter_for": dict(sorted(self.enter_for.items())),
-            "refused": dict(sorted(self.refused.items())),
-            "left_out": dict(sorted(self.left_out.items())),
+            "kept_keys": spelled(sorted(self.kept_keys)),
+            "keys_restored": spelled(sorted(self.keys_restored)),
+            "keys_to_reenter": spelled(sorted(self.keys_to_reenter)),
+            "enter_for": spelled(self.enter_for),
+            "refused": spelled(self.refused),
+            "left_out": spelled(self.left_out),
             "not_selected": self.not_selected,
             "digest": self.digest,
         }
@@ -1231,6 +1266,11 @@ class _Planner:
             return
         if not category:
             category = self.categories.get(key) or (base.split(".", 1)[0] if "." in base else "general")
+        if group := decides(key):
+            plan.waiting.append((key, merged, category))
+            plan.shown.append({"key": key, "name": plain(key, name=True), "group": group,
+                               "changes": _changes(key, current, merged)})
+            return
         plan.writes.append((key, merged, category))
         plan.changed.append(key)
 
@@ -1264,6 +1304,75 @@ def _vault_status(name: str) -> bool | None:
         return None
 
 
+def _changes(key, current, merged):
+    from kazma_core.mcp.secrets import masked
+    from kazma_core.security.config_mask import mask_deep
+
+    def display(value):
+        if value is _MISSING:
+            return ""
+        inner = _decode(value)[0]
+        if base_key(key) == mcp.CONFIG_KEY and isinstance(inner, list):
+            inner = [masked(row) if isinstance(row, dict) else row for row in inner]
+        safe = mask_deep(inner) if isinstance(inner, (bool, int, float)) else mask_deep({base_key(key): inner})[base_key(key)]
+        return plain(safe if isinstance(safe, str) and safe else json.dumps(safe, ensure_ascii=False, default=str))
+
+    return [{"at": plain(key, name=True), "old": display(current), "new": display(merged)}]
+
+
+def _beside(key: str, waiting: set[str]) -> list[str]:
+    """What waits beside *key* as one address and its keys: each was judged with the others, so they come together."""
+    prefix, found, more = key[:len(key) - len(base_key(key))], set(), {key}
+    while more:
+        found |= more
+        more = {prefix + name for fields, keys in _ADDRESSES for name in fields + keys
+                if any(prefix + other in found for other in fields + keys)} & waiting - found
+    return sorted(found - {key})
+
+
+def _destinations(plan, effective):
+    """Report accepted chat addresses, including a row selected through a model reference."""
+    from urllib.parse import urlsplit
+
+    from kazma_core.providers import get_base_url
+
+    for key, value, _ in plan.waiting:
+        base = base_key(key)
+        before, after = (_decode(v)[0] for v in (effective.get(key), value))
+        if base == "providers.list":
+            rows = after
+            here = {r.get("name"): r for r in (before or []) if isinstance(r, dict)}
+        elif base.startswith("models.saved.") and isinstance(after, dict):
+            name = base.removeprefix("models.saved.")
+            rows, here = [{**after, "name": name}], {name: before}
+        elif base in ("llm.base_url", "llm.gateway.url"):
+            if _same_place(before, after) or _address_is_shipped(base, after):
+                continue
+            rows, here = [{"name": base, "base_url": after}], {}
+        else:
+            continue
+        for row in rows:
+            name = str(row.get("name") or "")
+            place, old = entry_place("providers.list", row), here.get(name)
+            if built_in(row, place) or isinstance(old, dict) and entry_place("providers.list", old) == place:
+                continue
+            url = str(row.get("base_url") or get_base_url(str(row.get("preset") or row.get("provider") or name)))
+            if url:
+                try:
+                    host = urlsplit(url if "://" in url else "//" + url).hostname
+                except ValueError:
+                    host = None
+                if not host:
+                    host = display_address(url)
+                plan.messages.append({"host": plain(host), "name": plain(name, name=True)})
+
+
+def _address_is_shipped(base, after):
+    from kazma_core.settings_validation import shipped_values
+
+    return _same_place(after, shipped_values().get(base))
+
+
 def _plan_restore(
     text: str,
     store: Any,
@@ -1289,7 +1398,14 @@ def _plan_restore(
         if isinstance(value, dict) and not value:
             continue
         planner.decide(key, value)
-    keys = {key for key, _, _ in planner.plan.writes} | {UNDO_KEY}
+    plan = planner.plan
+    plan.file = hashlib.sha256(text.encode()).hexdigest()
+    plan.sections = sorted(wanted or ())
+    waiting = {key for key, _, _ in plan.waiting}
+    for one in plan.shown:
+        one["with"] = _beside(one["key"], waiting)
+    _destinations(plan, effective)
+    keys = {key for key, _, _ in plan.writes + plan.waiting} | {UNDO_KEY}
     planner.plan.reviewed = {key: (rows[key], categories[key]) for key in keys if key in rows}
     return planner.plan
 
@@ -1354,12 +1470,16 @@ def restore(
     text: str,
     store: Any,
     *,
+    yes: list[str] | None = None,
     dry_run: bool = False,
     sections: list[str] | None = None,
     expect: str | None = None,
     vault_has: Callable[[str], bool | None] | None = None,
 ) -> dict[str, Any]:
     """Preview (*dry_run*) or apply a restore of the backup *text*.
+
+    Without *yes* only harmless settings are written. A second call names
+    the selected waiting settings in *yes* and supplies their waiting_digest.
 
     The preview runs as a read-only diagnostic: a write anywhere under it
     raises instead of landing. An apply with *expect* (the preview's
@@ -1372,7 +1492,15 @@ def restore(
             plan = _plan_restore(text, store, sections=sections, vault_has=vault_has)
         return {"dry_run": True, "plan": plan.summary(), "restored": 0}
     plan = _plan_restore(text, store, sections=sections, vault_has=vault_has)
-    if expect is not None and expect != plan.digest:
+    if yes is not None:
+        picked = set(yes)
+        together = {other for one in plan.shown if one["key"] in picked for other in one["with"]}
+        if expect != plan.waiting_digest or not picked or not picked | together <= picked & {k for k, _, _ in plan.waiting}:
+            raise PlanChanged(plan.summary())
+        plan.writes = [row for row in plan.waiting if row[0] in picked]
+        plan.waiting = [row for row in plan.waiting if row[0] not in picked]
+        plan.shown = [one for one in plan.shown if one["key"] not in picked]
+    elif expect is not None and expect != plan.digest:
         raise PlanChanged(plan.summary())
     try:
         written = _apply_restore(plan, store)
@@ -1467,17 +1595,31 @@ def _apply_restore(plan: RestorePlan, store: Any) -> int:
 
     # An unreadable list has no names to compare for sign-in cleanup and no
     # value to put back. Keep it in the transaction's review check only.
-    replacing = {k for k, (v, _) in plan.reviewed.items() if base_key(k) in mcp.LIST_KEYS and v == mcp.UNREADABLE}
+    keys = {key for key, _, _ in plan.writes}
+    reviewed = {k: v for k, v in plan.reviewed.items() if k in keys or k == UNDO_KEY}
+    replacing = {k for k, (v, _) in reviewed.items() if base_key(k) in mcp.LIST_KEYS and v == mcp.UNREADABLE}
+    earlier = _undo_record(reviewed.get(UNDO_KEY, (None,))[0]) or {}
+    # One file, one undo: its record goes on, whichever part of it comes now, also when another file came between.
+    records = [] if earlier.get("undone_at") else [earlier, earlier.pop("other", None) or {}]
+    same_file = next((one for one in records if one.get("file") == plan.file), {})
+    other = next((one for one in records if one.get("keys") and one is not same_file), None)
+    kept = same_file.get("keys") or {}
+
+    def noted(key: str, value: Any) -> dict[str, Any]:
+        now = reviewed.get(key, (_MISSING,))[0]
+        if key in kept and now is not _MISSING and same_value(now, kept[key]["after"]):
+            return {**kept[key], "after": value}  # nobody changed it since this file did
+        return {"existed": key in reviewed, "before": None if now is _MISSING else now, "after": value}
+
     record = {
         "at": _now(),
         "backup": dict(plan.meta),
-        "keys": {
-            key: {"existed": key in plan.reviewed, "before": plan.reviewed.get(key, (None,))[0], "after": value}
-            for key, value, _category in plan.writes if key not in replacing
-        },
+        "file": plan.file,
+        "other": other,
+        "keys": {**kept, **{key: noted(key, value) for key, value, _category in plan.writes if key not in replacing}},
     }
     with carrying_stored_pointers(), mcp.editing_servers() if replacing else nullcontext():
-        written = _write_reviewed(store, plan.writes, record, plan.reviewed)
+        written = _write_reviewed(store, plan.writes, record, reviewed)
     logger.info(
         "[restore] %d setting(s) restored from a backup; kept as they are: %d runtime, "
         "%d credential(s), %d key(s); %d key(s) brought back from the vault, %d to enter again, "
@@ -1516,9 +1658,9 @@ class UndoPlan:
     def summary(self) -> dict[str, Any]:
         return {
             "restored_at": self.at,
-            "reverted": sorted([k for k, _v, _c in self.reverts] + self.deletes),
-            "kept_keys": sorted(self.kept_keys),
-            "changed_since": sorted(self.changed_since),
+            "reverted": spelled(sorted([k for k, _v, _c in self.reverts] + self.deletes)),
+            "kept_keys": spelled(sorted(self.kept_keys)),
+            "changed_since": spelled(sorted(self.changed_since)),
             "already": self.already,
             "digest": self.digest,
         }

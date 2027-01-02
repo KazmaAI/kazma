@@ -261,7 +261,7 @@ def test_undo_and_erasing_a_space(vault, store):
     store.set("mcp.servers", [{"name": NAME}], "mcp")
     backup = restore.backup_text(store)
     store.delete("mcp.servers")
-    restore.restore(backup, store)
+    restore.restore(backup, store, yes=["mcp.servers"], expect=restore.restore(backup, store, dry_run=True)["plan"]["waiting_digest"])
     assert store.get("mcp.servers")
     save()
     restore.undo(store)

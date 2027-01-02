@@ -29,7 +29,10 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-import urllib.request
+from pathlib import Path
+from runpy import run_path
+_PEER = Path(__file__).resolve().parents[1] / "kazma-core/kazma_core/security/peer_integrity.py"
+open_server = run_path(str(_PEER))["open_server"]
 
 _SAMPLE_RE = re.compile(
     r'^(?P<name>kazma_context_trim[s_]*\w*)'
@@ -64,7 +67,7 @@ def parse_metrics(text: str) -> dict[str, float]:
 
 
 def fetch(url: str) -> str:
-    with urllib.request.urlopen(url, timeout=10) as resp:  # noqa: S310
+    with open_server(url, timeout=10) as resp:
         return resp.read().decode("utf-8", "replace")
 
 

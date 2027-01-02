@@ -1061,13 +1061,14 @@ class SettingsManager:
         dry_run: bool = False,
         sections: list[str] | None = None,
         expect: str | None = None,
+        yes: list[str] | None = None,
     ) -> dict[str, Any]:
         """Preview or apply a restore of the backup *data*; keys held now are
         kept (``kazma_core.settings_restore.restore``). Raises ``NotABackup``
         and ``PlanChanged`` from that module."""
         from kazma_core.settings_restore import restore
 
-        return restore(data, self._cs, dry_run=dry_run, sections=sections, expect=expect)
+        return restore(data, self._cs, dry_run=dry_run, sections=sections, expect=expect, yes=yes)
 
     def undo_restore(self, *, dry_run: bool = False, expect: str | None = None) -> dict[str, Any]:
         """Preview or apply the undo of the last restore."""
