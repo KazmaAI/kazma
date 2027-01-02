@@ -645,11 +645,14 @@ class SafetyMiddleware:
                 with waiting_for_card():
                     await shared_approvals.wait_for_outcome(approval_id)
             else:
+                from kazma_ui.i18n import t
+
                 with waiting_for_card():
                     await bus.request_approval(
                         worker_name=worker_name,
-                        task_description=f"Tool: {tool_name}",
-                        proposed_output=f"{card.text}\n{_noted}request: {approval_id}",
+                        card_lang=_lang,
+                        task_description=t("gateway.hitl.card_tool", _lang, tool=tool_name),
+                        proposed_output=f"{card.text}\n{_noted}{t('gateway.hitl.request_id', _lang, id=approval_id)}",
                         task_id=approval_id,
                         timeout=timeout,
                         # The whole call and the same decision on the Web dashboard.

@@ -1859,11 +1859,11 @@
 
         get filteredTools() {
             if (!this.toolSearch) return this.tools;
-            const q = this.toolSearch.toLowerCase();
+            const q = window.kazmaSearchFold(this.toolSearch);
             return this.tools.filter(tool =>
-                (tool.name || '').toLowerCase().includes(q) ||
-                (tool.description || '').toLowerCase().includes(q) ||
-                (tool.category || '').toLowerCase().includes(q)
+                window.kazmaSearchFold(tool.name).includes(q) ||
+                window.kazmaSearchFold(tool.description).includes(q) ||
+                window.kazmaSearchFold(tool.category).includes(q)
             );
         },
 
@@ -2151,10 +2151,10 @@
 
         get filteredPkgCore() {
             if (!this.pkgSearch) return this.pkgCore;
-            var q = this.pkgSearch.toLowerCase();
+            var q = window.kazmaSearchFold(this.pkgSearch);
             return this.pkgCore.filter(function(p) {
-                return (p.name || '').toLowerCase().includes(q) ||
-                       (p.description || '').toLowerCase().includes(q);
+                return window.kazmaSearchFold(p.name).includes(q) ||
+                       window.kazmaSearchFold(p.description).includes(q);
             });
         },
 
@@ -2338,12 +2338,16 @@
         _restoreLeftOut(plan) {
             const refused = Object.entries(plan.refused || {});
             const lines = refused.map(([key, why]) => '  ' + _iso(key + ': ' + why));
+            if (plan.keys_to_reenter.length) lines.push(_t('settings.restore_keys_reenter', 'Keys to enter again in Settings (no longer in this vault, or saved for another address): {count}', { count: plan.keys_to_reenter.length }));
+            for (const key of plan.keys_to_reenter) {
+                const address = plan.enter_for?.[key];
+                lines.push(address ? _t('settings.restore_enter_for', 'Enter {key} again for {address}.', { key: _iso(key), address: _iso(address) }) : _iso(key));
+            }
             if (refused.length) lines.unshift(_t('settings.restore_refused', 'Not restored, the value is not allowed: {count}', { count: refused.length }));
             return lines.concat(Object.entries(plan.left_out || {}).map(([list, names]) => _t('settings.restore_left_out', 'Not brought back in {list}: {names}. Add them yourself if they may still use Kazma.', { list: _iso(list), names: this._restoreNames(names) })));
         },
 
-        // The preview a restore shows before it writes: names and counts,
-        // never a value.
+        // Show names, counts and destinations with credentials masked.
         _restorePreviewText(plan, source) {
             const lines = [];
             const fmt = window.KazmaFormat;
@@ -2367,10 +2371,6 @@
             if (plan.keys_restored.length) {
                 lines.push(_t('settings.restore_keys_back', "Keys brought back from this install's vault (nothing to enter): {count}", { count: plan.keys_restored.length }));
                 lines.push('  ' + this._restoreNames(plan.keys_restored));
-            }
-            if (plan.keys_to_reenter.length) {
-                lines.push(_t('settings.restore_keys_reenter', 'Keys to enter again in Settings (no longer in this vault, or saved for another address): {count}', { count: plan.keys_to_reenter.length }));
-                lines.push('  ' + this._restoreNames(plan.keys_to_reenter));
             }
             const kept = plan.kept || {};
             if (kept.keys) lines.push(_t('settings.restore_keys_kept', 'Keys you have now stay as they are: {count}', { count: kept.keys }));
@@ -2420,11 +2420,6 @@
                     if (!plan.changed.length) {
                         const lines = this._restoreLeftOut(plan);
                         if (!lines.length) lines.push(_t('settings.restore_nothing_to_do', 'Your settings already match this backup; nothing to restore.'));
-                        if (plan.keys_to_reenter.length) {
-                            lines.push('');
-                            lines.push(_t('settings.restore_keys_reenter', 'Keys to enter again in Settings (no longer in this vault, or saved for another address): {count}', { count: plan.keys_to_reenter.length }));
-                            lines.push('  ' + this._restoreNames(plan.keys_to_reenter));
-                        }
                         await window.kazmaAlert({ title: _t('settings.restore_preview_title', 'Restore settings?'), message: lines.join('\n') });
                         return;
                     }

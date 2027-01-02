@@ -136,9 +136,10 @@ def _match(chats: list[Any], chat: str) -> Any | None:
 def _readable(manager: Any, space: str) -> list[Any]:
     """Filter before matching or listing, without changing the manager's cached sessions."""
     from kazma_core.memory.forget import _open
+    from kazma_core.memory.local_sharing import open_reader
 
     try:
-        conn = _open()
+        conn = open_reader(connect=_open)
     except (sqlite3.Error, OSError, RuntimeError):
         logger.warning("[own-chats] the forget ledger could not be read; the chat is left out")
         return []
@@ -159,11 +160,14 @@ def _readable_on(manager: Any, space: str, conn: sqlite3.Connection) -> list[Any
         item = copy(session)
         try:
             row = {"session_id": item.session_id, "thread_id": item.thread_id, "title": item.title}
-            _, item.messages, item.title = reader.readable(
+            visible = reader.readable(
                 row, json.dumps(item.messages, ensure_ascii=False, default=str))
         except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError, AttributeError, OverflowError) as exc:
             logger.warning("[own-chats] skipped unreadable chat %r (%s)", str(item.session_id)[:12], type(exc).__name__)
             continue
+        if visible is None:
+            continue
+        _, item.messages, item.title = visible
         out.append(item)
     return out
 

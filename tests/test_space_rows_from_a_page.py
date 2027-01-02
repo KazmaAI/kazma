@@ -292,7 +292,7 @@ def test_the_collection_and_its_audit_row_are_the_installs(world: Any, monkeypat
     monkeypatch.setattr(world.svc, "_require_writes_enabled", lambda: None)
     with watched((world.svc.gc, "_mark"), (world.svc.audit, "record")) as calls:
         with bind_scope(OWNER_SPACE_ID, OWNER_ACCOUNT_ID):
-            world.svc.run_maintenance(dry_run=True)
+            world.svc.run_maintenance(dry_run=False)
     assert calls.of("_mark") == ["<install>"]
     [audit] = [c for c in calls if c.name == "record" and c.kwargs.get("tenant_id") == "system"]
     assert audit.space == "<install>"

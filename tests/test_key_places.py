@@ -15,7 +15,7 @@ from kazma_core.security import key_places
 
 from tests.test_secret_kept_with_its_row import vault  # noqa: F401 -- the vault fixture
 
-entry_place = key_places._entry_place
+entry_place = key_places.entry_place
 RELAY, OTHER = "https://relay.example/v1", "https://other.example/v1"
 PROVIDER, SIGN_IN = "cfg:providers.list.work.api_key", "cfg:mcp.servers.docs.headers.Authorization"
 

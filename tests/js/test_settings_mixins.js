@@ -36,7 +36,7 @@ function load() {
   sandbox.kazmaGetJson = async () => null;  // base.html's read that answers null when it fails
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
-  for (const f of MIXINS.concat(["settings.js"])) {
+  for (const f of ["search_fold.js", ...MIXINS, "settings.js"]) {
     vm.runInNewContext(fs.readFileSync(path.join(jsDir, f), "utf8"), sandbox, { filename: f });
   }
   return sandbox;

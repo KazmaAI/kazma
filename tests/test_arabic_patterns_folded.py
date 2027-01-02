@@ -35,13 +35,13 @@ _WORD = re.compile("[\u0621-\u0652\u0670-\u06d3]+")
 DECLARED = {
     ("agent/tool_offer.py", frozenset({"أآ", "أشعار"})): "_OTHER_WORDS reads the text as written: folded, 'I forget' is 'forget!'",
     ("agent/tool_offer.py", frozenset({"حوّل", "شكّل", "قسّم"})): "_MARKED_AR reads the text as written: the mark tells the verb",
-    ("commitment/relative_time.py", frozenset({"ساعة"})): "_clock_in_text reads the original words beside normalized digits",
     ("commitment/relative_time.py", frozenset({"أاإ"})): "_RE_CALENDAR_AR reads the original spelling after digit conversion",
     ("commitment/relative_time.py", frozenset({"إا", "ةه"})): "_RE_CLOCK_PART_AR reads the original spelling after digit conversion",
     ("commitment/relative_time.py", frozenset({"أا", "أاآ", "أاإ", "ألـ", "ية", "عليّ"})): "_RE_THAT reads the person's own spelling",
     ("commitment/relative_time.py", frozenset({"أا", "ألـ", "ية"})): "_RE_ERRAND_AR reads the person's own spelling",
     ("commitment/relative_time.py", frozenset({"جمعة", "ليلة"})): "is_recurring_request only normalizes digits",
     ("memory/arabic_facts.py", frozenset({"يٱ"})): "a range of letters",
+    ("memory/belief_extractor.py", frozenset({"يً", "يٱ", "ٰٱ"})): "ranges of letters and marks",
     ("memory/arabic_facts.py", frozenset({"أ"})): "_says_i asks the word as written (w.text): folded, أ is no 'I'",
     ("memory/clause_subject.py", frozenset({"أ"})): "the word as written: folded, أ is no 'I'",
     ("memory/speakers.py", frozenset({"آ", "آخر", "آدم", "آسف", "آلة", "آمن", "آية"})): "refers_to_asker reads the word as "

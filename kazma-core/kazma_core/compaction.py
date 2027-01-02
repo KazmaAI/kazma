@@ -39,6 +39,10 @@ Format your summary as a structured text block. Be precise and factual — do no
 Keep the summary under 2000 tokens. Start with "[CONTEXT SUMMARY]" and end with "[/CONTEXT SUMMARY]"."""
 
 
+class _IncompleteMemories(list[dict[str, Any]]):
+    """Carry the status with these hits, even when empty, across concurrent compactions."""
+
+
 class CompactionEngine:
     """Compacts conversation context by summarizing when approaching token limits.
 
@@ -309,7 +313,7 @@ class CompactionEngine:
             or empty list if V2 recall fails or finds nothing.
         """
         try:
-            from kazma_core.memory.recall import search as v2_search
+            from kazma_core.memory.recall import search_with_status
             from kazma_core.memory.config import resolve_tenant_id
 
             # resolve_tenant_id requires a platform arg; compaction has no
@@ -318,7 +322,8 @@ class CompactionEngine:
             # The tenant rule and the recall are settings and SQLite (audit 2026-10-26 AUD-111).
             def _search() -> list[dict[str, Any]]:
                 _tenant = resolve_tenant_id("system", prefer_context=True)
-                return v2_search(query, limit=limit, tenant_id=_tenant)
+                hits, degraded = search_with_status(query, limit=limit, tenant_id=_tenant)
+                return _IncompleteMemories(hits) if degraded else hits
 
             hits = await asyncio.to_thread(_search)
             logger.info("Retrieved %d V2 memories for compaction", len(hits))
@@ -345,6 +350,8 @@ class CompactionEngine:
             summary,
         ]
 
+        if isinstance(memories, _IncompleteMemories):
+            parts.extend(("", "Memory search was incomplete, so other relevant memories may be missing."))
         if memories:
             # Memory content is untrusted (it originates from past conversation /
             # tool output). It is being injected into the SYSTEM prompt — the

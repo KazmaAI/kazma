@@ -14,13 +14,14 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 from kazma_core.spaces.row_work import install_statements
 
+from . import repository
 from .models import (
     ArtifactId,
     BlobId,
@@ -48,7 +49,6 @@ from .repository import (
     _BLOB_KINDS,
     _chunk_ids_by_entry,
     _decode_json,
-    gc_marks_from_rows,
     _json_object,
     _required,
     _sha256,
@@ -381,7 +381,7 @@ class PostgresDocumentRepository:
     backend_name = "postgres"
     multi_replica = True
 
-    def __init__(self, pool: Any, *, tenant_quota_bytes: int) -> None:
+    def __init__(self, pool: Any, *, tenant_quota_bytes: int, ensure_schema: bool = True) -> None:
         if isinstance(tenant_quota_bytes, bool) or int(tenant_quota_bytes) <= 0:
             raise ValueError("tenant_quota_bytes must be a positive integer")
         #: Every checkout of this repository goes through the hold this
@@ -391,7 +391,8 @@ class PostgresDocumentRepository:
         self._lock = threading.RLock()
         # Compatibility for DocumentJobRepository SQLite fallback (unused when PG jobs).
         self._conn = None  # type: ignore[assignment]
-        self._ensure_schema()
+        if ensure_schema:
+            self._ensure_schema()
 
     @install_statements("the document tables, made for every space")
     def _ensure_schema(self) -> None:
@@ -1712,100 +1713,9 @@ class PostgresDocumentRepository:
             conn.commit()
         return row is not None
 
-    def _jobs_table_exists(self, cur: Any) -> bool:
-        try:
-            cur.execute("SELECT to_regclass('public.document_jobs') AS present")
-            row = cur.fetchone()
-            return bool(row and _cell(row, "present", 0))
-        except Exception:
-            return False
-
-    def gc_mark(
-        self,
-        *,
-        tombstone_cutoff: str,
-        rejected_cutoff: str,
-        dead_cutoff: str,
-    ) -> dict[str, Any]:
-        """Authoritative live reference sets (Postgres metadata)."""
-        with self._pool.connection() as conn:
-            with conn.cursor() as cur:
-                has_jobs = self._jobs_table_exists(cur)
-                if has_jobs:
-                    cur.execute(
-                        """
-                        SELECT DISTINCT v.tenant_id AS tenant_id, v.source_sha256 AS source_sha256
-                        FROM document_versions v
-                        JOIN documents d
-                          ON d.id = v.document_id AND d.tenant_id = v.tenant_id
-                        WHERE (d.deleted_at IS NULL OR d.deleted_at >= %s::timestamptz)
-                          AND NOT (
-                            v.id <> COALESCE(d.current_version_id, '')
-                            AND EXISTS (
-                              SELECT 1 FROM document_jobs j
-                              WHERE j.tenant_id = v.tenant_id AND j.version_id = v.id
-                            )
-                            AND NOT EXISTS (
-                              SELECT 1 FROM document_jobs j
-                              WHERE j.tenant_id = v.tenant_id AND j.version_id = v.id
-                                AND (
-                                  j.state NOT IN ('rejected', 'dead_letter', 'cancelled')
-                                  OR (j.state = 'rejected' AND j.updated_at >= %s::timestamptz)
-                                  OR (j.state = 'dead_letter' AND j.updated_at >= %s::timestamptz)
-                                )
-                            )
-                          )
-                        """,
-                        (tombstone_cutoff, rejected_cutoff, dead_cutoff),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        SELECT DISTINCT v.tenant_id AS tenant_id, v.source_sha256 AS source_sha256
-                        FROM document_versions v
-                        JOIN documents d
-                          ON d.id = v.document_id AND d.tenant_id = v.tenant_id
-                        WHERE (d.deleted_at IS NULL OR d.deleted_at >= %s::timestamptz)
-                        """,
-                        (tombstone_cutoff,),
-                    )
-                sources = [(_cell(r, "tenant_id", 0), _cell(r, "source_sha256", 1))
-                           for r in cur.fetchall() if r]
-                cur.execute(
-                    """
-                    SELECT DISTINCT a.tenant_id AS tenant_id, b.sha256 AS sha256
-                    FROM document_artifacts a
-                    JOIN document_blobs b
-                      ON b.id = a.blob_id AND b.tenant_id = a.tenant_id
-                    JOIN documents d
-                      ON d.id = a.document_id AND d.tenant_id = a.tenant_id
-                    WHERE (d.deleted_at IS NULL OR d.deleted_at >= %s::timestamptz)
-                    """,
-                    (tombstone_cutoff,),
-                )
-                artifacts = [(_cell(r, "tenant_id", 0), _cell(r, "sha256", 1)) for r in cur.fetchall() if r]
-                cur.execute(
-                    """
-                    SELECT v.tenant_id AS tenant_id, v.id AS id, v.document_id AS document_id
-                    FROM document_versions v
-                    JOIN documents d
-                      ON d.id = v.document_id AND d.tenant_id = v.tenant_id
-                    WHERE (d.deleted_at IS NULL OR d.deleted_at >= %s::timestamptz)
-                    """,
-                    (tombstone_cutoff,),
-                )
-                versions = [(_cell(r, "tenant_id", 0), _cell(r, "document_id", 2), _cell(r, "id", 1))
-                            for r in cur.fetchall() if r]
-                cur.execute(
-                    """
-                    SELECT source_blob_id AS blob_id FROM document_versions
-                    UNION
-                    SELECT blob_id AS blob_id FROM document_artifacts
-                    """
-                )
-                referenced_blob_ids = {_cell(r, "blob_id", 0) for r in cur.fetchall()
-                                       if r and _cell(r, "blob_id", 0)}
-        return gc_marks_from_rows(sources, artifacts, versions, referenced_blob_ids)
+    def gc_mark(self, excluding: Collection[tuple[str, str, str | None]] = frozenset()) -> dict[str, Any]:
+        with self._pool.connection() as conn, conn.cursor() as cur:
+            return repository.gc_marks_from_rows(*repository.gc_references(cur, excluding))
 
     def gc_is_live_reference(
         self, *, kind: str, sha: str, tenant_ids: Iterable[str] | None = None,
