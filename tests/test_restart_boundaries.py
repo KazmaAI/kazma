@@ -123,3 +123,25 @@ async def test_restart_retries_end_with_a_warning(monkeypatch, caplog, cause):
     assert await resume.resume_cut_turns(lambda: graph, lambda: object()) == 0
     assert 1 < graph.aget_state.await_count < 100
     assert "retry limit" in caplog.text
+
+
+@pytest.mark.parametrize("failures", [2, 100])
+async def test_listing_retries_without_restarting_runtime_work(monkeypatch, caplog, failures):
+    from kazma_core import checkpoint_retention, shutdown
+
+    runtime(monkeypatch, "running")
+    monkeypatch.setattr(checkpoint_retention, "checkpoint_time", lambda key: resume.time.time())
+    monkeypatch.setattr(resume, "_chat_archived", lambda key: False)
+    monkeypatch.setattr(shutdown, "sleep_or_shutdown", pause := AsyncMock(return_value=False))
+    graph = SimpleNamespace(aget_state=AsyncMock(return_value=snapshot()))
+
+    async def listing(*args, **kwargs):
+        if pause.await_count <= failures:
+            raise OSError("offline")
+        yield SimpleNamespace(config={"configurable": {"thread_id": "legacy"}})
+
+    expected = ["running", "legacy"] if failures == 2 else ["running"]
+    assert await resume.resume_cut_turns(lambda: graph, lambda: SimpleNamespace(alist=listing)) == len(expected)
+    assert [c.args[0] for c in pause.await_args_list][1:] == ([1, 2] if failures == 2 else [1, 2, 4, 8, 16])
+    assert ("retry limit" in caplog.text) == (failures == 100)
+    assert [c.args[1].thread_id for c in resume.continue_turn.await_args_list] == expected
