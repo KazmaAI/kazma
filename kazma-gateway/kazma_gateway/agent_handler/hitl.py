@@ -921,7 +921,9 @@ def _build_approval_prompt(
     out = None if missing else read_card(_approval_prompt, payload, thread_id, platform=platform, above=above, cut_why=cut_why)
     if out is None:
         lang, request = lang_of(payload), _gate_request_id(thread_id, payload)
-        why = "\n".join(filter(None, (say(lang, NOTE_TEXT["text_missing"].__getitem__), cut_why)))
+        why = say(lang, NOTE_TEXT["text_missing"].__getitem__)
+        if cut_why and read_card(_payload_command_cut, payload) is not False:  # a short text has no cut to explain
+            why += "\n" + cut_why
         text = "\n".join(_decision_lines(request, approve=False, why=why, lang=lang))
         out = _card_with_buttons(platform, request, text, {}, button_labels(lang), approve=False)
         out["text_missing"] = True

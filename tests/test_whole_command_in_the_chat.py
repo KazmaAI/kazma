@@ -65,8 +65,15 @@ def test_missing_card_text_after_an_earlier_card(chat, monkeypatch, length, faul
         patch.setattr(fault, Mock(side_effect=KeyError("private words")))
         bodies = _send(chat, "telegram", card)
     assert missing in read("telegram", bodies)[0] and _offers("telegram", bodies[-1]) == ["deny"]
+    # Only of a long text the card says that it is cut, and when nobody can tell.
+    cut = any(_says("telegram", bodies[-1:], key) for key in ("command_cut", "whole_not_confirmed"))
+    assert cut == (length > 20 or fault.endswith("_cut_texts"))
     reply = asyncio.run(chat.say("telegram", "/hitl approve gw-telegram-7~gate-1", card))
     assert missing in read("telegram", reply)[0] and hitl_gates.gate_for("gate-1").state == "pending"
+    # The next card comes whole: what it offers is taken.
+    assert "approve" in _offers("telegram", _send(chat, "telegram", card)[-1])
+    reply = asyncio.run(chat.say("telegram", "/hitl approve gw-telegram-7~gate-1", card))
+    assert missing not in read("telegram", reply)[0]
 
 
 @pytest.mark.parametrize("why", ["", "whole_above", "whole_not_confirmed"])

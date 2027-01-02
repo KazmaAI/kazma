@@ -192,6 +192,16 @@ def was_shown(payload: dict[str, Any], target_id: str, ctx: dict[str, Any], *, k
         return False
 
 
+def _note_text(gate: str, missing: bool) -> bool:
+    """A card without its text retires even an earlier receipt of its call, until one comes whole. Blocking."""
+    from kazma_core.safety.hitl_gates import gate_for, note_shown_whole
+
+    if missing:
+        return note_shown_whole(gate, "text_missing")
+    row = gate_for(gate)
+    return row is None or row.shown_whole != "text_missing" or note_shown_whole(gate, "")
+
+
 async def send_card(manager: Any, platform: str, target_id: str, payload: dict[str, Any], thread_id: str,
                     ctx: dict[str, Any]) -> bool:
     """Send the approval card of *payload*, after the whole text of what it cuts; whether the card was sent."""
@@ -228,9 +238,6 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
         # The card reads the HITL settings and the gate registry (AUD-111): off the loop.
         prompt = await asyncio.to_thread(
             hitl._build_approval_prompt, payload, thread_id, platform=platform, above=above, cut_why=why, missing=parts is None)
-        if prompt.get("text_missing") and gate:  # retire even an earlier receipt for this same card
-            from kazma_core.safety.hitl_gates import note_shown_whole
-
-            if not await asyncio.to_thread(hitl.read_card, note_shown_whole, gate, "text_missing"):
-                logger.warning("[HITL] could not record the incomplete card")
+        if gate and not await asyncio.to_thread(hitl.read_card, _note_text, gate, bool(prompt.get("text_missing"))):
+            logger.warning("[HITL] could not record whether the card's text was missing")
     return await manager.send(card_message(platform, target_id, prompt, ctx))
