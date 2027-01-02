@@ -86,19 +86,51 @@ def may_overrule(existing: str | None, incoming: str) -> bool:
     return incoming in USER_SOURCES
 
 
+def _number_spelling(text: str) -> str:
+    """Comparison only. Keep the decimal inside one token through the clause and speaker checks."""
+    from kazma_core.documents.arabic import _DIGIT_FOLD
+    from kazma_core.memory.outside_source import _GROUP
+
+    text = re.sub(r"[−–](?=\d)", "-", _GROUP.sub("", text.translate(_DIGIT_FOLD)))
+    return re.sub(r"(?<=\d)\.(?=\d)", "٫", text)
+
+
+def _quantities(text: str) -> tuple[set[str], set[tuple[str, str]]]:
+    """The complete numbers with a minus sign, and each with the word or mark after it."""
+    from kazma_core.memory.outside_source import _NUMBER
+
+    numbers, units = set(), set()
+    for match in _NUMBER.finditer(text):
+        numbers.add(match[0])
+        if unit := _UNIT_AFTER.match(text, match.end()):
+            units.add((match[0], unit[1].casefold()))
+    return numbers, units
+
+
+def _same_quantities(message: str, text: str) -> bool:
+    """Whether *message* says each number of *text*, and no other number of the same thing:
+    "3 kids" stands in "3 lovely kids", "3 dogs" not in "2 dogs, 3 cats", "5 m" not in "5 km"."""
+    (said, near), (wanted, units) = _quantities(message), _quantities(text)
+    counted = {unit for _, unit in near}
+    return wanted <= said and all(
+        (number, unit) in near or len(unit) > 1 and unit.isalpha() and unit not in counted for number, unit in units)
+
+
+_UNIT_AFTER = re.compile(r"[ \t]*+(°?[^\W\d_]++[²³]?|[%٪°])")
+
+
 def _holds(message: str, text: str) -> bool:
     """Whether *message* holds all *text*'s content words. A
     hyphenated word counts as held when its parts are ("AUDIT-2611" in the
     message holds ``audit`` and ``2611``, and the reverse)."""
-    import re
-
     from kazma_core.memory.clause_subject import _NEGATIONS, _fold
     from kazma_core.memory.query_terms import content_terms
 
-    wanted = content_terms(text)
-    if not wanted:
+    message, text = _number_spelling(message), _number_spelling(text)
+    wanted = content_terms(text, digits=True)
+    if not wanted or not _same_quantities(message, text):
         return False
-    terms = content_terms(message)
+    terms = content_terms(message, digits=True)
     present = set(terms)
     for term in terms:
         present.update(part for part in term.split("-") if len(part) >= 2)
@@ -143,6 +175,7 @@ def home_context(message: str, value: str) -> bool:
     from kazma_core.memory.clause_subject import _TOKEN_RE, _fold, _plain_word
     from kazma_core.memory.outside_source import _CLAUSE
 
+    message, value = _number_spelling(message), _number_spelling(value)
     if supports_home("user", "lives_in", value, home_statement(message), outside=True):
         return True
     place, context, living = _fold(value), [], False
@@ -180,8 +213,10 @@ def agent_write_source(text: str, latest_user_message: str | None, *, read_outsi
     from kazma_core.memory.outside_source import _affirmed, holds_outside, users_words_hold
     from kazma_core.memory.remember_request import is_remember_request
 
-    message = own_words(latest_user_message)
+    message = _number_spelling(own_words(latest_user_message))
     outside = read_outside or holds_outside(latest_user_message)
+    compared = _number_spelling(latest_user_message or "")
+    text = _number_spelling(text)
     if is_remember_request(message):
         probe = text
         if predicate and (core := _positive_value(text)) != text and not _holds(_affirmed(message), core):
@@ -189,12 +224,12 @@ def agent_write_source(text: str, latest_user_message: str | None, *, read_outsi
         if not _holds(message, probe):
             return OUTSIDE_TEXT if outside else AGENT_ASSERTED
         relation = predicate if probe == text else "not " + predicate
-        if outside and not users_words_hold(probe, latest_user_message, names=names, predicate=relation):
+        if outside and not users_words_hold(probe, compared, names=names, predicate=relation):
             return OUTSIDE_TEXT
-        if predicate and fact_statement(latest_user_message, text, subject, predicate):
+        if predicate and fact_statement(compared, text, subject, predicate):
             return AGENT_ASSERTED
         return USER_EXPLICIT if is_plain(latest_user_message) else USER_STATED
-    if outside and not users_words_hold(text, latest_user_message, names=names, predicate=predicate):
+    if outside and not users_words_hold(text, compared, names=names, predicate=predicate):
         # The turn read outside text (*read_outside*: its state, by route;
         # or a fence in the message) and the user's own words do not hold
         # the value: it came from a page, a file, a mail or a forward.
