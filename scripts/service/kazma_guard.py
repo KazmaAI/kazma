@@ -1384,11 +1384,18 @@ class Notifier:
 
 
 @cache
-def _server_opener():
-    """The guard runs without importing the application."""
+def _peer_opener():
     from runpy import run_path
 
     return run_path(str(REPO_ROOT / "kazma-core/kazma_core/security/peer_integrity.py"))["open_server"]
+
+
+def _server_opener():
+    """The guard runs without importing the application, also while an update replaces that file."""
+    try:
+        return _peer_opener()
+    except (OSError, SyntaxError, LookupError, ValueError, ImportError):
+        return urllib.request.urlopen
 
 
 def _live_url(ready_url: str) -> str:

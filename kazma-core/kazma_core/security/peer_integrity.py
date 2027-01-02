@@ -132,6 +132,7 @@ def open_server(request, *, timeout: float):
         def proxy_open(self, req, proxy, type):
             if use_env_proxy((urlsplit(req.full_url).hostname or "").removesuffix(".")):
                 return super().proxy_open(req, proxy, type)
+            req.remove_header("Proxy-authorization")  # a hop before this one may have set it
             return None
 
     return urllib.request.build_opener(ServerProxy()).open(request, timeout=timeout)

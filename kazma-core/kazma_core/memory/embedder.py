@@ -45,7 +45,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
-from kazma_core.http_tls import trust_env
+from kazma_core.http_tls import shared_ssl_context, trust_env
 from kazma_core.observability.log_words import error_for_log
 from kazma_core.provider_endpoints import ENDPOINTS
 from kazma_core.providers import get_base_url
@@ -630,7 +630,7 @@ class OpenAICompatibleEmbedder:
         import httpx
 
         self._client = httpx.Client(
-            base_url=self._base_url, trust_env=trust_env(self._base_url),
+            base_url=self._base_url, trust_env=trust_env(self._base_url), verify=shared_ssl_context(),
             timeout=httpx.Timeout(self._timeout),
             headers={
                 "Authorization": f"Bearer {self._api_key}",

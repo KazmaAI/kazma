@@ -10,7 +10,7 @@ import click
 import yaml
 
 from kazma_core.eventloop import run_coroutine_sync
-from kazma_core.http_tls import trust_env
+from kazma_core.http_tls import shared_ssl_context, trust_env
 from kazma_core.hub.manifest_schema import SkillManifest, ValidationResult
 from kazma_core.hub.registry import HubInstallNotImplemented, KazmaHub
 from kazma_core.hub.validator import SkillValidator
@@ -66,7 +66,7 @@ def _http_request(
     last_error = None
     for attempt in range(retries):
         try:
-            with httpx.Client(timeout=timeout, trust_env=trust_env(url)) as client:
+            with httpx.Client(timeout=timeout, trust_env=trust_env(url), verify=shared_ssl_context()) as client:
                 if method.upper() == "GET":
                     resp = client.get(url)
                 elif method.upper() == "POST":

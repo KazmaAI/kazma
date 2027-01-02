@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
-from kazma_core.http_tls import server_client, trust_env
+from kazma_core.http_tls import server_client, shared_ssl_context, trust_env
 from kazma_core.spaces.scope import OWNER_SPACE_ID
 
 __all__ = [
@@ -170,7 +170,8 @@ def request_json(
     for base in candidate_api_bases():
         url = _json_url(base, path)
         try:
-            with httpx.Client(timeout=httpx.Timeout(timeout, connect=2.0), trust_env=trust_env(url)) as client:
+            with httpx.Client(timeout=httpx.Timeout(timeout, connect=2.0), trust_env=trust_env(url),
+                              verify=shared_ssl_context()) as client:
                 resp = client.request(method.upper(), url, json=payload, headers=headers)
             answered = True
             if resp.status_code in (401, 403):

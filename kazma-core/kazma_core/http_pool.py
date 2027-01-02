@@ -19,7 +19,7 @@ _clients: dict[bool, httpx.AsyncClient] = {}
 _client_lock = threading.Lock()
 
 
-def get_http_client(url: str = "") -> httpx.AsyncClient:
+def get_http_client(url: str) -> httpx.AsyncClient:
     """Get or create the global persistent httpx.AsyncClient instance.
 
     Thread-safe initialization. Reuses connection pool for efficiency.
@@ -43,7 +43,7 @@ def get_http_client(url: str = "") -> httpx.AsyncClient:
                 # (``security.ssrf.resolve_redirects``). The TLS context is the
                 # process's shared one, like every other async client (§35).
                 client = _clients[ambient] = httpx.AsyncClient(
-                    trust_env=trust_env(url),
+                    trust_env=trust_env(url),  # = ambient
                     limits=limits,
                     timeout=timeout,
                     follow_redirects=False,
