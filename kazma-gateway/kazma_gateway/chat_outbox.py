@@ -137,6 +137,7 @@ class ChatOutbox:
         # another is a dead process's (one Kazma per data folder).
         self.owner = uuid.uuid4().hex
         self._abandoned: set[str] = set()
+        self._unwritten: dict[str, tuple[str, float, str]] = {}  # outcomes a lock kept out
         self._schema_ready = False
 
     # -- the connection -----------------------------------------------------------
@@ -244,7 +245,13 @@ class ChatOutbox:
                           (row["target_id"], now))
             return state
 
-        return self._tx(work)
+        try:
+            state = self._tx(work)
+        except (sqlite3.Error, OSError):
+            self._unwritten[row_id] = (outcome, now, error)
+            raise
+        self._unwritten.pop(row_id, None)
+        return state
 
     def release_reserved(self, ids: list[str]) -> None:
         """A lock can outlast cleanup too. Remember those rows until the next writable pass."""
@@ -262,6 +269,9 @@ class ChatOutbox:
         ``(row id, reply, first tried at)`` for each to send, and the rows
         that ran out of time while waiting (now ``undeliverable``)."""
         now = time.time() if now is None else now
+        for row_id, (outcome, at, error) in list(self._unwritten.items()):
+            # A refused one is due at once: its wait has passed.
+            self.finish(row_id, outcome, 0.0 if outcome == "not_sent" else at, error)
         abandoned = self._abandoned.copy()
 
         def work(c: sqlite3.Connection):

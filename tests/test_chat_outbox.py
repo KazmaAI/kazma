@@ -580,3 +580,27 @@ async def test_only_the_recovered_answer_loses_its_warning(tmp_path, monkeypatch
     assert adapter.delivered[0] == answer
     assert len(adapter.delivered) == 2 and "/sessions" in adapter.delivered[1]
     assert box.counts() == {"unknown": 1, "sent": 2, "dropped": 1}
+
+
+@pytest.mark.parametrize("first", ["refused", "ok"])
+async def test_an_outcome_that_a_lock_kept_out_is_written_on_the_next_pass(tmp_path, monkeypatch, first):
+    """A refused reply stayed "sending" and was never tried again."""
+    import sqlite3
+    from unittest.mock import Mock
+
+    adapter = _Fake([first] if first != "ok" else [])
+    manager, box = _manager(tmp_path, adapter)
+    box.begin(_reply("one"), pending=True)
+    finish = box.finish
+
+    def locked(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(box, "_tx", Mock(side_effect=sqlite3.OperationalError("database is locked")))
+            return finish(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box, "finish", locked)
+        await manager._drain_outbox_once()
+    assert box.counts() == {"sending": 1}
+    await manager._drain_outbox_once()
+    assert adapter.delivered == ["one"] and box.counts() == {"sent": 1}
