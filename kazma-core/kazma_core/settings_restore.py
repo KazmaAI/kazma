@@ -83,7 +83,7 @@ from kazma_core.security.key_places import ENTRIES, GROUPS, entry_place, group_p
 from kazma_core.security.url_credentials import display_address, mask_url_credentials, same_address, url_has_credentials
 from kazma_core.settings_shown import plain, spelled
 from kazma_core.settings_names import FREE, READ, WHOLE, takes_free_names
-from kazma_core.settings_places import VaultUnreadable, at_its_mail_service, built_in, open_vault, remembered, shown_address
+from kazma_core.settings_places import VaultUnreadable, at_its_mail_service, built_in, open_vault, own_places, remembered, shown_address
 from kazma_core.settings_validation import OFFSITE_NEW_SERVER, SettingRejected, base_key, check_offsite_server, validate_setting
 from kazma_core.url_utils import url_is_this_pc
 
@@ -1010,13 +1010,15 @@ class _Planner:
         return found + [at for at in _secret_paths(entry)
                         if at[0] in ("env", "auth", "headers") and _present(entry[at[0]][at[1]])]
 
-    def _beside(self, label: str) -> tuple[str, bool, str]:
-        return self.at.get(max((one for one in self.at if f"{label}.".startswith(f"{one}.")), key=len, default=""), ("", True, ""))
+    def _beside(self, label: str) -> tuple[str, frozenset[str] | None, str]:
+        """The address beside the key at *label*, the service's own ones when it is one of them, and its words.
+        None: no address goes with this key."""
+        return self.at.get(max((one for one in self.at if f"{label}.".startswith(f"{one}.")), key=len, default=""), ("", None, ""))
 
     def _joins(self, label: str, value: Any) -> bool:
-        place, own, _leads = self._beside(label)
-        names = re.findall(r'vault://([^"\\]+)', json.dumps(value, ensure_ascii=False, default=str))
-        return own or bool(place and names) and all(self.remembered(name) == place for name in names)
+        place, ours, _leads = self._beside(label)
+        notes = {self.remembered(name) for name in re.findall(r'vault://([^"\\]+)', json.dumps(value, ensure_ascii=False, default=str))}
+        return ours is None or (notes <= ours | {"", place} if ours else bool(place) and notes == {place})
 
     def _filled(self, label: str, value: Any, held: Any) -> Any:
         """*value* of the file as the merge leaves it: where a key is held here, that one stands."""
@@ -1026,6 +1028,20 @@ class _Planner:
         keeps = _hides_a_key(value) if isinstance(value, list) else self._secretish(label, value) or self._secretish(label, held)
         return held if keeps and _present(held) else value
 
+    def _keys_lead_elsewhere(self, label: str, filled: dict[str, Any], now: dict[str, Any], place: str, ours: frozenset[str]) -> bool:
+        """Whether a key that the vault holds for the provider *filled* was typed for another address than *place*, or
+        nothing shows that its own was typed for it. Only a server of this PC needs no key."""
+        from kazma_core.provider_check import STORED_SECRET_FIELDS
+
+        slot = f"cfg:{self._reference(label)}."
+        names = {"api_key", *(name for name in STORED_SECRET_FIELDS if is_vault_ref(filled.get(name)))}
+        notes = {self.remembered(slot + name) for name in names if self.vault_has(slot + name) is not False} - {""}
+        if ours:  # nor does it go to the provider's own
+            return not notes <= ours
+        keyless = self.vault_has(slot + "api_key") is False and not self._holds_key(now.get("api_key"))
+        known = self.remembered(slot + "api_key") == place or keyless and url_is_this_pc(filled.get("base_url"))
+        return not known or not notes <= {place}
+
     def _settled(self, base: str, label: str, item: dict[str, Any], now: dict[str, Any]) -> dict[str, Any] | None:
         """*now*, the entry held here, as *item* of the file is merged into it: without the keys that do not belong to
         the address the entry then has. None: the entry stays as it is here, or is not taken."""
@@ -1034,11 +1050,13 @@ class _Planner:
         listed = base in ENTRIES
         filled = self._filled(label, item, now)
         place, was = (entry_place(base, one) for one in (filled, now))
-        own = built_in(filled, place) if base == "providers.list" else not listed and not base.startswith("models.saved.") and not any(
+        ours = own_places(filled) if base == "providers.list" else frozenset()
+        ours = ours if place in ours else frozenset()
+        bare = not listed and not base.startswith("models.saved.") and not any(
             _PLACE_FIELD.search(name) and _present(value) for name, value in filled.items())
         command = _launch(filled) if base == mcp.CONFIG_KEY else []
         leads = shown_address(filled, command)
-        self.at[label] = (place, own, leads)
+        self.at[label] = (place, None if bare else ours, leads)
         same = bool(now) and place == was and (listed or all(
             _same_place(value, now.get(name)) for name, value in filled.items() if _PLACE_FIELD.search(name)))
         stays = False
@@ -1052,10 +1070,8 @@ class _Planner:
                 if "vault://" in word and command != previous:
                     slot = f"cfg:{self._reference(label)}.command.{index}"
                     stays |= word.partition("vault://")[2] != slot or not self.vault_has(slot) or self.remembered(slot) != place
-        elif base == "providers.list" and not (same or own):
-            slot = f"cfg:{self._reference(label)}.api_key"
-            keyless = self.vault_has(slot) is False and not self._holds_key(now.get("api_key"))
-            stays = self.remembered(slot) != place and not (keyless and url_is_this_pc(filled.get("base_url")))
+        elif base == "providers.list" and not same:
+            stays = self._keys_lead_elsewhere(label, filled, now, place, ours)
         elif base == "email.accounts":
             alias = label.partition(":")[2]
             keys = [f"email.account.{alias}.{one}" for one in ("refresh_token", "password")]
@@ -1185,15 +1201,17 @@ class _Planner:
                 together, variables = _KEY_BESIDE[parent]
                 one, other = (str(rows.get(f"{parent}.api_key_env") or "KAZMA_EMBED_API_KEY").strip() for rows in (held, after))
                 same = place == group_place(settings, held.get)
-                known = [self.remembered(f"cfg:{prefix}{key}") == place for key in keys]
-                held_elsewhere = any(not match and (self._holds_key(held.get(key)) or self._does_not_open(held.get(key)))
-                                     for key, match in zip(keys, known))
-                blocked = one != other or not (same or own) and (held_elsewhere or variables and not any(known))
+                notes = [self.remembered(f"cfg:{prefix}{key}") for key in keys]
+                fits = (place, group_place(settings, shipped.get)) if own else (place,)
+                astray = [note not in fits and bool(note or not own) for note in notes]  # typed for another address
+                held_elsewhere = any(wrong and (self._holds_key(held.get(key)) or self._does_not_open(held.get(key)))
+                                     for key, wrong in zip(keys, astray))
+                blocked = one != other or not same and (held_elsewhere or not own and variables and place not in notes)
                 if blocked:
                     said = _leads_elsewhere(leads if one == other else other)
                     self.staying.update({f"{prefix}{parent}.{name}": said for name in together})
                 for key in keys:
-                    self.at.setdefault(prefix + key, ("" if blocked else place, own and not blocked, leads))
+                    self.at.setdefault(prefix + key, ("" if blocked else place, frozenset(fits if own and not blocked else ()), leads))
 
     def decide(self, key: str, value: Any) -> None:
         plan = self.plan

@@ -163,43 +163,55 @@ def _entries(key: str, stored: Any) -> list[tuple[str, dict[str, Any]]]:
             if isinstance(entry, dict) and (name := _text(entry.get(ENTRIES[key])))]
 
 
-def _places(store: Any, keys: Iterable[str]) -> dict[str, str]:
-    """Each vault name that the settings *keys* refer to, and its address now."""
+def _places(store: Any, keys: Iterable[str], raw: Callable[[str], Any]) -> dict[str, str]:
+    """Each vault name that the settings *keys* refer to, and its address now; *raw* answers a setting as it is stored."""
+    from kazma_core.settings_validation import base_key
+
     found: dict[str, str] = {}
-    raw = store._stored_raw
 
     def read(name: str) -> Any:
         return store.get(name) if (value := raw(name)) is None else value
 
     for key in keys:
-        if key in ENTRIES:
-            for name, entry in _entries(key, raw(key)):
-                own = ([f"email.account.{name}.{one}" for one in ("password", "refresh_token")] if key == "email.accounts"
-                       else _references(entry, f"cfg:{key}.{name}."))
-                found.update(dict.fromkeys(own, entry_place(key, entry)))
-        elif key.startswith(_PROFILES) and isinstance(profile := raw(key), dict):
-            found.update(dict.fromkeys(_references(profile, f"cfg:{key}."), entry_place(key, profile)))
+        base = base_key(key)  # a space's own setting is ``tenant.<id>.<key>``, and so is its key in the vault
+        space = key.removesuffix(base)
+        if base in ENTRIES:
+            for name, entry in _entries(base, raw(key)):
+                own = ([f"email.account.{name}.{one}" for one in ("password", "refresh_token") if not space]
+                       if base == "email.accounts" else _references(entry, f"cfg:{key}.{name}."))
+                found.update(dict.fromkeys(own, entry_place(base, entry)))
+        elif base.startswith(_PROFILES) and isinstance(profile := raw(key), dict):
+            found.update(dict.fromkeys(_references(profile, f"cfg:{key}."), entry_place(base, profile)))
         for settings, held in GROUPS:
-            if key in settings or key in held:
-                found.update({f"cfg:{one}": group_place(settings, read)
-                              for one in held if raw(one) == f"vault://cfg:{one}"})
+            if base in settings or base in held:
+                found.update({f"cfg:{space}{one}": group_place([space + name for name in settings], read)
+                              for one in held if raw(space + one) == f"vault://cfg:{space}{one}"})
     return found
+
+
+def _with_keys(names: Iterable[str]) -> list[str]:
+    """Those of the settings *names*, a space's own among them, that name a key or the address of one."""
+    from kazma_core.settings_validation import base_key
+
+    return [name for name in names if (base := base_key(name)) in ENTRIES or base.startswith(_PROFILES) or group_of(base)]
 
 
 def note_saved(store: Any, keys: Iterable[str] | None) -> None:
     """After a save of the settings *keys*: remember where the keys that they name are used."""
-    concerned = [key for key in keys or () if key in ENTRIES or key.startswith(_PROFILES) or group_of(key)]
     from kazma_core.security.vault import get_vault
 
-    if concerned and not _FILES_ROWS.get() and (places := _places(store, concerned)) and (vault := get_vault()) is not None:
+    concerned = _with_keys(keys or ())
+    if concerned and not _FILES_ROWS.get() and (places := _places(store, concerned, store._stored_raw)) and (vault := get_vault()) is not None:
         vault.note_places(places)
 
 
 def note_at_start(store: Any) -> None:
-    """Once per vault: remember it for the keys that the install already holds."""
+    """Once per vault: remember it for the keys that the install and its spaces already hold.
+    One reading decides. Again at the next start when it was empty, or while a key in it is not in the vault yet."""
+    from kazma_core.config_store import vaulted_paths
     from kazma_core.security.vault import get_vault
 
-    if (vault := get_vault()) is not None:
-        profiles = [key for key in store.get_category("models") if key.startswith(_PROFILES)]
-        keys = [*ENTRIES, *profiles, *(settings[0] for settings, _keys in GROUPS)]
-        vault.note_places(_places(store, keys), at_start=True)
+    held = {name: value for rows in store.get_all().values() for name, value in rows.items()}
+    keys = _with_keys(held)
+    if held and (vault := get_vault()) is not None:
+        vault.note_places(_places(store, keys, held.get), at_start=True, last=not any(vaulted_paths(key, held[key]) for key in keys))
