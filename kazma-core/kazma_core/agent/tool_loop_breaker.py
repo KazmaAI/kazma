@@ -10,6 +10,7 @@ Design goals:
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -36,6 +37,9 @@ __all__ = [
     "WAITING_TOOLS",
     "stagnation_signatures",
 ]
+
+# The paging scan compares raw provider history and new calls in the same graph.
+paging_executor: ContextVar[Any] = ContextVar("paging_executor", default=None)
 
 HARD_FAILURE_THRESHOLD = 3
 
@@ -376,6 +380,9 @@ def normalized_tool_signature(name: str, arguments: Any) -> str:
     import json as _json
     import re as _re
 
+    from kazma_core.agent.tool_registry import typed_tool_arguments
+
+    arguments = typed_tool_arguments(paging_executor.get(), name, arguments)
     try:
         blob = _json.dumps(arguments, sort_keys=True, default=str, ensure_ascii=False)
     except Exception:
