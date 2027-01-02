@@ -605,7 +605,7 @@ def test_retention_expires_only_finished_documents(tmp_path, monkeypatch, backen
     now, removed = datetime.now(UTC), set()
     tombs = {"deleted", "held", "restored", "young"} | ({"running"} if case != "no_jobs" else set())
     states = {"replaced": "rejected ready", "good": "ready dead_letter rejected", "cancelled": "cancelled ready",
-              "no_jobs": "ready ready", "recent": "rejected ready", "running": "parsing"}
+              "no_jobs": "ready ready", "recent": "rejected cancelled ready", "running": "parsing"}
     for name in [*sorted(tombs), "recent", case]:
         doc = None
         for i, state in enumerate(states.get(name, "ready" if name in tombs else name).split()):

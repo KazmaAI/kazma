@@ -2010,7 +2010,7 @@ class DocumentRepository:
 
     def gc_delete_blob_ids(self, ids: list[str]) -> int:
         deleted = 0
-        with self._lock:
+        with self._write_transaction():  # one commit, or others wait for hundreds
             for blob_id in ids:
                 try:
                     self._conn.execute("DELETE FROM document_blobs WHERE id = ?", (blob_id,))

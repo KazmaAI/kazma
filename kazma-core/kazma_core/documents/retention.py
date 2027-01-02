@@ -274,10 +274,12 @@ class DocumentGarbageCollector:
             current = {(r["tenant_id"], r["document_id"], r["id"]): r["current_version_id"] for r in run(catalog,
                 """SELECT v.tenant_id,v.document_id,v.id,d.current_version_id FROM document_versions v
                    JOIN documents d ON d.tenant_id=v.tenant_id AND d.id=v.document_id""").fetchall()}
+            soon = now - timedelta(days=min(cfg.retention_rejected_days, cfg.retention_dead_letter_days))
             for cur in queues:
-                for r in run(cur, "SELECT tenant_id,document_id,version_id,state FROM document_jobs").fetchall():
+                for r in run(cur, "SELECT tenant_id,document_id,version_id,state,updated_at FROM document_jobs").fetchall():
                     key = r["tenant_id"], r["document_id"], r["version_id"]
-                    if key not in current or (current[key] != key[2] and r["state"] != "ready"):
+                    if key not in current or (current[key] != key[2] and r["state"] != "ready"
+                                              and datetime.fromisoformat(str(r["updated_at"])) < soon):
                         candidates.add(key[:2])
             plan = (item for key in sorted(candidates) for item in self._units(
                 run, catalog, queues, reservations, key, cfg, now, postgres and not dry_run))
@@ -332,6 +334,7 @@ class DocumentGarbageCollector:
         if tomb:
             return
         cutoffs = {"rejected": now - timedelta(days=cfg.retention_rejected_days),
+                   "cancelled": now - timedelta(days=cfg.retention_rejected_days),
                    "dead_letter": now - timedelta(days=cfg.retention_dead_letter_days)}
         groups = {}
         for job in jobs:
@@ -341,8 +344,8 @@ class DocumentGarbageCollector:
                 continue
             exists = run(catalog, "SELECT 1 FROM document_versions" + where + " AND id=?", (*key, version)).fetchone()
             if not exists or (doc and version != doc["current_version_id"] and all(
-                    j["state"] == "cancelled" or (j["state"] in cutoffs and
-                    datetime.fromisoformat(str(j["updated_at"])) < cutoffs[j["state"]]) for j in group)):
+                    j["state"] in cutoffs and
+                    datetime.fromisoformat(str(j["updated_at"])) < cutoffs[j["state"]] for j in group)):
                 yield (*key, version), len(group)
 
     @staticmethod
