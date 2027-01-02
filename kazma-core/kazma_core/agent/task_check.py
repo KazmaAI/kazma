@@ -320,6 +320,40 @@ def _call_named(
     return min(found)[1] if found else ""
 
 
+def _claim_named_read(ledger: TaskLedger, state: dict, results: dict, used: set[str]) -> None:
+    """A locked plan may call a read 'external'. Require the actual tool
+    named by the step, so an unrelated lookup never proves a write."""
+    from kazma_core.agent.outside_request import words
+    from kazma_core.agent.step_proof import call_arguments, refusal
+    from kazma_core.safety.side_effects import get_effect_profile, is_plain_read, writes_only_working_state
+
+    if not ((ledger.constraints or {}).get("read_only") or "read_only" in (state.get("hard_constraints") or [])):
+        return
+    step = next((s for s in ledger.steps if s.status == "running"), None)
+    if not step:
+        return
+    calls = [
+        (cid, tr) for cid, tr in results.items()
+        if cid not in used and not writes_only_working_state(str(tr.get("name") or ""))
+        and (tr.get("iteration") is None or int(tr["iteration"]) >= step.opened_at_iter)
+    ]
+    if len(calls) != 1:
+        return
+    cid, tr = calls[0]
+    name = str(tr.get("name") or "")
+    if tr.get("iteration") is None or not _is_successful_tool_result(tr):
+        return
+    if not is_plain_read(name) or step.pending_claim and step.pending_claim.get("call_id") not in (cid, name):
+        return
+    named = {w for w in words(step.title.lower()) if get_effect_profile(w).registered}
+    if named != {name}:
+        return
+    if refusal(LedgerStep(step.title, kind="read"), name, call_arguments(state.get("messages"), cid)):
+        return
+    step.kind = "read"
+    step.pending_claim = {"call_id": cid}
+
+
 def _verify_pending_claims(
     ledger: TaskLedger,
     state: dict[str, Any],
@@ -335,6 +369,7 @@ def _verify_pending_claims(
         for s in ledger.steps
         if s.status == "done" and isinstance(s.evidence, dict) and s.evidence.get("call_id")
     }
+    _claim_named_read(ledger, state, tool_results, used_call_ids)
     synthesis_done = sum(1 for s in ledger.steps if s.status == "done" and s.kind == "synthesis")
     any_accepted = False
     refusals: list[str] = []
@@ -1022,12 +1057,15 @@ async def _check_live_task(
             ledger.touch()
             if not await _save_ledger(ledger):
                 return _gone_meanwhile(ledger)
+            from kazma_core.agent.graph_respond import _add_line
             from kazma_core.agent.plan_card import notify_plan
 
             notify_plan(ledger.thread_id)
-            q_text = _read_only_question(user_text, write_steps)
+            # The question is part of the answer on every transport. A failure
+            # notice would replace the answer when the session is saved.
+            _add_line(messages, _read_only_question(user_text, write_steps))
             return {
-                "messages": messages + [{"role": "assistant", "content": q_text, "task_notice": True}],
+                "messages": messages,
                 "next_node": NodeName.RESPOND,
                 "task_check_nudge": False,
             }

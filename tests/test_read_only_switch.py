@@ -7,6 +7,14 @@ does not lock the whole turn.
 
 from __future__ import annotations
 
+import ast
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+from kazma_core.agent.state import SupervisorState, initial_supervisor_state
 from kazma_core.agent.task_check import _read_only_question_due
 from kazma_core.agent.task_ledger import LedgerStep, TaskLedger
 from kazma_core.agent.turn_input import parse_hard_constraints, pin_read_only
@@ -71,3 +79,178 @@ def test_a_read_only_turn_keeps_the_plan_tool_and_drops_writes() -> None:
     names = [t["function"]["name"] for t in kept]
     assert "task_plan" in names and "web_search" in names
     assert "file_write" not in names
+
+
+def _input_keys(source):
+    """Literal fields set by turn builders and the helpers that pin their inputs."""
+    names = {"input_state", "initial_state", "graph_input", "graph_state", "_runtime_fields"}
+    if any(s in source for s in ("initial_supervisor_state", "run_agent_turn(", "build_turn_working_memory")):
+        names.add("state")  # In task_driver only graph_input goes in. state is the output.
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            if getattr(node.value, "id", None) in names and isinstance(node.slice, ast.Constant):
+                yield node.slice.value
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if getattr(target, "id", None) in names and isinstance(node.value, ast.Dict):
+                yield from (k.value for k in node.value.keys if isinstance(k, ast.Constant))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "run_agent_turn":
+            for kw in node.keywords:
+                if kw.arg == "state" and isinstance(kw.value, ast.Dict):
+                    yield from (k.value for k in kw.value.keys if isinstance(k, ast.Constant))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if getattr(node.func.value, "id", None) in names and node.func.attr in ("update", "setdefault"):
+                yield from (k.arg for k in node.keywords if k.arg)
+                for arg in node.args:
+                    if isinstance(arg, ast.Dict):
+                        yield from (k.value for k in arg.keys if isinstance(k, ast.Constant))
+                    elif isinstance(arg, ast.Constant) and node.func.attr == "setdefault":
+                        yield arg.value
+
+
+def test_every_turn_input_has_a_graph_channel():
+    from kazma_core.agent.turn_input import build_turn_working_memory
+
+    fields = SupervisorState.__annotations__.keys()
+    planted = "state = initial_supervisor_state()\nstate['lost'] = 1\ninput_state.update(extra=True)"
+    assert set(_input_keys(planted)) - fields == {"lost", "extra"}
+    keys = set(initial_supervisor_state()) | set(build_turn_working_memory("Read only"))
+    root = Path(__file__).resolve().parents[1]
+    for path in root.glob("kazma-*/kazma_*/**/*.py"):
+        if path.parts[len(root.parts) + 1].endswith("_tests"):
+            continue
+        source = path.read_text(encoding="utf-8-sig")
+        if any(s in source for s in ("initial_supervisor_state", "run_agent_turn(", "build_turn_working_memory",
+                                     "graph_input[", "input_state[", "graph_input.", "input_state.")):
+            keys.update(_input_keys(source))
+    assert keys - fields == set()
+    assert initial_supervisor_state()["read_only_pinned"] is False
+
+
+@pytest.mark.parametrize("switch,tool", [(True, "web_search"), (False, "web_search"),
+                                         (True, "file_write"), (False, "file_write")])
+def test_read_only_saved_turn(tmp_path, monkeypatch, switch, tool):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from kazma_core.llm_stream import StreamDelta
+    from kazma_ui.active_turns import reset_active_turns
+    from kazma_ui.delivery import reset_turn_broker
+    from kazma_ui.session_manager import reset_session_manager
+    from kazma_ui.sse_chat import create_sse_chat_router
+    from kazma_ui.turn_document import hydrate_message, text_of
+    from tests.test_long_runs_stage2d_safety_and_acceptance import (
+        _FakeResp, _RealPlanToolExecutor, _TC, _build_real_graph, _setup_env,
+    )
+
+    cs, tl = _setup_env(tmp_path, monkeypatch)
+    reset_active_turns()
+    reset_turn_broker()
+    store = reset_session_manager()
+    answer = "Login: example. Complete: true."
+    steps = [{"title": f"Call {tool} once", "kind": "external"}]
+    calls = [_TC("plan", "task_plan", {"action": "create", "steps": steps}),
+             _TC("call", tool, {"path": "out.md"} if tool == "file_write" else {"q": "example"})]
+
+    class Model:
+        async def chat(self, *args, **kwargs):
+            return _FakeResp(tool_calls=[calls.pop(0)]) if calls else _FakeResp(content=answer)
+
+        async def chat_stream(self, *args, **kwargs):
+            reply = await self.chat(*args, **kwargs)
+            if reply.content:
+                yield StreamDelta(content=reply.content)
+            yield StreamDelta(response=reply)
+
+        ainvoke = chat
+
+    try:
+        executor = _RealPlanToolExecutor()
+        executor.execute = AsyncMock(wraps=executor.execute)
+        graph = _build_real_graph(Model(), executor=executor, checkpointer=MemorySaver())
+        app = FastAPI()
+        app.include_router(create_sse_chat_router(graph=graph, system_prompt="You are Kazma."))
+        prompt = "Check the login." if switch else "Read only. Check the login."
+        with TestClient(app) as client:
+            resp = client.post("/api/chat/stream", json={"message": prompt, "session_id": "ro", "read_only": switch})
+            assert "event: done" in resp.text, resp.text[-500:]
+        session = store.get("ro")
+        [row] = [hydrate_message(m) for m in session.messages if m["role"] == "assistant"]
+        [plan] = tl.get_ledger_store().history(session.thread_id, limit=1)
+        assert "file_write" not in [c.args[0] for c in executor.execute.await_args_list]
+        assert not calls
+        if tool == "web_search":
+            assert plan.task_state == "done" and plan.steps[0].evidence["call_id"] == "call"
+        elif switch:
+            assert plan.task_state != "waiting"
+            assert "Keep read-only" not in row["content"]
+            return
+        else:
+            assert plan.waiting_on == {"kind": "answer", "ref": "read_only"}
+        done = next(json.loads(f.split("data: ", 1)[1]) for f in resp.text.split("\n\n") if "event: done\n" in f)
+        assert not done.get("notice")
+        texts = [p["text"].strip() for p in row["parts"] if p["type"] == "text"]
+        assert texts == [row["content"]]
+        for text in (done["content"], row["content"], text_of(row["parts"])):
+            assert text.count(answer) == 1, text
+            assert text.count("Keep read-only") == int(tool == "file_write"), text
+            assert "Keep read-only" not in text.split(answer)[0]
+    finally:
+        reset_active_turns()
+        reset_turn_broker()
+        reset_session_manager()
+        tl.reset_ledger_store()
+        cs.reset_config_store()
+
+
+async def test_chat_app_keeps_the_answer_before_the_question(tmp_path, monkeypatch):
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from kazma_gateway.agent_handler.graph import create_graph_handler
+    from kazma_gateway.gateway import IncomingMessage
+    from tests.test_long_runs_stage2d_safety_and_acceptance import _FakeResp, _TC, _build_real_graph, _setup_env
+
+    cs, tl = _setup_env(tmp_path, monkeypatch)
+    answer = "وجدت ثلاثة ملفات."
+    plan = {"action": "create", "steps": [{"title": "احفظ التقرير", "kind": "write"}]}
+
+    class Model:
+        planned = False
+
+        async def chat(self, *args, **kwargs):
+            if self.planned:
+                return _FakeResp(content=answer)
+            self.planned = True
+            return _FakeResp(tool_calls=[_TC("p", "task_plan", plan)])
+
+        ainvoke = chat
+
+    try:
+        manager = AsyncMock()
+        manager.adapter_named = lambda platform: None
+        model = Model()
+        graph = _build_real_graph(model, checkpointer=MemorySaver())
+        handler = create_graph_handler(graph=graph, manager=manager, system_prompt="You are Kazma.")
+        await handler(IncomingMessage(platform="telegram", sender_id="telegram:user",
+                                      text="مراجعة فقط، لا تغيّر أي شيء", context_metadata={"chat_id": "check"}))
+        text = "\n".join(c.args[0].text for c in manager.send.call_args_list)
+        assert text.count(answer) == text.count("هل تريد الإبقاء") == 1, text
+        assert text.index(answer) < text.index("هل تريد الإبقاء")
+    finally:
+        tl.reset_ledger_store()
+        cs.reset_config_store()
+
+
+def test_only_the_named_successful_read_proves_the_step():
+    from kazma_core.agent.task_check import _verify_pending_claims
+    from tests.test_plan_steps_prove_and_settle import _state
+
+    for title, failed in [("Write the report", False), ("Call github_follow_back", True),
+                          ("استدعِ github_follow_back", False)]:
+        step = LedgerStep(title, status="running", kind="write", id="s1", pending_claim={"call_id": "c"})
+        state = _state(("c", "github_follow_back", {}))
+        state["hard_constraints"] = ["read_only"]
+        state["tool_results"]["c"]["is_error"] = failed
+        accepted, _ = _verify_pending_claims(TaskLedger(thread_id="t", steps=[step]), state)
+        assert accepted == title.startswith("استدعِ")
