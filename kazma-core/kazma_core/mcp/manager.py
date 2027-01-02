@@ -726,18 +726,19 @@ async def _http_deadline(handle: MCPServerHandle, *, serialize: bool = False):
 
 
 async def _post(handle: MCPServerHandle, url: str, raw: str, headers: dict[str, str]) -> tuple[httpx.Response, str]:
-    """Count decoded bytes as they arrive, including on errors and lengthless streams."""
+    """The whole answer, an error's too, unpacked only up to the limit."""
+    from kazma_core.web_acquire.http import read_response_capped
+
     if handle.http is None:
         client = "SSE" if handle.transport == "sse" else "Streamable HTTP"
         raise MCPBridgeError(f"{client} client '{handle.name}' not initialized")
     limit = _message_limit()
-    body = bytearray()
+    headers = {**headers, "Accept-Encoding": "gzip, deflate"}  # what read_response_capped unpacks
     async with handle.http.stream("POST", url, content=raw, headers=headers) as response:
-        async for part in response.aiter_bytes():
-            if len(body) + len(part) > limit:
-                raise _ReplyLimit(f"The response from MCP server '{handle.name}' is too large (limit {limit} bytes).")
-            body.extend(part)
-        return response, body.decode(response.encoding or "utf-8", errors="replace")
+        answer, body, cut = await read_response_capped(response, limit)
+    if cut:
+        raise _ReplyLimit(f"The response from MCP server '{handle.name}' is too large (limit {limit} bytes).")
+    return answer, body
 
 
 # ══════════════════════════════════════════════════════════════════════════

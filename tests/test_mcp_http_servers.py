@@ -201,6 +201,31 @@ async def test_one_limit_on_bytes_without_content_length(servers, manager, monke
         assert not (await manager.execute_mcp_tool("notes", "read_note", {}))["is_error"]
 
 
+async def test_a_packed_answer_is_unpacked_only_up_to_the_limit(monkeypatch):
+    import gzip
+    import tracemalloc
+
+    import httpx
+    from kazma_core.mcp.manager import MCPServerHandle, _post
+
+    packed = gzip.compress(bytes(64 << 20))
+    monkeypatch.setenv("KAZMA_MCP_STDIO_LIMIT", str(256 * 1024))
+
+    async def body():
+        yield packed
+
+    answer = httpx.MockTransport(lambda _request: httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=body()))
+    async with httpx.AsyncClient(transport=answer) as http:
+        handle = MCPServerHandle("notes", "sse", url="https://example.invalid", http=http)
+        tracemalloc.start()
+        try:
+            with pytest.raises(MCPBridgeError, match="too large"):
+                await _post(handle, handle.url, "{}", {})
+            assert tracemalloc.get_traced_memory()[1] < 16 << 20
+        finally:
+            tracemalloc.stop()
+
+
 @pytest.mark.parametrize("transport, written, asked, stream", [
     ("streamable_http", "/mcp", "/mcp", False),
     ("streamable_http", "/mcp/", "/mcp/", True),
