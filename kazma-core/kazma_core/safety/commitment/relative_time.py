@@ -521,9 +521,9 @@ _PERIODS = {
     **dict.fromkeys(_NIGHT.split("|"), "night"),
 }
 _PERIOD = rf"(?:[ap]\.?m\b\.?|(?:in the |at |في )?(?:{'|'.join(_PERIODS)})\b)"
-# With no introductory word, require minutes or a period. A number on its own could count things.
+# With no introductory word, require ":" and minutes, or a period. "20.00" and "3" could be an amount.
 _RE_CLOCK = re.compile(
-    rf"(?<!\w)(?:(?:at\b|الساعه|ساعه) *+|(?=\d{{1,2}}(?:[:.]\d\d| ?{_PERIOD})))"
+    rf"(?<!\w)(?:(?:at\b|الساعه|ساعه) *+|(?=\d{{1,2}}(?::\d\d|(?:\.\d\d)? ?{_PERIOD})))"
     rf"(\d{{1,2}})(?:[:.](\d{{2}}))?(?: ?o['’]clock)?(?: ?({_PERIOD}))?(?!\w|[:.]\d)")
 _PARTS = rf"(?:early |in the |في |من ){{0,2}}(?:{_MORNING}|{_AFTERNOON}|{_EVENING})\b"
 _PART_AT = rf"(?: ?[,،](?= {_PARTS}(?: (?:at|الساعه) \d|\W*$)))?"  # "tomorrow, in the morning at 6"
@@ -1455,16 +1455,17 @@ def _times_said(text: str, request_at: datetime, zone: tzinfo | None, matched: b
     return words, [named, *times] if named else times
 
 
-_FILLER = frozenset("on for in the please exactly sharp في عند حق خلال لو سمحت بالضبط من".split())
+_FILLER = frozenset("on for in the please exactly sharp around في عند حق خلال لو سمحت بالضبط من حوالي".split())
 _TIME_HINTS = set(_PERIODS) | set(_HOURS) | {
-    "at", "or", "او", "الساعه", "half", "quarter", "ونص", "وربع", "نصف", "نص", "منتصف",
+    "at", "or", "او", "between", "بين", "الساعه", "half", "quarter", "ونص", "وربع", "نصف", "نص", "منتصف",
     "lunch", "breakfast", "dinner", "sunset", "sunrise", "dawn", "dusk", "tonight",
     "الغدا", "الغداء", "الغروب", "الشروق", "الليله", "الضحي", "ظهر", "عصر", "ليل",
 }
 
 
-def _unread(side: str, timing_only: bool, *, before: bool) -> bool:
-    """A tool argument contains only time words. The person's sentence also has an errand."""
+def _unread(side: str, timing_only: bool, *, before: bool, read: bool = False) -> bool:
+    """A tool argument contains only time words. The person's sentence also has an errand:
+    with its clock *read*, "pay 20.00 tomorrow at 9am" names an amount, not a second hour."""
     if not timing_only and not before and (_RE_N_UNITS_EN.match(side.lstrip()) or _RE_AR_UNIT.match(side.lstrip())):
         return False  # Another duration belongs to the errand, e.g. "2 hours before the flight".
     tokens = re.findall(r"\w++", side.replace("a.m", "am").replace("p.m", "pm"))
@@ -1473,7 +1474,7 @@ def _unread(side: str, timing_only: bool, *, before: bool) -> bool:
             if not before and timing_only:
                 return True
             continue
-        if word in _FILLER:
+        if word in _FILLER or read and before and not timing_only and word.isdecimal():
             continue
         return timing_only or word in _TIME_HINTS or any(c.isdecimal() for c in word)
     return False
@@ -1501,7 +1502,7 @@ def _day_clock(words: str, expr: TimeExpression, res: RemindResolution, zone: tz
     # "Tomorrow night at 7 am" names two parts of the day.
     two = (clock and found[3] and part and part.end() <= found.start()
            and _read_hour(found[1], clock[1], part[part.lastindex]) != clock)
-    if not (beside or two or day and (_unread(left, timing_only, before=True) or _unread(right, timing_only, before=False))):
+    if not (beside or two or day and (_unread(left, timing_only, before=True, read=clock is not None) or _unread(right, timing_only, before=False))):
         if clock is not None:
             return clock
         if not found and fire.astimezone(zone).hour in hours and not _RE_CLOCK_NAMED.search(words):

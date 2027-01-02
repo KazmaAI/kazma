@@ -273,6 +273,22 @@ def _check_pair(authorize, days, en_day, ar_day, due, en, ar):
                 assert decide(words + extra, "yes").decision == "deny"
 
 
+@pytest.mark.parametrize("text,due", [
+    ("remind me tomorrow to pay 20.00 kd", "09:00"), ("ذكرني باجر أحول 10.00 دينار", "09:00"),
+    ("remind me to pay the 8.50 invoice tomorrow at 4pm", "16:00"),
+    ("ذكرني أشتري 1.50 كيلو باجر الساعة 4 العصر", "16:00"),
+    ("remind me tomorrow at 8.30 to call Dana", "08:30"), ("ذكرني باجر 3.30 العصر أتصل بدانة", "15:30"),
+    ("remind me to pay 20.00 tomorrow at 9am", "09:00"), ("ذكرني أحول 20.00 باجر الساعة 9 الصبح", "09:00"),
+    ("remind me tomorrow around 3pm to call Dana", "15:00"), ("remind me tomorrow around 3 to call Dana", None),
+    ("remind me to call Dana at 5 tomorrow at 9am", None), ("ذكرني باجر حوالي 3 أتصل بدانة", None),
+    ("remind me tomorrow between 3pm and 5pm to call Dana", None), ("ذكرني باجر بين 3 م و5 م أتصل بدانة", None),
+])
+def test_an_amount_is_no_clock(text, due):
+    res = rt.resolve_remind(text, request_at=START, zone=ZONE)
+    expected = datetime.fromisoformat(f"2027-01-03T{due}+03:00") if due else None
+    assert (res.decision, res.fire_at) == ("allow" if due else "clarify", expected), text
+
+
 def test_random_clock_is_right_or_asks():
     rng = random.Random(20270102)
     for _ in range(500):
