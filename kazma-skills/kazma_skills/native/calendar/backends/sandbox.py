@@ -1,7 +1,6 @@
 """In-memory sandbox calendar — always available, no account required.
 
-Stores events in a process-lifetime list. Useful for testing and as the
-fallback when no calendar account is connected.
+Practice events stay in this Kazma and nobody is invited.
 """
 
 from __future__ import annotations

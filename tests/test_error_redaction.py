@@ -10,10 +10,40 @@ out as ``http<redacted>`` -- a redactor that eats the useful half of a message.
 
 from __future__ import annotations
 
+import errno
 import re
+import sqlite3
 
 import pytest
 from kazma_core.errors import _REDACT, validation_error
+
+
+@pytest.mark.parametrize("kind", ["space", "quota", "win112", "win39", "sqlite", "text", "sqlstate", "pgcode"])
+def test_disk_full_code(kind):
+    from kazma_core.errors import described_error, safe_error
+
+    if kind in ("space", "quota"):
+        exc = OSError(errno.ENOSPC if kind == "space" else errno.EDQUOT, "private")
+    elif kind.startswith("win"):
+        exc = OSError("private")
+        exc.winerror = int(kind[3:])
+    elif kind in ("sqlite", "text"):
+        exc = sqlite3.OperationalError("database or disk is full" if kind == "text" else "private")
+        if kind == "sqlite":
+            exc.sqlite_errorcode = sqlite3.SQLITE_FULL
+    else:
+        exc = RuntimeError("private")
+        setattr(exc, kind, "53100")
+    outer = ValueError("wrapper")
+    outer.__cause__ = exc
+    assert safe_error(exc, log=False).code == "disk_full"
+    assert described_error("Save failed", outer).code == "disk_full"
+    outer.__cause__ = outer
+    assert safe_error(outer, log=False).code == "invalid_input"
+    assert safe_error(OSError("disk full"), log=False).code == "io_error"
+    busy = sqlite3.OperationalError("database or disk is full")
+    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    assert safe_error(busy, log=False).code == "database_unavailable"
 
 
 @pytest.mark.parametrize("path", [

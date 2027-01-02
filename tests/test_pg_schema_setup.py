@@ -259,3 +259,20 @@ def test_without_the_lock_two_fresh_creates_collide(private_db):
     finally:
         first.close()
         second.close()
+
+
+@pytest.mark.postgres
+def test_an_index_that_cannot_be_made_costs_only_itself(private_db):
+    psycopg = pytest.importorskip("psycopg")
+
+    core = _setups(private_db)["core"]
+    core()
+    with psycopg.connect(private_db, autocommit=True) as db:
+        db.execute("DROP INDEX idx_chat_sessions_thread_tenant")
+        db.execute("DROP INDEX idx_chat_sessions_session")
+        db.execute("INSERT INTO kazma_chat_sessions(session_id, thread_id) VALUES ('s', %s)",
+                   ("".join(uuid.uuid4().hex for _ in range(300)),))  # longer than an index row may be
+        core()
+        made = [db.execute("SELECT to_regclass(%s) IS NOT NULL", (f"idx_chat_sessions_{name}",)).fetchone()[0]
+                for name in ("thread_tenant", "session")]
+    assert made == [False, True]

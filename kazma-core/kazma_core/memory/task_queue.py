@@ -43,6 +43,7 @@ __all__ = [
     "start_worker",
     "stop_worker",
     "purge_completed_tasks",
+    "queue_failures",
     "MEMORY_LANE",
     "failed_because",
 ]
@@ -158,6 +159,46 @@ INSTALL_TASKS = frozenset({
     "native_backup", "native_pg_backup", "native_pg_offsite", "restic_maintenance",
     "connector_health", "universal_backup",
 })
+
+# Only work repeated in full. A turn, merge, file or summary is never interchangeable.
+REPEATS_WORK = {
+    "native_pg_offsite": ("native_pg_offsite", "native_pg_backup"),
+    **{job: (job,) for job in ("native_backup", "native_pg_backup", "universal_backup",
+                               "restic_maintenance", "connector_health", "nightly_export",
+                               "macro_sleep", "global_reconsolidation")},
+}
+
+
+def queue_failures(conn: sqlite3.Connection) -> dict[str, tuple[str, bool]]:
+    """Failed id -> (job, done since), newest attempt first. Never read turn text."""
+    if not conn.execute("SELECT 1 FROM memory_task_queue WHERE status='failed' LIMIT 1").fetchone():
+        return {}
+    failures = {}
+    latest: dict[tuple, float] = {}
+    for tid, job, status, at, done, payload, claim in conn.execute(
+        """SELECT id, task_type, status, updated_at, done_since,
+                  CASE WHEN task_type IN (SELECT key FROM json_each(?)) THEN payload_json END, claim_space
+           FROM memory_task_queue WHERE status='failed'
+           OR (status='completed' AND task_type IN (SELECT key FROM json_each(?)))
+           ORDER BY updated_at DESC, id DESC""", (json.dumps(REPEATS_WORK),) * 2
+    ):
+        scope = None
+        if payload:
+            try:
+                data = json.loads(payload)
+            except ValueError:
+                data = None
+            if isinstance(data, dict):
+                # A claim is just a scheduling hint for install jobs. Never
+                # cross an explicit tenant or a reconsolidation partition.
+                tenant = data.get("tenant_id") or data.get("space_id") or (claim if job in TENANT_TASKS else "")
+                scope = (str(tenant or ""), str(data.get("partition_index", 0)), str(data.get("partition_count", 1)))
+        if status == "completed" and scope is not None:
+            latest.setdefault((job, scope), at)
+        elif status == "failed":
+            covered = any(latest.get((kind, scope), at) > at for kind in REPEATS_WORK.get(job, ()))
+            failures[tid] = (job, bool(done or covered))
+    return failures
 
 
 @dataclasses.dataclass(frozen=True)
@@ -966,7 +1007,7 @@ def retry_failed_task(task_id: str) -> bool:
         cur = conn.execute(
             """
             UPDATE memory_task_queue
-            SET status='pending', attempts=0, error_log=NULL, updated_at=?, next_attempt_at=NULL,
+            SET status='pending', attempts=0, error_log=NULL, updated_at=?, next_attempt_at=NULL, done_since=NULL,
                 payload_json=CASE WHEN task_type='native_backup' AND json_valid(payload_json)
                     THEN json_remove(payload_json, '$.documents_incomplete') ELSE payload_json END
             WHERE id=? AND status IN ('failed', 'pending')
@@ -993,12 +1034,16 @@ def purge_completed_tasks(retention_days: int = 7) -> int:
     conn = sqlite3.connect(memory_ops_db(), check_same_thread=False)
     try:
         apply_sqlite_pragmas(conn)
-        cur = conn.execute(
-            """DELETE FROM memory_task_queue
-               WHERE status IN ('completed', 'skipped', 'incomplete') AND updated_at < ?""",
-            (cutoff,),
-        )
-        conn.commit()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            # Keep the evidence on the failure when the successful row ages out.
+            conn.executemany("UPDATE memory_task_queue SET done_since=1 WHERE id=? AND done_since IS NULL",
+                             [(tid,) for tid, (_, done) in queue_failures(conn).items() if done])
+            cur = conn.execute(
+                """DELETE FROM memory_task_queue
+                   WHERE status IN ('completed', 'skipped', 'incomplete') AND updated_at < ?""",
+                (cutoff,),
+            )
         deleted = cur.rowcount
         if deleted:
             logger.info("[task_queue] purged %d completed tasks (>%dd old)", deleted, retention_days)

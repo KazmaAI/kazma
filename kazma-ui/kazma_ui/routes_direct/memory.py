@@ -884,6 +884,10 @@ def register_memory_routes(self: Any) -> None:
             conn = sqlite3.connect(memory_ops_db(), check_same_thread=False)
             conn.row_factory = sqlite3.Row
             ensure_ops_schema(conn)
+            from kazma_core.memory.task_queue import queue_failures
+
+            failures = queue_failures(conn)
+            first = next((tid for tid, (_, done) in failures.items() if not done), None)
             where = " FROM memory_task_queue"
             params: list = []
             if status and status.strip():
@@ -896,12 +900,12 @@ def register_memory_routes(self: Any) -> None:
                 "SELECT id, task_type, status, attempts, max_attempts,"
                 " created_at, updated_at, error_log"
                 + where
-                + " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+                + " ORDER BY id=? DESC, status='failed' DESC, created_at DESC LIMIT ? OFFSET ?"
             )
-            rows = conn.execute(sql, [*params, lim, off]).fetchall()
+            rows = conn.execute(sql, [*params, first, lim, off]).fetchall()
             conn.close()
             return {
-                "tasks": [dict(r) for r in rows],
+                "tasks": [dict(r, done_since=failures.get(r["id"], ("", False))[1]) for r in rows],
                 "total": int(total),
                 "offset": off,
                 "limit": lim,

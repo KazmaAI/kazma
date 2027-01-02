@@ -1508,23 +1508,24 @@
   /** Stop vs Send: a live command in the box must be submittable. */
   function syncSendButtonForDraft() {
     if (!sendBtn) return;
+    sendBtn.disabled = false;
     var draft = (inputEl && inputEl.value || '').trim();
     var yolo = isYoloCommand(draft);
     if (_isGenerating && (isSteerOrAbortCommand(draft) || yolo)) {
-      sendBtn.disabled = false;
       sendBtn.classList.remove('stop-mode');
       sendBtn.title = yolo ? ti('send_title', 'Send (Enter / Ctrl+Enter)') : isAbortCommand(draft)
         ? ti('abort_task_title', 'Abort the running task')
         : (steerBody(draft)
           ? ti('send_steer_title', 'Send steer (Enter)')
           : ti('type_steer_title', 'Type your steer, then Enter'));
+      sendBtn.setAttribute('aria-label', yolo ? ti('send', 'Send') : sendBtn.title);
       sendBtn.innerHTML = _SEND_SVG;
       return;
     }
     if (_isGenerating) {
-      sendBtn.disabled = false;
       sendBtn.classList.add('stop-mode');
       sendBtn.title = ti('stop_generation', 'Stop generation');
+      sendBtn.setAttribute('aria-label', sendBtn.title);
       sendBtn.innerHTML = _STOP_SVG;
       return;
     }
@@ -1533,6 +1534,7 @@
     sendBtn.title = _awaitingApproval
       ? ti('send_steer', 'Send steer or command')
       : ti('send_title', 'Send (Enter / Ctrl+Enter)');
+    sendBtn.setAttribute('aria-label', _awaitingApproval ? sendBtn.title : ti('send', 'Send'));
   }
 
   // The menu opens upward over the transcript. It lives in .chat-main, not
@@ -1901,14 +1903,14 @@
       id = String(v.interrupt_id || v.gate_id || '');
       if (id) by[id] = v;
     }
+    out = incoming.slice();
     for (i = 0; i < incoming.length; i++) {
       v = incoming[i] || {};
       id = String(v.interrupt_id || v.gate_id || '');
       if (!id) continue;
-      by[id] = v;
+      out[i] = _nextGateView(by[id], v);
       seen[id] = true;
     }
-    out = incoming.slice();
     for (id in by) {
       if (!Object.prototype.hasOwnProperty.call(by, id) || seen[id]) continue;
       v = by[id];
@@ -1916,6 +1918,13 @@
       out.push(v);
     }
     return out;
+  }
+
+  // A late claim response or poll cannot undo a recorded decision.
+  function _nextGateView(previous, incoming) {
+    if (!_finalGateView(previous) || _finalGateView(incoming)) return incoming;
+    // An unconfirmed end ("error") may be asked again.
+    return incoming.state === 'inflight' || previous.state !== 'error' ? previous : incoming;
   }
 
   /** Journal HITL/done frames carry gate_views. Do not touch generating/paused.
@@ -1983,7 +1992,7 @@
     for (i = 0; i < list.length; i++) {
       var v = list[i] || {};
       if (String(v.interrupt_id || '') === iid || String(v.gate_id || '') === iid) {
-        list[i] = view;
+        list[i] = _nextGateView(v, view);
         found = true;
         break;
       }
@@ -2333,12 +2342,6 @@
       inputEl.placeholder = ti('thinking_queue', 'Kazma is thinking\u2026 type to queue your next message');
     }
     hideSlashMenu();
-    if (sendBtn) {
-      sendBtn.disabled = false;
-      sendBtn.classList.add('stop-mode');
-      sendBtn.title = ti('stop_generation', 'Stop generation');
-      sendBtn.innerHTML = _STOP_SVG;
-    }
     syncSendButtonForDraft();
   }
 
@@ -2407,12 +2410,6 @@
       inputEl.disabled = false;
       inputEl.placeholder = _defaultPlaceholder();
     }
-    if (sendBtn) {
-      sendBtn.disabled = false;
-      sendBtn.classList.remove('stop-mode');
-      sendBtn.title = ti('send_title', 'Send (Enter / Ctrl+Enter)');
-      sendBtn.innerHTML = _SEND_SVG;
-    }
     syncSendButtonForDraft();
     // Stamp finish time on the open assistant meta if still empty-ish
     if (currentMsgEl) {
@@ -2478,12 +2475,6 @@
     if (inputEl) {
       inputEl.disabled = false;
       inputEl.placeholder = ti('placeholder_paused', 'Approve above — or /steer /abort /long /yolo');
-    }
-    if (sendBtn) {
-      sendBtn.disabled = false;
-      sendBtn.classList.remove('stop-mode');
-      sendBtn.title = ti('send_steer', 'Send steer or command');
-      sendBtn.innerHTML = _SEND_SVG;
     }
     syncSendButtonForDraft();
     void data;
@@ -4771,6 +4762,10 @@
     text_missing: function () {
       return ti('hitl_note_text_missing', "Part of this request's text is missing here, so it can only be denied.");
     },
+    hidden_with_key: function () {
+      return ti('hitl_note_hidden_with_key', 'Kazma cannot tell that what is hidden here is only a key or a password, so this card may not ' +
+        'show all that would run. Ask for it again with the key read by its name from the environment.');
+    },
     repeat_unread: function () {
       return ti('hitl_note_repeat_unread', 'Kazma could not check whether this repeats something done earlier ' +
         'in this chat, so it will not run it now; it asks again once it can check.');
@@ -4826,6 +4821,10 @@
     var reason = Object.prototype.hasOwnProperty.call(_HITL_REASONS, note.code) ? _HITL_REASONS[note.code] : null;
     // A reason with no value is its code: drawn from it, kept or not.
     if (reason) return _hitlNoteLine(escapeHtml(reason()), note);
+    if (note.code === 'hidden_parts') {
+      if (!(note.count > 0)) return '';
+      return _hitlNoteLine(escapeHtml(window.kazmaCount('chat.hitl_note_hidden_parts', note.count)), note);
+    }
     // A note as the chat keeps it (card_notes.card_for_storage): its code
     // alone, drawn when the card is shown, from the pending list
     // (_hitlFillForgetExamples) -- a forget's forms and a repository's
@@ -5000,7 +4999,7 @@
     var notes = Array.isArray(data && data.card_notes) ? data.card_notes : [];
     // A reason with no value is drawn from its reference (_HITL_REASONS).
     return notes.some(function (n) {
-      return n && n.ref && !Object.prototype.hasOwnProperty.call(_HITL_REASONS, n.code);
+      return n && n.ref && n.code !== 'hidden_parts' && !Object.prototype.hasOwnProperty.call(_HITL_REASONS, n.code);
     });
   }
 
@@ -7342,7 +7341,7 @@
 
     function setCardState(state, label) {
       _stopHitlCountdown(card);
-      try { card.setAttribute('data-hitl-shown', state); } catch (eS) { /* ignore */ }
+      // Only the painter marks a label as shown, after it resolves the view.
       void label;
       // Record the DECISION, and only a decision.
       //
@@ -11154,11 +11153,16 @@
     return null;
   }
 
+  function _finalGateView(view) {
+    return view && ['approved', 'denied', 'timeout', 'error'].includes(view.state);
+  }
+
   function _gateViewOf(part) {
     var iid = _hitlInterruptIdOf(part);
+    var live = _gateViewById(iid);
+    if (_finalGateView(live)) return live;
     var ov = iid && _hitlOverlay[iid];
     if (ov && ov.view) return ov.view;
-    var live = _gateViewById(iid);
     if (live) return live;
     var stamped = (part && part.view && typeof part.view === 'object')
       ? part.view : null;
@@ -11225,6 +11229,7 @@
     var show = (resolvedState != null && resolvedState !== '')
       ? String(resolvedState) : _hitlDisplayState(part);
     if (!show) return;
+    if (show === 'settled' || show === 'done') show = 'error';
     if (show === 'pending') {
       // A public-action card keeps the title naming its action.
       _setHitlHeaderTitle(card, card.getAttribute('data-pending-title')
@@ -11276,7 +11281,7 @@
       _collapseClaimedHitlCard(card);
       return;
     }
-    if (show === 'approved' || show === 'inflight' || show === 'settled') {
+    if (show === 'approved' || show === 'inflight') {
       var wasCol = card.classList.contains('hitl-collapsed');
       card.className = 'hitl-approval-card hitl-approved' + (wasCol ? ' hitl-collapsed' : '');
       var okLabel = show === 'inflight' ? ti('hitl_status_running', 'Applying decision…') : ti('hitl_status_approved', 'Approved');

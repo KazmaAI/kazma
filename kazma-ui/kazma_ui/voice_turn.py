@@ -249,7 +249,8 @@ async def run_voice_user_turn(
     # is not brought back: refused, nothing run.
     ts = datetime.now(UTC).isoformat()
     from kazma_ui.reply_sink import authored
-    from kazma_ui.sse_chat import chat_gone_text
+    from kazma_ui.session_manager import ChatDiskFull
+    from kazma_ui.sse_chat import _in_page_language, chat_gone_text
     from kazma_ui.sse_chat._persistence import _mutate_session
 
     # The turn's id: its stored row, its message in the graph, its
@@ -260,11 +261,15 @@ async def run_voice_user_turn(
     user_row = authored(stamp({"role": "user", "content": user_text, "ts": ts}, turn_uid))
     try:
         stored = await asyncio.to_thread(
-            _mutate_session, session_id, lambda sess: sess.messages.append(user_row), session)
+            _mutate_session, session_id, lambda sess: sess.messages.append(user_row), session, sending=True)
         if stored is None:
             result.error = chat_gone_text()
             return result
         session = stored
+    except ChatDiskFull:
+        logger.exception("[voice] user message refused")
+        result.error = _in_page_language("chat.disk_full")
+        return result
     except Exception:
         logger.exception("[voice] failed to persist user message for session=%s", session_id)
 

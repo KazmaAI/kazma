@@ -1052,9 +1052,13 @@ class LocalToolRegistry:
         return self._tools.get(name)
 
     def cannot_start(self, name: str, arguments: Any) -> str | None:
-        """Why a call of *name* cannot start (an argument it needs is missing), or None. Asked before
-        any card; *arguments* None: a hook still has its say about them."""
+        """Why a call of *name* cannot start (it is switched off, or an argument it needs is missing), or
+        None. Asked before any card; *arguments* None: a hook still has its say about them."""
+        from kazma_core.skills.switches import switched_off_reason
+
         tool = self.get_tool(name)
+        if tool and (off := switched_off_reason(name, tool.skill_id)):
+            return off
         try:
             params = inspect.signature(tool.func).parameters.values() if tool and arguments is not None else ()
         except (ValueError, TypeError):

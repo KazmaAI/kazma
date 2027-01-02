@@ -1128,14 +1128,15 @@ def graph_capability(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
             ),
         }
     if provider == "neo4j" and url:
+        from kazma_core.memory.graph_sync import graph_copy_status
+
+        state = graph_copy_status()["status"]
         return {
             "provider": "neo4j",
             "write_ready": True,
             "status": "primary_when_available",
-            "detail": (
-                "Neo4j is primary for Dashboard topology when online; "
-                "beliefs remain bi-temporal in SQLite; dual-write on mutate"
-            ),
+            "copy_state": {"in_sync": "current", "unreachable": "unreachable"}.get(state, "waiting"),
+            "detail": "Copy of the memory graph in Neo4j. Kazma doesn't need it to remember or to draw the map.",
         }
     if provider == "neo4j":
         return {

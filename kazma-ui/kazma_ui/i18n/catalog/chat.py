@@ -66,6 +66,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Nothing was decided. Answer this in {app}. Here only Kazma's owner answers it, for their own {app} chat, "
               "or the person chosen to approve it, signed in (with the second step, if it is on).",
     },
+    "chat.answer_worker_card": {
+        "ar": "لم يُتخذ أي قرار. هذا طلب من عامل في السرب لمحادثة في {app}. لا يجيب عنه هنا إلا مالك كاظمه، "
+              "أو من اختير للموافقة عنه، بعد تسجيل الدخول (بالخطوة الثانية إن كانت مفعّلة).",
+        "en": "Nothing was decided. A swarm worker asks this for a chat in {app}. Here only Kazma's owner answers it, "
+              "or the person chosen to approve it, signed in (with the second step, if it is on).",
+    },
+    "chat.command_scheduled_task": {
+        "ar": "لم يتغيّر شيء. هذه محادثة مهمة مجدولة، والمهمة المجدولة تسأل دائمًا. أرسل هذا الأمر في محادثة أخرى.",
+        "en": "Nothing changed. This chat belongs to a scheduled task, and a scheduled task always asks. "
+              "Send this command in another chat.",
+    },
     "chat.command_in_chat_app": {
         "ar": "لم يتغيّر شيء. هذه محادثة في {app}، فأرسل هذا الأمر هناك. أما \u2068/yolo off\u2069 فيعمل هنا أيضًا.",
         "en": "Nothing changed. This chat is in {app}: send this command there. /yolo off works here too.",
@@ -1513,6 +1524,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "This chat was deleted or moved to another space, so your message was not sent. Send it in a new chat.",
     },
     # Why a message was refused before it was saved.
+    "chat.disk_full": {
+        "en": "The disk on the computer running Kazma is full. This message was not saved. Free some space and send it again.",
+        "ar": "قرص الحاسوب الذي تعمل عليه كاظمه ممتلئ. لم تُحفظ هذه الرسالة. أفرغ بعض المساحة وأرسلها مرة أخرى.",
+    },
     "chat.message_too_large": {
         "ar": "الرسالة طويلة جدًا (أكثر من 512,000 حرف). قسّمها إلى أجزاء.",
         "en": "Message too large (over 512,000 characters). Split it into parts.",
@@ -1622,6 +1637,34 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "chat.hitl_note_text_missing": {
         "en": "Part of this request's text is missing here, so it can only be denied.",
         "ar": "جزء من نص هذا الطلب غير موجود هنا، فلا يمكن إلا رفضه.",
+    },
+    "chat.hitl_note_hidden_with_key": {
+        "en": "Kazma cannot tell that what is hidden here is only a key or a password, so this card may not show all that would run. Ask for it again with the key read by its name from the environment.",
+        "ar": "لا تستطيع كاظمه التأكد من أن المخفي هنا مفتاح أو كلمة سر فقط، فقد لا تعرض هذه البطاقة كل ما سيُنفَّذ. اطلب الأمر من جديد على أن يُقرأ المفتاح باسمه من متغيرات البيئة.",
+    },
+    "chat.hitl_note_hidden_parts.zero": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "لا أجزاء مخفية في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.one": {
+        "en": "1 part is hidden on this card.",
+        "ar": "جزء واحد مخفي في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.two": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "جزءان مخفيان في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.few": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "{n} أجزاء مخفية في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.many": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "{n} جزءًا مخفيًا في هذه البطاقة.",
+    },
+    "chat.hitl_note_hidden_parts.other": {
+        "en": "{n} parts are hidden on this card.",
+        "ar": "{n} جزء مخفي في هذه البطاقة.",
     },
     "chat.hitl_note_reason_of": {
         "ar": "{reason} ({tools})",

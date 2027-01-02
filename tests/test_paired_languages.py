@@ -527,6 +527,18 @@ def _web_command(lang: str) -> bool:
     return bool(reply) and detect_user_language(reply) == lang
 
 
+def _model_away(question: str) -> bool:
+    from kazma_core.agent.graph_respond import _partial_notice
+    from kazma_core.llm_provider import LLMError
+    from kazma_core.retry import friendly_llm_error
+
+    replies = [_partial_notice({}, [{"role": "user", "content": question}], max_hit=True, junk_final=False, summary="")]
+    for kind in ("rate_limit_exhausted", "unusable_answer", "stream_truncated", "model_not_allowed", "content_refused",
+                 "daily_limit", "owner_environment", "own_key_unreadable", "context_overflow", "auth", ""):
+        replies.append(friendly_llm_error(LLMError("password=private", kind=kind), user_text=question))
+    return all("private" not in r and detect_user_language(r) == detect_user_language(question) for r in replies)
+
+
 def _receipt_line(turn: tuple[str, str]) -> bool:
     """A file the answer claims and no tool wrote gets its "Not done" line,
     in the answer's language (resilience plan D3)."""
@@ -1846,6 +1858,8 @@ PAIRS: list[Pair] = [
          "The meeting is on Tuesday.", "الاجتماع يوم الثلاثاء.", _direction, True),
     Pair("runs_listing", (M + "runs/text.py",), "en", "ar", _runs_listing, True),
     Pair("web_commands", ("kazma-ui/kazma_ui/sse_chat/_command_discovery.py",), "en", "ar", _web_command, True),
+    Pair("model_away", (M + "retry.py", M + "agent/graph_respond.py"),
+         "Write a report.", "اكتب تقريرًا.", _model_away, True),
     Pair("receipt_not_done", (M + "agent/answer_receipts.py",),
          ("Save the report as a PDF.", "I saved report.pdf for you."),
          ("احفظ التقرير PDF.", "حفظت لك الملف report.pdf في مجلد العمل."), _receipt_line, True),
@@ -2507,6 +2521,8 @@ DECLARED: dict[str, str] = {
     "kazma-ui/kazma_ui/app.py": "First sign-in instructions in both languages together.",
     M + "tools/code_exec.py": "Docker approval wording only, selected by card language. Both translations "
                               "are checked in tests/test_file_work_preflight.py.",
+    M + "tools/read_url.py": "why a page could not be read, both languages in each message; tests/test_web_away.py",
+    M + "tools/web_search.py": "why a search has no results, both languages in each message; tests/test_web_away.py",
     M + "guide/answers.py": "the Arabic comma that joins a list of values inside an Arabic answer, beside the "
                             "English comma; the answer's language comes from answer_language, never from "
                             "reading Arabic text; tests/test_guide_checks.py",

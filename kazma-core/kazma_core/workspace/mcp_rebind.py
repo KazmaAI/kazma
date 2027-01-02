@@ -227,7 +227,7 @@ async def rebind_workspace_mcp_servers(
                 # The config as it is stored, and the folder beside it: a config with
                 # the folder written into it would be kept, and stay there for good.
                 if hasattr(ex, "connect_server"):
-                    await ex.connect_server(cfg, root=root)
+                    await ex.connect_server(cfg, root=root, automatic=True)
                 elif hasattr(ex, "_mcp") and hasattr(ex._mcp, "connect_from_config"):
                     await ex._mcp.connect_from_config([cfg], raise_on_error=True, root=root)
                 else:

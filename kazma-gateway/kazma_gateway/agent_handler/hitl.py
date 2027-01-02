@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import sys
 from collections.abc import Callable
 from typing import Any
 
 from kazma_core.english_count import count_noun
-from kazma_core.security.approval_args import deny_only_when_cut, visible_marks
+from kazma_core.security.approval_args import deny_only_when_cut, redact_arguments, visible_marks
 
 from kazma_gateway.adapters.markup import card_message
 from kazma_gateway.approval_words import (BOTH, LANGS, as_written, button_labels, count, lang_of, plain_card, say,
@@ -335,7 +336,7 @@ def approval_card_suppressed(thread_id: str, tool: str, args: Any) -> str | None
         fingerprint = hashlib.sha256(
             f"{tool}:{args!r}".encode("utf-8", "replace")
         ).hexdigest()[:16]
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError, RecursionError):  # arguments that no text can be made of
         fingerprint = str(tool)
 
     counts = _counts_toward_burst(tool, args)
@@ -399,6 +400,7 @@ EXEC_TOOLS = frozenset({
 #: reply instructions and the tool name.
 _ARGS_BUDGET = 3200
 _MULTI_BUDGET = 600
+WHOLE = sys.maxsize  # the room of a text nothing is left out of
 _PATCH_TOOLS = frozenset({"file_apply_patch", "file_apply_patch_set"})
 
 #: Tools whose payload arg is a DOCUMENT, not a decision.
@@ -463,15 +465,28 @@ _INVISIBLE: dict[int, str | None] = {
 }
 
 
-def _written_lines(text: str) -> list[str]:
+_CR = visible_marks("\r")[0]  # before a line end visible_marks leaves it out
+
+
+def _windows_ends(*texts: str) -> bool:
+    """Whether the lines of *texts* end with CR LF, and none of them with LF alone."""
+    both = "\0".join(texts)
+    return 0 < both.count("\n") == both.count("\r\n")
+
+
+def _written_lines(text: str, *beside: str) -> list[str]:
     """The lines of *text* as a program that runs the file counts them: only ``\\n`` and ``\\r\\n`` end one.
-    ``splitlines`` also ends one at U+0085, U+2028, a form feed and five more, and takes them out: they stay, as marks."""
-    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    ``splitlines`` also ends one at U+0085, U+2028, a form feed and five more, and takes them out: they stay, as marks.
+    So does the CR of a line end after a ``\\``, and each of them where the text and those *beside* it mix both ends:
+    a shell reads it as a character. Where all are CR LF, the card says so (:func:`_windows_ends`)."""
+    if _windows_ends(text, *beside):
+        text = text.replace("\r\n", "\n").replace("\\\n", "\\\r\n")
+    lines = [f"{line[:-1]}{_CR}" if line.endswith("\r") else line for line in text.split("\n")]
     return lines if lines[-1] else lines[:-1]
 
 
 def _hunk_lines(old: str, new: str) -> list[str]:
-    return [f"- {ln}" for ln in _written_lines(old)] + [f"+ {ln}" for ln in _written_lines(new)]
+    return [f"- {ln}" for ln in _written_lines(old, new)] + [f"+ {ln}" for ln in _written_lines(new, old)]
 
 
 def _describe_noop(old: str, new: str, lang: str = "en") -> str | None:
@@ -525,12 +540,12 @@ def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
             continue
         path = str(item.get("path") or args.get("path") or "?")
         out += [f"\n{i}. {path}", *rest(item)]
-        patch = str(item.get("patch") or "").strip()
-        if patch:
+        patch, old, new = (str(item.get(key) or "") for key in ("patch", "old_string", "new_string"))
+        if _windows_ends(*((patch,) if patch.strip() else (old, new))):
+            out.append(say_key("gateway.hitl.windows_line_ends", lang))
+        if patch.strip():
             out.extend(_written_lines(patch))
         else:
-            old = str(item.get("old_string") or "")
-            new = str(item.get("new_string") or "")
             note = _describe_noop(old, new, lang=lang)
             if note:
                 # Say it BEFORE the hunk. Printed after, it reads as a caption
@@ -540,13 +555,13 @@ def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
     return "\n".join(out)
 
 
-def _format_content_preview(tool: str, args: Any, lang: str = "en") -> str | None:
+def _format_content_preview(tool: str, args: Any, lang: str = "en", whole: bool = False) -> str | None:
     """Lead with the decision, then a readable excerpt, its words in *lang*.
     None → fall back.
 
     The decision for a write is *how much, to where*. The body is evidence you
     skim to recognise the document, so it is shown with real line breaks
-    rather than JSON-escaped onto one line.
+    rather than JSON-escaped onto one line. *whole*: all of it.
     """
     fields = _CONTENT_TOOLS.get(tool)
     if not fields or not isinstance(args, dict):
@@ -564,6 +579,8 @@ def _format_content_preview(tool: str, args: Any, lang: str = "en") -> str | Non
     lines.append(say_key("gateway.hitl.content_size", lang, field=field,
                          chars=count("gateway.hitl.characters", len(body)),
                          lines=count("gateway.hitl.lines", len(all_lines))))
+    if _windows_ends(body):
+        lines.append(say_key("gateway.hitl.windows_line_ends", lang))
 
     # Any other arg is small and decision-relevant (encoding, mode) — keep it.
     for k, v in args.items():
@@ -571,13 +588,13 @@ def _format_content_preview(tool: str, args: Any, lang: str = "en") -> str | Non
             continue
         lines.append(f"{k}: {v!r}")
 
-    shown = all_lines[:_CONTENT_PREVIEW_LINES]
+    shown = all_lines if whole else all_lines[:_CONTENT_PREVIEW_LINES]
     lines.append("")
     lines.append(say_key("gateway.hitl.content_first", lang, shown=len(shown),
                          lines=count("gateway.hitl.lines", len(all_lines))))
     for ln in shown:
         lines.append(
-            ln if len(ln) <= _CONTENT_LINE_CHARS
+            ln if whole or len(ln) <= _CONTENT_LINE_CHARS
             else ln[:_CONTENT_LINE_CHARS] + " …"
         )
     remaining = len(all_lines) - len(shown)
@@ -600,10 +617,15 @@ def _is_follow_tool(tool: str) -> bool:
 _CLIP_MARK = chr(0x2060)  # WORD JOINER
 
 
-def _clip_to_budget(tool: str, text: str, budget: int, lang: str = "en") -> str:
-    """The card text, cut only when it does not fit, and the cut is said in *lang*."""
-    if len(text) <= budget:
+def _clip_to_budget(tool: str, text: str, budget: int, lang: str = "en", above: str = "", cut: bool = False) -> str:
+    """The card text; a cut is said in *lang*, or by *above*: the chat was shown all of it (``whole_command``).
+    *cut*: *text* leaves something out already, and says so itself."""
+    if len(text) <= budget and not cut:
         return text
+    if above:
+        return f"{text[:budget]}\n\n{above}"
+    if len(text) <= budget:
+        return text + _CLIP_MARK
     hidden = len(text) - budget
     if tool in EXEC_TOOLS or deny_only_when_cut(tool):
         why = "gateway.hitl.clip_exec"
@@ -620,31 +642,30 @@ def _follow_card_clipped(tool: str, shown: str) -> bool:
     return _is_follow_tool(tool) and _CLIP_MARK in shown
 
 
-def _command_card_cut(tool: str, shown: str) -> bool:
-    """A command or code the card cut: Deny only from chat (2026-12: the
-    text said "Do NOT approve this from chat" and the button approved)."""
-    return _CLIP_MARK in shown and (tool in EXEC_TOOLS or deny_only_when_cut(tool))
+def _command_card_cut(shown: str) -> bool:
+    """A call the card cut, whichever tool it is: Deny only from chat (2026-12:
+    the text said "Do NOT approve this from chat" and the button approved)."""
+    return _CLIP_MARK in shown
+
+
+def _card_calls(payload: dict[str, Any]) -> list[tuple[str, dict[str, Any], int]]:
+    """Each call this card shows: its tool's name, the call, and the room its text has."""
+    tools = payload.get("tools")
+    if not isinstance(tools, list) or len(tools) < 2:
+        return [(str(payload.get("tool") or ""), payload, _ARGS_BUDGET)]
+    calls = [item if isinstance(item, dict) else {} for item in tools]
+    return [(str(call.get("name") or call.get("tool") or ""), call, _MULTI_BUDGET) for call in calls]
 
 
 def _payload_command_cut(payload: dict[str, Any]) -> bool:
-    """True when this card cut a command or code its call runs, or a draft it
+    """True when this card cut a call, or a draft it
     publishes, at the budget the card uses (``_approval_prompt``): the card is drawn again
     from the payload, as every press is judged on the live card. Blocking
     (the card's code-exec note reads settings): run it in a thread."""
-    from kazma_core.security.approval_args import redact_arguments
-
     lang = lang_of(payload)
-    tools = payload.get("tools")
-    if isinstance(tools, list) and len(tools) > 1:
-        calls = [(str(t.get("name") or t.get("tool") or ""), t.get("args") or t.get("arguments") or {},
-                  _MULTI_BUDGET) for t in tools if isinstance(t, dict)]
-    else:
-        calls = [(str(payload.get("tool") or ""), payload.get("args", {}), _ARGS_BUDGET)]
     return any(
-        _command_card_cut(name, _format_args_for_approval(name, redact_arguments(name, args),
-                                                          budget=budget, lang=lang))
-        for name, args, budget in calls if name in EXEC_TOOLS or deny_only_when_cut(name)
-    ) or _draft_cut(_proposal_lines(payload, tools, lang))
+        _command_card_cut(_call_text(name, call, lang, budget=budget)) for name, call, budget in _card_calls(payload)
+    ) or _draft_cut(_proposal_lines(payload, payload.get("tools"), lang))
 
 
 def _draft_cut(proposal_lines: list[str]) -> bool:
@@ -660,16 +681,21 @@ def _decision_lines(request_id: str, *, approve: bool, why: str = "", lang: str 
 
 
 def _forget_card_refusal(payload: dict[str, Any], lang: str = BOTH) -> str:
-    """Why a chat app cannot take this card's approval, or "": a forget by
+    """Why a chat app cannot take this card's approval, or "": a card missing
+    any of its text (``card_notes.text_missing``) or hiding more than a secret
+    in any call or draft (``covered_notes``: judged on the calls, whatever
+    else the chat showed of them), or a forget by
     text whose chosen forms do not all fit the message (``card_notes.
     forget_card_fits``, measured in the card's language) -- a form it
     forgets is never left off its card. Said in *lang*: the card's on the
     card, the presser's to a press."""
-    from kazma_core.safety.card_notes import NOTE_TEXT, forget_card_fits
+    from kazma_core.safety.card_notes import NOTE_TEXT, forget_card_fits, text_missing
+    from kazma_core.security.approval_args import covered_notes
 
-    if forget_card_fits(payload.get("card_notes"), lang_of(payload)):
+    missing = text_missing(payload) or covered_notes(payload)
+    if not missing and forget_card_fits(payload.get("card_notes"), lang_of(payload)):
         return ""
-    words = NOTE_TEXT["forget_too_many"]
+    words = NOTE_TEXT["text_missing" if missing else "forget_too_many"]
     return say(lang, lambda each: words[each])
 
 
@@ -717,8 +743,17 @@ def _payload_follow_clipped(payload: dict[str, Any]) -> bool:
     return _is_follow_tool(name) and len(lines) > _ARGS_BUDGET
 
 
+def _call_text(name: str, call: dict[str, Any], lang: str, *, budget: int, above: str = "") -> str:
+    """One call as its card shows it: the login list it came with, else its arguments, credentials masked."""
+    supplied = call.get("login_lines")
+    if isinstance(supplied, str) and supplied.strip():
+        return _clip_to_budget(name, supplied, budget, lang=lang, above=above)
+    args = redact_arguments(name, call.get("args") or call.get("arguments") or {})
+    return _format_args_for_approval(name, args, budget=budget, lang=lang, above=above)
+
+
 def _format_args_for_approval(
-    tool: str, args: Any, *, budget: int = _ARGS_BUDGET, lang: str = "en"
+    tool: str, args: Any, *, budget: int = _ARGS_BUDGET, lang: str = "en", above: str = "",
 ) -> str:
     """Render args for a card that a human is about to authorise.
 
@@ -741,25 +776,26 @@ def _format_args_for_approval(
     from kazma_core.safety.github_follow import approval_text
     from kazma_core.security.approval_args import visible_marks
 
-    listed = approval_text(str(tool or ""), args)
+    listed, cut = approval_text(str(tool or ""), args), False
     if listed is not None:
         text = listed
     else:
         preview = _format_patch_preview(tool, args, lang=lang)
         if preview is None:
-            preview = _format_content_preview(tool, args, lang=lang)
+            preview = _format_content_preview(tool, args, lang=lang, whole=budget == WHOLE)
+            cut = budget != WHOLE and preview != _format_content_preview(tool, args, lang=lang, whole=True)
         if preview is not None:
             text = preview
         else:
             try:
                 text = json.dumps(args, ensure_ascii=False, indent=2, default=str)
-            except Exception:  # noqa: BLE001
+            except (TypeError, ValueError, RecursionError):
                 text = str(args)
     # A character the chat app would not draw, or would draw in another
     # order (a right-to-left override), is shown as a mark, and the card
     # says so first (2026-12: "~/<RLO>txt.sh" read "~/hs.txt").
     text, marked = visible_marks(text)
-    if marked:
+    if marked or _CR in text:
         text = say_key("chat.hitl_hidden_marks", lang) + "\n" + text
     try:
         from kazma_core.tools.code_exec import jail_note_for_tool, localize_jail_note
@@ -770,7 +806,7 @@ def _format_args_for_approval(
     except Exception:
         pass
 
-    return _clip_to_budget(tool, text, budget, lang=lang)
+    return _clip_to_budget(tool, text, budget, lang=lang, above=above, cut=cut)
 
 
 def _gate_request_id(thread_id: str, payload: dict[str, Any]) -> str:
@@ -871,7 +907,7 @@ def _build_approval_prompt(
     payload: dict[str, Any],
     thread_id: str,
     *,
-    platform: str = "telegram",
+    platform: str = "telegram", above: str = "", cut_why: str = "",
 ) -> dict[str, Any]:
     """Build the approval prompt text + platform-specific interactive controls.
 
@@ -886,7 +922,7 @@ def _build_approval_prompt(
     both when it has none (``approval_words``). ``text`` is what a person reads,
     ``card`` the same with the call's own words marked (``adapters.markup.card_message``).
     """
-    out = _approval_prompt(payload, thread_id, platform=platform)
+    out = _approval_prompt(payload, thread_id, platform=platform, above=above, cut_why=cut_why)
     answerers = [str(a) for a in payload.get("answered_by") or () if a]
     asker = str(payload.get("asker") or "")
     if answerers and asker and asker not in answerers:
@@ -897,14 +933,15 @@ def _build_approval_prompt(
     return {**out, "text": plain_card(out["text"]), "card": out["text"], "id": _gate_request_id(thread_id, payload)}
 
 
-def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str) -> list[str]:
+def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, *, budget: int = 0, above: str = "") -> list[str]:
     """S1-3: proposal-backed posts -- the STORED drafts this approval
     publishes, resolved server-side from the durable artifact store, their
     invisible characters shown as marks (2026-12). The user approves the
     stored text, not the model's memory: it has the budget of a call's
     arguments, and what does not fit is said and denied like theirs."""
-    from kazma_core.security.approval_args import visible_marks
+    from kazma_core.security.approval_args import redact_arguments, visible_marks
 
+    counted = any(isinstance(n, dict) and n.get("code") == "hidden_parts" for n in payload.get("card_notes") or ())
     lines: list[str] = []
     try:
         sources: list[dict[str, Any]] = []
@@ -912,16 +949,27 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str) -> list[str]
             sources.append(payload["proposal"])
         if isinstance(tools, list):
             sources.extend(t["proposal"] for t in tools if isinstance(t, dict) and isinstance(t.get("proposal"), dict))
-        budget = _MULTI_BUDGET if isinstance(tools, list) and len(tools) > 1 else _ARGS_BUDGET
+        budget = budget or (_MULTI_BUDGET if isinstance(tools, list) and len(tools) > 1 else _ARGS_BUDGET)
         for proposal in sources:
             items = proposal.get("items") or []
             if not isinstance(items, list) or not items:
                 continue
             lines.extend(say_key("gateway.hitl.proposal", lang,
                                  id=str(proposal.get("proposal_id", ""))).splitlines())
-            drafts = "\n".join(f"  • {item.get('id', '')}: {visible_marks(str(item.get('text') or ''))[0]}"
-                               for item in items if isinstance(item, dict))
-            lines.append(as_written(_clip_to_budget("x_post", drafts, budget, lang=lang)))
+            original, shown = [], []
+            for item in items:
+                if isinstance(item, dict):
+                    prefix = f"  • {item.get('id', '')}: "
+                    text = str(item.get("text") or "")
+                    original.append(prefix + visible_marks(text)[0])
+                    if counted:
+                        shown.append(prefix + visible_marks(redact_arguments("x_post", text))[0])
+            # The original length decides whether the draft was cut, even if a mask makes it fit.
+            clipped = _clip_to_budget("x_post", "\n".join(original), budget, lang=lang, above=above)
+            if counted:
+                masked = "\n".join(shown)
+                clipped = masked[:budget] + clipped[budget:] if len("\n".join(original)) > budget else masked
+            lines.append(as_written(clipped))
         if lines:
             lines.append("")
     except Exception:
@@ -953,25 +1001,20 @@ def _approval_prompt(
     payload: dict[str, Any],
     thread_id: str,
     *,
-    platform: str = "telegram",
+    platform: str = "telegram", above: str = "", cut_why: str = "",
 ) -> dict[str, Any]:
     """The card's text and controls, as everyone who may answer sees it."""
     request_id = _gate_request_id(thread_id, payload)
     lang = lang_of(payload)
     tool = str(payload.get("tool") or "")
-    args = payload.get("args", {})
     # Credentials never reach the chat-visible card (http_request's
     # Authorization header, MCP env keys, git token URLs, vault_store's
     # value): the one approval-card redactor, shared with the swarm bus's card
     # (audit 2026-11-10: this card's own exact-name list missed access_token,
     # client_secret, bot_token...).
-    from kazma_core.security.approval_args import redact_arguments
-
-    supplied = payload.get("login_lines")
-    if isinstance(supplied, str) and supplied.strip():
-        args_str = _clip_to_budget(str(tool or ""), supplied, _ARGS_BUDGET, lang=lang)
-    else:
-        args_str = _format_args_for_approval(tool, redact_arguments(tool, args), lang=lang)
+    args_str = _call_text(tool, payload, lang, budget=_ARGS_BUDGET, above=above)
+    cut_why = cut_why and _command_cut_words(lang, cut_why)
+    why_cut = cut_why or _command_cut_words(lang)
     tools = payload.get("tools") or []
     _public, _labels = _public_card(tool, tools, lang, card=payload)
     # "Asks you every time" is an always-ask tool's line; a card one-time
@@ -984,7 +1027,9 @@ def _approval_prompt(
         _note_lines.extend(note_lines([{"code": "no_task_approval"}], lang))
     _always_said = _says_it_always_asks(payload)
     _forget_refused = _forget_card_refusal(payload, lang)
-    proposal_lines = _proposal_lines(payload, tools, lang)
+    # Said once, where the card says why it offers Deny alone.
+    _note_lines = [line for line in _note_lines if line.removeprefix("⚠️ ") not in _forget_refused.splitlines()]
+    proposal_lines = _proposal_lines(payload, tools, lang, above=above)
     if isinstance(tools, list) and len(tools) > 1:
         lines = [
             *say_key("gateway.hitl.approval_required", lang).splitlines(),
@@ -992,23 +1037,18 @@ def _approval_prompt(
             "",
         ]
         chat_approve = not _forget_refused and not _draft_cut(proposal_lines)
-        why_multi = _forget_refused or ("" if chat_approve else _command_cut_words(lang))
+        why_multi = _forget_refused or ("" if chat_approve else why_cut)
         for i, item in enumerate(tools, 1):
             if not isinstance(item, dict):
                 continue
             tname = str(item.get("name") or item.get("tool") or "")
-            targs = redact_arguments(tname, item.get("args") or item.get("arguments") or {})
-            supplied = item.get("login_lines")
-            if isinstance(supplied, str) and supplied.strip():
-                tstr = _clip_to_budget(tname, supplied, _MULTI_BUDGET, lang=lang)
-            else:
-                tstr = _format_args_for_approval(tname, targs, budget=_MULTI_BUDGET, lang=lang)
+            tstr = _call_text(tname, item, lang, budget=_MULTI_BUDGET, above=above)
             if _follow_card_clipped(tname, tstr):
-                chat_approve = False
-            elif _command_card_cut(tname, tstr):
+                chat_approve, why_multi = False, why_multi or cut_why
+            elif _command_card_cut(tstr):
                 # A cut command is approved where it is read whole (2026-12).
                 chat_approve = False
-                why_multi = why_multi or _command_cut_words(lang)
+                why_multi = why_multi or why_cut
             if tname:
                 lines.append(f"{i}. {_tool_named(tname)}: {as_written(tstr)}")
             else:   # no name: the catalog's word, a line per language
@@ -1040,10 +1080,10 @@ def _approval_prompt(
     # A single follow card holds its whole list at today's cap, so this stays
     # True for it; only the batch card above clips one (_payload_follow_clipped).
     # A command or code the card cut is Deny only here too (2026-12).
-    _command_cut = _command_card_cut(tool, args_str) or _draft_cut(proposal_lines)
+    _command_cut = _command_card_cut(args_str) or _draft_cut(proposal_lines)
     chat_approve = (not _follow_card_clipped(str(tool or ""), args_str) and not _forget_refused
                     and not _command_cut)
-    _why = _forget_refused or (_command_cut_words(lang) if _command_cut else "")
+    _why = _forget_refused or (why_cut if _command_cut else cut_why)
     text = _single_tool_card_text(
         tool, args_str, proposal_lines, request_id, _public, always=_always_tool and not _always_said,
         notes=_note_lines, approve=chat_approve, why=_why, lang=lang,
@@ -1051,11 +1091,11 @@ def _approval_prompt(
     return _card_with_buttons(platform, request_id, text, payload, _labels, approve=chat_approve)
 
 
-def _command_cut_words(lang: str) -> str:
-    """Where a cut command is approved, with the page's address on its own line when Kazma knows one."""
+def _command_cut_words(lang: str, why: str = "") -> str:
+    """Where a cut command is approved (*why*: what a card says of its whole text), with the page's address on its own line when Kazma knows one."""
     from kazma_core.swarm.approval_card import public_page
 
-    return "\n".join(filter(None, (say_key("gateway.hitl.command_cut", lang), public_page("/dashboard"))))
+    return "\n".join(filter(None, (why or say_key("gateway.hitl.command_cut", lang), public_page("/dashboard"))))
 
 
 def _card_with_buttons(platform: str, request_id: str, text: str, payload: dict[str, Any], labels: dict[str, Any],
@@ -1223,9 +1263,9 @@ async def _deliver_resume(
         )
 
     if chained is not None:
-        # The card reads the HITL settings and the gate registry (AUD-111).
-        prompt = await asyncio.to_thread(_build_approval_prompt, chained, thread_id, platform=platform)
-        await manager.send(card_message(platform, target_id, prompt, ctx))
+        from .whole_command import send_card
+
+        await send_card(manager, platform, target_id, chained, thread_id, ctx)
         return
 
     if not assistant_text:
@@ -1777,8 +1817,8 @@ async def _chat_approval_stopped(
 ) -> bool:
     """True when this chat press must not approve. Deny still answers the card.
 
-    A follow list cut at the card budget cannot be approved from chat: the
-    web UI shows the whole list. An always-ask tool (X writes) takes a
+    What its card cut is approved only in the chat that was shown all of it
+    (``whole_command.was_shown``). An always-ask tool (X writes) takes a
     one-time approval only: "Approve for task" approved THIS call while
     reading as "allow the task, it will still ask me" -- the web route's
     "Allow tool" published a post that way on 2026-10-16. Both are refused
@@ -1787,36 +1827,34 @@ async def _chat_approval_stopped(
     not all list is refused too: a form it forgets is never approved unseen.
     Said in *lang*, the presser's (``_presser_language``).
     """
-    refusal = _forget_card_refusal(pending, lang) if approved and isinstance(pending, dict) else ""
+    refusal = (await asyncio.to_thread(_forget_card_refusal, pending, lang)
+               if approved and isinstance(pending, dict) else "")
     if refusal:
-        logger.warning("[HITL] a forget by text with too many forms to show refused from chat thread=%s",
+        logger.warning("[HITL] a card not shown whole refused from chat thread=%s",
                        target_thread)
         await manager.send(OutboundMessage(
             target_id=_build_target_id(msg.platform, ctx), text=refusal,
             context_metadata=ctx))
         return True
-    if approved and isinstance(pending, dict) and _payload_follow_clipped(pending):
-        logger.warning(
-            "[HITL] clipped follow list refused from chat thread=%s",
-            target_thread,
-        )
-        await manager.send(OutboundMessage(
-            target_id=_build_target_id(msg.platform, ctx),
-            text=say_key("gateway.hitl.follow_cut_refused", lang),
-            context_metadata=ctx,
-        ))
-        return True
-    # A command or code its card cut: approved where it is read whole, never
-    # from the chat card -- judged on the live card, whatever the press
-    # carries (2026-12: the card said "Do NOT approve" and the button did).
-    if approved and isinstance(pending, dict) and await asyncio.to_thread(_payload_command_cut, pending):
-        logger.warning("[HITL] a cut command refused from chat thread=%s", target_thread)
-        await manager.send(OutboundMessage(
-            target_id=_build_target_id(msg.platform, ctx),
-            text=say_key("gateway.hitl.command_cut_refused", lang),
-            context_metadata=ctx,
-        ))
-        return True
+    from .whole_command import part_was_lost, was_shown
+
+    place = getattr(msg, "context_metadata", None) or {}
+    lost = approved and isinstance(pending, dict) and part_was_lost(manager, pending)
+    if approved and isinstance(pending, dict) and (lost or not await asyncio.to_thread(
+            was_shown, pending, _build_target_id(msg.platform, place), place)):
+        # Judged on the live card, whatever the press carries (2026-12: the
+        # card said "Do NOT approve" and the button did).
+        follow = _payload_follow_clipped(pending)
+        if follow or await asyncio.to_thread(_payload_command_cut, pending):
+            logger.warning("[HITL] a call its card cut refused from chat thread=%s", target_thread)
+            why = "gateway.hitl.follow_cut_refused" if follow else "gateway.hitl.command_cut_refused"
+            if lost:
+                why = "gateway.hitl.whole_not_confirmed"
+            elif await asyncio.to_thread(was_shown, pending, "", {}):
+                why = "gateway.hitl.whole_elsewhere"
+            await manager.send(OutboundMessage(
+                target_id=_build_target_id(msg.platform, ctx), text=say_key(why, lang), context_metadata=ctx))
+            return True
     if is_task_grant and isinstance(pending, dict) and isinstance(pending.get("effect_card"), dict):
         # A repeat card (effect_journal.repeat_of) is answered by its own
         # answers alone, as on the web (routes_direct.misc._repeat_answer): a

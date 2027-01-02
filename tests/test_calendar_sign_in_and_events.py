@@ -148,7 +148,7 @@ def calendars(monkeypatch, outside):
     monkeypatch.setenv("KAZMA_TZ", "Asia/Kuwait")
     made = {"google": GoogleCalendarBackend("demo-access"), "outlook": OutlookCalendarBackend("demo-access"),
             "sandbox": SandboxBackend()}
-    monkeypatch.setattr(router, "get_backend", lambda provider, account=None: made[account or provider])
+    monkeypatch.setattr(router, "select_backend", lambda provider, account=None: lambda: made[account or provider])
     return made
 
 

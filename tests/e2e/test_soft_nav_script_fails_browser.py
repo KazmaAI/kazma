@@ -24,6 +24,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -33,7 +34,42 @@ _READS_THE_LOAD = re.compile(
     r"throw new Error\('a page script did not load: ' \+ s\.getAttribute\('src'\)\);\s*\}")
 
 
-def _arrive_at_x_with_its_script_failing(*, old_nav: bool) -> tuple[list[str], bool]:
+_X_STATE_JS = """() => {
+    const el = document.querySelector('.xs-wrap');
+    let data = null;
+    let dataError = '';
+    try {
+        data = window.Alpine && el ? Alpine.$data(el) : null;
+    } catch (error) { dataError = String(error); }
+    return {
+        path: location.pathname,
+        noFullLoad: window.__noFullLoad,
+        hasWrap: !!el,
+        hasAlpine: !!window.Alpine,
+        dataError,
+        composerLoaded: data ? !!data._composerLoaded : null,
+        composerError: data ? data.composerError : null,
+        destroyed: data ? !!data._destroyed : null,
+    };
+}"""
+
+
+def _x_failure_detail(pg, said: list[str], failed: list[str]) -> str:
+    """What the page and its requests actually said when the X page stayed broken."""
+    try:
+        state = pg.evaluate(_X_STATE_JS)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not mask the failure
+        state = {"evaluate_error": str(exc)[:300]}
+    requests = "\n".join(line[:300] for line in failed[-15:]) or "(none recorded)"
+    console = "\n".join(line[:300] for line in said[-15:]) or "(none)"
+    return f"page state: {state!r}\nfailed requests:\n{requests}\nconsole:\n{console}"
+
+
+def _missing_component(lines: list[str]) -> bool:
+    return any("replyToId is not defined" in text or "xStudioPage is not defined" in text for text in lines)
+
+
+def _arrive_at_x_with_its_script_failing(*, old_nav: bool) -> tuple[list[str], bool, str]:
     """Every error the page said on the way to /x, and whether the X page
     then works (its component bound, its composer loaded)."""
     from playwright.sync_api import sync_playwright
@@ -43,9 +79,28 @@ def _arrive_at_x_with_its_script_failing(*, old_nav: bool) -> tuple[list[str], b
         try:
             pg = browser.new_context().new_page()
             said: list[str] = []
+            failed: list[str] = []
             pg.on("pageerror", lambda error: said.append(str(error)))
             pg.on("console", lambda message: said.append(message.text)
                   if message.type in ("error", "warning") else None)
+
+            def _on_response(response) -> None:
+                try:
+                    if response.status >= 400:
+                        failed.append(
+                            f"HTTP {response.status} {response.request.method} {response.url}")
+                except Exception:  # noqa: BLE001 - a gone request is not diagnostic
+                    pass
+
+            def _on_request_failed(request) -> None:
+                try:
+                    failed.append(
+                        f"REQUEST FAILED {request.method} {request.url}: {request.failure}")
+                except Exception:  # noqa: BLE001
+                    pass
+
+            pg.on("response", _on_response)
+            pg.on("requestfailed", _on_request_failed)
             if old_nav:
                 def serve_old_nav(route) -> None:
                     response = route.fetch(max_retries=2)
@@ -71,27 +126,33 @@ def _arrive_at_x_with_its_script_failing(*, old_nav: bool) -> tuple[list[str], b
             }""")
             pg.wait_for_function("() => location.pathname === '/x'", timeout=30000)
             works = True
+            # The real page gets a busy-machine-sized bound; the control keeps
+            # the short wait: its broken page must stay unbound.
+            composer_timeout = 20000 if old_nav else 60000
             try:  # loaded in full, its component bound and its composer read
                 pg.wait_for_function(
                     "() => { const el = document.querySelector('.xs-wrap');"
                     " return window.__noFullLoad === undefined && el && window.Alpine"
-                    " && Alpine.$data(el)._composerLoaded; }", timeout=20000)
+                    " && Alpine.$data(el)._composerLoaded; }", timeout=composer_timeout)
             except Exception:  # noqa: BLE001 - the page not working is the answer
                 works = False
-            pg.wait_for_timeout(300)  # an expression error is thrown on a timer
-            return [text for text in said if "is not defined" in text], works
+            if old_nav:
+                eventually(pg, lambda _: said, _missing_component)
+            else:
+                pg.wait_for_timeout(300)  # an expression error is thrown on a timer
+            detail = "" if works else _x_failure_detail(pg, said, failed)
+            return [text for text in said if "is not defined" in text], works, detail
         finally:
             browser.close()
 
 
 def test_a_script_that_does_not_load_loads_the_page_in_full() -> None:
-    unbound, works = _arrive_at_x_with_its_script_failing(old_nav=False)
+    unbound, works, detail = _arrive_at_x_with_its_script_failing(old_nav=False)
     assert unbound == [], unbound
-    assert works, "the X page did not work after its full load"
+    assert works, "the X page did not work after its full load\n" + detail
 
 
 def test_control_the_old_soft_navigation_binds_the_page_without_its_component() -> None:
-    unbound, works = _arrive_at_x_with_its_script_failing(old_nav=True)
+    unbound, works, _detail = _arrive_at_x_with_its_script_failing(old_nav=True)
     assert not works
-    assert any("replyToId is not defined" in text or "xStudioPage is not defined" in text
-               for text in unbound), unbound
+    assert _missing_component(unbound), unbound

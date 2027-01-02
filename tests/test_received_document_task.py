@@ -203,6 +203,7 @@ async def test_memory_cannot_expand_file_permission(gate_on, tmp_path, monkeypat
     from kazma_core.safety import file_task
     from tests.test_approval_card_says_why import MEMORY
 
+    monkeypatch.setenv("EMAIL_DEFAULT_PROVIDER", "sandbox")
     monkeypatch.setitem(MEMORY, lang, words[lang == "ar"])
     path = tmp_path / "received.pdf"
     path.write_bytes(b"received")

@@ -167,7 +167,7 @@ def test_friendly_llm_error_marks_warnings():
 
     transient_msg = friendly_llm_error(LLMError("net", transient=True))
     assert transient_msg.startswith("⚠️")
-    assert "lost the connection" in transient_msg or "unavailable" in transient_msg
+    assert "request failed" in transient_msg and "lost the connection" not in transient_msg
 
     permanent_msg = friendly_llm_error(
         LLMError("LLM call failed (HTTP 400): bad image", transient=False)

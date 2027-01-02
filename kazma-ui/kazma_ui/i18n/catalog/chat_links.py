@@ -4,6 +4,22 @@ Discord, Slack and WhatsApp accounts, linked to their Kazma account."""
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "chat_links.outage_cut": {
+        "en": "Kazma stopped while working on “{message}”, sent during the outage. If you got no reply, please send it again.",
+        "ar": "توقفت كاظمه أثناء معالجة رسالتك «{message}» التي أرسلتها أثناء الانقطاع. إن لم يصلك رد، فأرسلها مرة أخرى.",
+    },
+    "chat_links.outage_text": {
+        "en": "Kazma’s database is unavailable. I kept only the text. Please send the file again when the database is back.",
+        "ar": "قاعدة بيانات كاظمه غير متاحة. حفظت النص فقط. أرسل الملف مرة أخرى عند عودة قاعدة البيانات.",
+    },
+    "chat_links.outage_reference": {
+        "en": "Kazma’s database is unavailable. I kept your text and will try to download the file when the database is back.",
+        "ar": "قاعدة بيانات كاظمه غير متاحة. حفظت نص رسالتك وسأحاول تنزيل الملف عند عودة قاعدة البيانات.",
+    },
+    "chat_links.file_expired": {
+        "en": "I couldn’t download the file you sent during the outage. Please send it again.",
+        "ar": "تعذّر تنزيل الملف الذي أرسلته أثناء الانقطاع. أرسله مرة أخرى من فضلك.",
+    },
     "chat_links.title": {"en": "Chat apps", "ar": "تطبيقات الدردشة"},
     "chat_links.intro": {
         "en": "Link your own Telegram, Discord, Slack or WhatsApp account to your Kazma account. "
