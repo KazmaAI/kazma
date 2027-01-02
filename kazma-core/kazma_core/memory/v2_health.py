@@ -432,6 +432,12 @@ def build_v2_health(
         from kazma_core.memory.schema_v2 import ensure_ops_schema, ensure_primary_schema
         from kazma_core.paths import memory_ops_db, primary_memory_db
 
+        def open_ops() -> None:
+            nonlocal ops_conn
+            if ops_conn is None and install_details and Path(memory_ops_db()).is_file():
+                ops_conn = sqlite3.connect(memory_ops_db(), check_same_thread=False)
+                ensure_ops_schema(ops_conn)
+
         path = Path(primary_memory_db())
         if not path.is_file():
             return _finish_health(out, install_details)
@@ -450,15 +456,14 @@ def build_v2_health(
             if counts is None:
                 ensure_primary_schema(primary_conn)
             out["db_available"] = True
-            if install_details and Path(memory_ops_db()).is_file():
-                ops_conn = sqlite3.connect(memory_ops_db(), check_same_thread=False)
-                ensure_ops_schema(ops_conn)
             if counts is None:
+                open_ops()
                 # The counter from BEFORE the reads, so a commit in between counts again.
                 seq = sweep_cursors._seq(primary_conn)
                 counts = count_rows(primary_conn, ops_conn)
                 if not count_failed:
                     kept.seq, kept.until, kept.counts = seq, now + 60, counts
+        open_ops()
         out.update(counts)
         out["graph"].update(out.pop("hygiene", {}))
         out["graph"]["copy"] = graph_sync.graph_copy_status(primary_conn)

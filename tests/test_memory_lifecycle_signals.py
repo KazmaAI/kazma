@@ -428,6 +428,17 @@ def test_health_counts_commits_and_scope(mem):
     assert build_v2_health()["entities"] == 0
 
 
+def test_health_kept_counts_are_free_while_the_queue_store_is_slow(mem, monkeypatch):
+    from kazma_core.memory import schema_v2, v2_health
+
+    build_v2_health()
+    kept, held = list(v2_health._COUNTS.values())[-1], []
+    real = schema_v2.ensure_ops_schema
+    monkeypatch.setattr(schema_v2, "ensure_ops_schema", lambda conn: (held.append(kept.lock.locked()), real(conn)))
+    assert build_v2_health()["queue"]["pending"] == 0
+    assert held == [False]
+
+
 def test_health_counts_retry_and_replacement(mem, monkeypatch):
     from kazma_core.memory.schema_v2 import ensure_primary_schema
 
