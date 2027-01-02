@@ -14,6 +14,7 @@ from kazma_core.cli.ask import (
     ask_help_text,
     batch_calls,
     batch_grant_label,
+    local_memory_question,
     note_rows,
     parse_ask_argv,
     run_acp_stdio,
@@ -31,7 +32,21 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
     turned on YOLO for the whole thread (audit 2026-10-26 AUD-107). An
     always-ask tool (``always_ask``: X writes) is offered y/N only.
     """
-    from kazma_core.safety.card_notes import forget_fingerprints, forget_shown
+    from kazma_core.safety.card_notes import LOCAL_WORDS, forget_fingerprints, forget_shown
+
+    if question := local_memory_question(payload):
+        if stdin_consumed or not sys.stdin.isatty():
+            return {"semantic_option": "cancel"}
+        try:
+            print(f"{approval_line(question.text)} [y/n] ", end="", file=sys.stderr, flush=True)
+            answer = sys.stdin.readline().strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("", file=sys.stderr)
+            return {"semantic_option": "cancel"}
+        for option in ("yes", "no"):
+            if answer in (option[0], option, LOCAL_WORDS["chat.local_" + option]["ar"]):
+                return {"semantic_option": option}
+        return {"semantic_option": "cancel"}
 
     label = batch_grant_label(payload)
     tool = approval_line(payload.get("tool") or "danger tool")
