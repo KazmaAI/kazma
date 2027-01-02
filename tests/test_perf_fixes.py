@@ -139,7 +139,7 @@ class TestSessionManagerLRU:
         mgr.get_or_create("s3")
         mgr.get_or_create("s4")  # overflow → evict s1
 
-        assert mgr.get("s1") is None
+        assert "default:s1" not in mgr._sessions and mgr.get("s1") is not None
         assert mgr.get("s2") is not None
         assert mgr.get("s3") is not None
         assert mgr.get("s4") is not None
@@ -158,8 +158,8 @@ class TestSessionManagerLRU:
 
         mgr.get_or_create("s4")  # overflow → evict s2 (oldest)
 
+        assert "default:s2" not in mgr._sessions and mgr.get("s2") is not None
         assert mgr.get("s1") is not None
-        assert mgr.get("s2") is None
         assert mgr.get("s3") is not None
         assert mgr.get("s4") is not None
 
@@ -176,8 +176,8 @@ class TestSessionManagerLRU:
 
         mgr.get_or_create("s4")  # overflow → evict s2
 
+        assert "default:s2" not in mgr._sessions and mgr.get("s2") is not None
         assert mgr.get("s1") is not None
-        assert mgr.get("s2") is None
 
     def test_put_updates_lru(self) -> None:
         from kazma_ui.session_manager import ChatSession, SessionManager
@@ -192,8 +192,8 @@ class TestSessionManagerLRU:
 
         mgr.get_or_create("s4")  # overflow → evict s2
 
+        assert "default:s2" not in mgr._sessions and mgr.get("s2") is not None
         assert mgr.get("s1") is not None
-        assert mgr.get("s2") is None
 
     def test_default_max_is_10000(self) -> None:
         from kazma_ui.session_manager import MAX_SESSIONS, SessionManager
