@@ -89,6 +89,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "the two sides differ only in Unicode normalisation (NFC/NFD)",
         "ar": "الجانبان لا يختلفان إلا في تطبيع Unicode (NFC/NFD)",
     },
+    "gateway.hitl.windows_line_ends": {"en": "Windows line ends (CR LF)", "ar": "نهايات أسطر ويندوز (CR LF)"},
     "gateway.hitl.noop_crlf": {
         "en": "the two sides differ only in line endings (CRLF vs LF)",
         "ar": "الجانبان لا يختلفان إلا في نهايات الأسطر (CRLF مقابل LF)",
@@ -141,21 +142,44 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "gateway.hitl.clip_exec": {
         "en": "Do NOT approve this from chat — you would be authorising a post or a command you cannot read. "
-              "Open the web UI, which shows all of it.",
+              "Ask Kazma for smaller steps, or read all of it in the web UI.",
         "ar": "لا توافق على هذا من المحادثة — فستأذن بمنشور أو أمر لا يمكنك قراءته. "
-              "افتح واجهة الويب، فهي تعرضه كاملًا.",
+              "اطلب من كاظمه خطوات أصغر، أو اقرأه كاملًا في واجهة الويب.",
     },
     "gateway.hitl.clip_follow": {
-        "en": "Do NOT approve this from chat — the login list is cut. Open the web UI, which shows all of it.",
-        "ar": "لا توافق على هذا من المحادثة — قائمة الحسابات مقطوعة. افتح واجهة الويب، فهي تعرضها كاملة.",
+        "en": "Do NOT approve this from chat — the login list is cut. Read all of it in the web UI.",
+        "ar": "لا توافق على هذا من المحادثة — قائمة الحسابات مقطوعة. اقرأها كاملة في واجهة الويب.",
     },
     "gateway.hitl.clip_other": {
         "en": "Open the web UI to see the rest before approving.",
         "ar": "افتح واجهة الويب لترى الباقي قبل الموافقة.",
     },
+    # What the card has no room for, sent whole above it (agent_handler/whole_command.py).
+    "gateway.hitl.whole_part": {"en": "{what} · {n} of {total}{on}", "ar": "{what} · {n} من {total}{on}"},
+    "gateway.hitl.whole_goes_on": {"en": "the same line goes on", "ar": "تتمة السطر نفسه"},
+    "gateway.hitl.whole_file": {"en": "The whole text of the request below ({mark}):", "ar": "النص الكامل للطلب أدناه ({mark}):"},
+    "gateway.hitl.whole_file_hidden": {
+        "en": "The text of the request below ({mark}), its secrets hidden:", "ar": "نص الطلب أدناه ({mark})، وأسراره مخفية:"},
+    "gateway.hitl.whole_above": {
+        "en": "⬆️ Cut here. The whole text ({mark}) stands above: read it first.",
+        "ar": "⬆️ مقطوع هنا. النص الكامل ({mark}) في الأعلى: اقرأه أولًا."},
+    "gateway.hitl.whole_above_hidden": {
+        "en": "⬆️ Cut here. The text ({mark}) stands above, its secrets hidden: read it first.",
+        "ar": "⬆️ مقطوع هنا. النص ({mark}) في الأعلى، وأسراره مخفية: اقرأه أولًا."},
+    "gateway.hitl.whole_not_confirmed": {
+        "en": "It is not certain that the whole text arrived here. Ask Kazma for smaller steps, or use the web UI.",
+        "ar": "ليس مؤكدًا أن النص وصل كاملًا إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب."},
+    "gateway.hitl.whole_file_refused": {
+        "en": "The file with the whole text could not be sent here. Ask Kazma for smaller steps, or use the web UI.",
+        "ar": "تعذّر إرسال ملف النص الكامل إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب."},
     # ── The card ────────────────────────────────────────────────────────
     "gateway.hitl.approval_required": {"en": "⚠️ Approval required", "ar": "⚠️ مطلوب موافقة"},
     "gateway.hitl.card_tool": {"en": "Tool: {tool}", "ar": "الأداة: {tool}"},
+    "gateway.hitl.request_id": {"en": "request: {id}", "ar": "الطلب: {id}"},
+    "gateway.hitl.worker_timeout": {
+        "en": "times out in {duration}; the tool does not run unless approved",
+        "ar": "تنتهي المهلة بعد {duration}؛ لا تعمل الأداة إلا بالموافقة",
+    },
     "gateway.hitl.card_args": {"en": "Args:", "ar": "المعطيات:"},
     "gateway.hitl.asks_every_time": {
         "en": "This tool asks you every time: YOLO and grants cannot skip it.",
@@ -180,8 +204,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "gateway.hitl.reply_approve": {"en": "Reply: hitl approve {id}", "ar": "للرد: hitl approve {id}"},
     "gateway.hitl.reply_deny": {"en": "   or: hitl deny {id}", "ar": "   أو: hitl deny {id}"},
     "gateway.hitl.login_list_cut": {
-        "en": "The login list is cut. Open the web UI to approve it.",
-        "ar": "قائمة الحسابات مقطوعة. افتح واجهة الويب للموافقة عليها.",
+        "en": "The login list is cut. Ask Kazma for smaller steps. Open the web UI to approve it.",
+        "ar": "قائمة الحسابات مقطوعة. اطلب من كاظمه خطوات أصغر. افتح واجهة الويب للموافقة عليها.",
     },
     # The card's buttons (a button holds one language: a card with none
     # takes the install's, kazma_gateway/agent_handler/hitl_words.py).
@@ -298,19 +322,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "ما زال طلب الموافقة معلّقًا: حفظ القرار غير متاح. أعد المحاولة بعد أن يعود.",
     },
     "gateway.hitl.follow_cut_refused": {
-        "en": "Nothing was approved: the login list is cut. Open the web UI to approve it.",
-        "ar": "لم تتم الموافقة على شيء: قائمة الحسابات مقطوعة. افتح واجهة الويب للموافقة عليها.",
+        "en": "Nothing was approved: the login list is cut. Ask Kazma for smaller steps. Open the web UI to approve it.",
+        "ar": "لم تتم الموافقة على شيء: قائمة الحسابات مقطوعة. اطلب من كاظمه خطوات أصغر. افتح واجهة الويب للموافقة عليها.",
     },
-    # A command, code or draft a chat card cut is approved where it is read whole.
+    # What a chat card cut is approved where it is read whole.
+    "gateway.hitl.whole_elsewhere": {
+        "en": "Nothing was approved here. Approve it in the chat that showed the whole text, or in the web UI.",
+        "ar": "لم تتم الموافقة على شيء هنا. وافق عليه في المحادثة التي عرضت النص كاملًا، أو في واجهة الويب."},
     "gateway.hitl.command_cut": {
-        "en": "The post or command is cut. Open the web UI, which shows all of it, to approve it.",
-        "ar": "المنشور أو الأمر مقطوع. افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
+        "en": "The request is cut. Ask Kazma for smaller steps, or approve it in the web UI, which shows all.",
+        "ar": "الطلب مقطوع. اطلب من كاظمه خطوات أصغر، أو وافق عليه في واجهة الويب، فهي تعرضه كاملًا.",
     },
     "gateway.hitl.command_cut_refused": {
-        "en": "Nothing was approved: the post or command is cut on this card. "
-              "Open the web UI, which shows all of it, to approve it.",
-        "ar": "لم تتم الموافقة على شيء: المنشور أو الأمر مقطوع في هذه البطاقة. "
-              "افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
+        "en": "Nothing was approved: the request is cut on this card. "
+              "Ask Kazma for smaller steps. Open the web UI, which shows all of it, to approve it.",
+        "ar": "لم تتم الموافقة على شيء: الطلب مقطوع في هذه البطاقة. "
+              "اطلب من كاظمه خطوات أصغر. افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
     },
     "gateway.hitl.approved_on_web": {
         "en": "✅ Approved on the web: {tool}", "ar": "✅ تمت الموافقة من الويب: {tool}"},

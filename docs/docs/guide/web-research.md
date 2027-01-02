@@ -347,7 +347,7 @@ Hosted extraction requires both the remote mode and a named provider allowlist:
 | `KAZMA_ACQUISITION_MODE` | Default `local_only`; opt-in `local_first_with_remote_fallback` |
 | `KAZMA_ACQUISITION_REMOTE_PROVIDERS` | Default empty; comma-separated `jina`, `firecrawl`, `proxy`, `tavily` permissions |
 | `KAZMA_FETCH_BACKEND` | Legacy hosted selection: `auto` \| `httpx` \| `jina` \| `firecrawl`; cannot override policy |
-| `KAZMA_FETCH_DEADLINE_SECONDS` | Whole text acquisition deadline, default 90s (1–300s) |
+| `KAZMA_FETCH_DEADLINE_SECONDS` | Whole text acquisition deadline, default 90s (1–300s). In a chat, a site that sends no page is given up after 30s |
 | `KAZMA_FIRECRAWL_API_KEY` | Optional Firecrawl API key; hosted policy permission is also required |
 | `KAZMA_FIRECRAWL_URL` | Optional public Firecrawl-compatible endpoint; private self-hosted endpoints remain unsupported |
 | `KAZMA_JINA_READER` | `0`/`off` vetoes Jina; `1` does not grant policy permission |

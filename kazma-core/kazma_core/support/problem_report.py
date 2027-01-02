@@ -309,12 +309,12 @@ def destination(url: str | None = None) -> Destination:
 
 
 def _save(report: dict[str, Any], why: str) -> SendResult:
+    from kazma_core.output_files import write_output
     from kazma_core.paths import data_dir
 
     folder = Path(data_dir()) / "problem_reports"
-    folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"report-{time.strftime('%Y%m%d-%H%M%S')}.json"
-    path.write_text(preview(report), encoding="utf-8")
+    path = write_output(path, preview(report).encode())
     logger.info("[support] Problem report kept at %s: %s", path, why)
     return SendResult(sent=False, saved=str(path), why=why)
 

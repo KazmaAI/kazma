@@ -350,6 +350,14 @@ def test_a_push_that_began_with_a_submodule_is_never_known(why, end):
     assert git._push_known(1, "", why)
 
 
+@pytest.mark.parametrize("end", ["", "\nfatal: the remote end hung up unexpectedly"])
+def test_a_push_that_a_submodule_stopped_is_never_known(end):
+    """Git's look at a submodule failed: the last line comes from another process, sometimes too late to be read."""
+    why = "fatal: src refspec 'refs/heads/feature' must name a ref"
+    assert not git._push_known(128, "", f"{why}\nfatal: process for submodule 'mod' failed{end}")
+    assert git._push_known(128, "", why)
+
+
 @pytest.mark.parametrize("mode", ["mirror", "force", "force-new", "only", "only-new", "submodule", "submodule-branch", "blocked"])
 def test_push_settings(local_git, mode, monkeypatch):
     run = local_git

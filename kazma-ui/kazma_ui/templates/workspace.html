@@ -1678,8 +1678,8 @@ function workspaceApp() {
 
     get ghRepoFiltered() {
       if (!this.ghRepoSearch.trim()) return this.ghRepoList;
-      const q = this.ghRepoSearch.toLowerCase();
-      return this.ghRepoList.filter(r => (r.full_name || '').toLowerCase().includes(q));
+      const q = window.kazmaSearchFold(this.ghRepoSearch);
+      return this.ghRepoList.filter(r => window.kazmaSearchFold(r.full_name).includes(q));
     },
 
     async pickRepo(repo) {

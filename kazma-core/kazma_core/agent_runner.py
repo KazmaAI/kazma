@@ -590,6 +590,8 @@ class KazmaAgent:
         from kazma_core.db.pg_helpers import store_errors
         from kazma_core.mcp.command_key import initialize
 
+        revisions = _mcp_revisions(self.tools)
+        before = revisions.copy()
         try:
             await asyncio.to_thread(lambda: initialize(get_config_store(), self.stored_mcp_servers))
         except store_errors() as exc:
@@ -598,8 +600,6 @@ class KazmaAgent:
             await asyncio.to_thread(self._move_mcp_secrets_to_vault)
         from kazma_core.mcp_servers_store import server_enabled
 
-        revisions = _mcp_revisions(self.tools)
-        before = revisions.copy()
         # A settings read plus a YAML file: off the loop (loop-stall dumps).
         servers = await asyncio.to_thread(self.get_mcp_servers_config)
         total = 0
@@ -610,9 +610,10 @@ class KazmaAgent:
                     server_cfg.get("name", "unnamed"),
                 )
                 continue
-            if before.get(str(server_cfg.get("name"))) != revisions.get(str(server_cfg.get("name"))):
+            name = str(server_cfg.get("name"))
+            if before.get(name) != revisions.get(name):
                 continue  # stopped, saved or removed since: these settings are old
-            count = await self.tools.connect_server(server_cfg)
+            count = await self.tools.connect_server(server_cfg, automatic=True)
             total += count
             if count > 0:
                 logger.info("MCP server '%s': %d tools", server_cfg.get("name"), count)

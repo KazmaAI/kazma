@@ -22,6 +22,7 @@ Notes (2026-11-11):
   decides whether the call repeats it; the card asks
   (``agent.effect_journal.repeat_of``, 2026-12). ``note_where`` words the
   place.
+* ``hidden_parts`` -- how many parts of its calls the card shows as a mark.
 * ``git_programs`` -- the repository configures programs git runs for this
   command: hooks, filter and diff drivers, an ssh command, a pager
   (``safety.git_repo_programs``).
@@ -54,6 +55,8 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from typing import Any
+
+from kazma_core.arabic.plural import get_arabic_plural_form
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +193,20 @@ NOTE_TEXT: dict[str, dict[str, str]] = {
         "en": "Part of this request's text is missing here, so it can only be denied.",
         "ar": "جزء من نص هذا الطلب غير موجود هنا، فلا يمكن إلا رفضه.",
     },
+    # A command or code in which a mask covers more than a plain value (security.approval_args.covered_notes).
+    "hidden_with_key": {
+        "en": "Kazma cannot tell that what is hidden here is only a key or a password, so this card may not show all "
+              "that would run. Ask for it again with the key read by its name from the environment.",
+        "ar": "لا تستطيع كاظمه التأكد من أن المخفي هنا مفتاح أو كلمة سر فقط، فقد لا تعرض هذه البطاقة كل ما سيُنفَّذ. "
+              "اطلب الأمر من جديد على أن يُقرأ المفتاح باسمه من متغيرات البيئة.",
+    },
+    # How many parts of the card's calls stand behind a mask, in the form its number takes.
+    "hidden_parts.zero": {"en": "{n} parts are hidden on this card.", "ar": "لا أجزاء مخفية في هذه البطاقة."},
+    "hidden_parts.one": {"en": "1 part is hidden on this card.", "ar": "جزء واحد مخفي في هذه البطاقة."},
+    "hidden_parts.two": {"en": "{n} parts are hidden on this card.", "ar": "جزءان مخفيان في هذه البطاقة."},
+    "hidden_parts.few": {"en": "{n} parts are hidden on this card.", "ar": "{n} أجزاء مخفية في هذه البطاقة."},
+    "hidden_parts.many": {"en": "{n} parts are hidden on this card.", "ar": "{n} جزءًا مخفيًا في هذه البطاقة."},
+    "hidden_parts.other": {"en": "{n} parts are hidden on this card.", "ar": "{n} جزء مخفي في هذه البطاقة."},
     "forget_not_shown": {
         "en": "Nothing was forgotten: this card's forms were not shown here. Answer it where every form it "
               "forgets is listed (the chat, a chat app, the terminal UI or kazma ask).",
@@ -263,7 +280,7 @@ _REASONS_PER_CALL = frozenset({"already_done", "repeat_unknown"})
 _TOOLS_SEPARATOR = {"en": ", ", "ar": "، "}
 
 #: Texts of the table that are parts of another note's line, never a note.
-_PARTS_OF_NOTES = frozenset({"note_where", "reason_of"})
+_PARTS_OF_NOTES = frozenset({"note_where", "reason_of"}) | {code for code in NOTE_TEXT if code.startswith("hidden_parts.")}
 
 
 def _is_reason(note: Any) -> bool:
@@ -360,6 +377,26 @@ def _budgets(lang: str) -> list[tuple[str, int]]:
     return [("ar", _FORGET_BUDGET // 2), ("en", _FORGET_BUDGET // 2)]
 
 
+def read_card(draw: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """None means a card could not be drawn or checked. Never log the text it held."""
+    try:
+        return draw(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 -- any unreadable part rules out approval
+        logger.warning("[HITL] part of an approval card is unreadable: %s", type(exc).__name__)
+        return None
+
+
+def incomplete_card(card: dict[str, Any]) -> bool:
+    """Check the live notes and the calls themselves, including on older cards. Blocking."""
+    from kazma_core.security.approval_args import covered_notes
+
+    return text_missing(card_fields(card)) or bool(covered_notes(card))
+
+
+def deny_only(card: dict[str, Any]) -> bool:
+    return read_card(incomplete_card, card) is not False
+
+
 def text_missing(card: Any) -> bool:
     """A card missing any of its text can only be denied."""
     return isinstance(card, dict) and any(
@@ -377,6 +414,11 @@ def card_fields(card: Any) -> dict[str, Any]:
     set of fields and dropped them: a forget card drew no form there, and its
     approval could only be refused (the recall fixes' recheck, 2026-12-03).
     {} for what is not a card."""
+    fields = read_card(_card_fields, card)
+    return fields if fields is not None else {"card_notes": [{"code": "text_missing"}]}
+
+
+def _card_fields(card: Any) -> dict[str, Any]:
     if not isinstance(card, dict):
         return {}
     out: dict[str, Any] = {}
@@ -462,6 +504,8 @@ def _note_reference(note: Any) -> dict[str, Any]:
     for key in _REFERENCE_KEYS:
         if note.get(key):
             ref[key] = str(note[key])
+    if ref["code"] == "hidden_parts":  # a number, drawn from its reference alone
+        ref["count"] = _number(note.get("count"))
     # The tools a reason of several calls names: the card keeps their names
     # anyway (its ``tools``), and a reason with no value is drawn from its
     # reference alone (the chat page's _hitlCardNoteHtml).
@@ -665,6 +709,15 @@ def _forget_lines(note: dict[str, Any], lang: str, *, budget: int = _FORGET_BUDG
 def _note_text(note: dict[str, Any], lang: str) -> str:
     """One note in *lang*: ``"ar"``, ``"en"``, or both (Arabic first) for ``""``."""
     code = str(note.get("code") or "")
+    if code == "hidden_parts":
+        n = _number(note.get("count"))
+        if n <= 0:
+            return ""
+        form = get_arabic_plural_form(n)
+        words = NOTE_TEXT[f"hidden_parts.{form}"]
+        if lang in ("ar", "en"):
+            return words[lang].format(n=n)
+        return f"{words['ar']}\n{words['en']}".format(n=n)
     text = NOTE_TEXT.get(code)
     if text is None or code in _PARTS_OF_NOTES:
         return ""

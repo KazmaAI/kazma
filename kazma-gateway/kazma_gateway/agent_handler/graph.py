@@ -6,6 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+import uuid
 from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -14,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 from kazma_core import language_lock
 from kazma_core.agent.steer import is_question as _is_question
 from kazma_core.agent.turn_identity import new_turn_uid, uid_of
+from kazma_core.db.pg_helpers import store_errors
+from kazma_core.errors import is_disk_full
 from kazma_core.observability.log_words import error_for_log
 from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage, SessionStore
 from kazma_gateway.telegram_format import md_to_tg_html
@@ -36,10 +39,10 @@ from .store import (
 )
 from .hitl import (
     _check_graph_interrupt,
-    _build_approval_prompt,
     approval_card_suppressed,
     _handle_hitl_resume,
 )
+from .whole_command import send_card
 from .commands import (
     _send_model_reply,
     _try_documents_command,
@@ -1459,6 +1462,7 @@ def create_graph_handler(
             return
         # Work slashes become graph turns (research / swarm dispatch / …).
         # Control slashes (help/list/status) stay on the intercepts below.
+        written = msg.text  # a command becomes a task in English: answers follow the person's words
         try:
             from kazma_core.agent.slash_turns import rewrite_work_slash
 
@@ -1526,7 +1530,19 @@ def create_graph_handler(
         # a recent failed/expired action. Keep throttling autonomous retries
         # within that turn; approval resumes above do not lift the throttle.
         _hitl.clear_approval_throttle(thread_id)
-        state = await _build_initial_state(msg, _store)
+        try:
+            state = await _build_initial_state(msg, _store)
+        except store_errors() as exc:
+            if not is_disk_full(exc):
+                raise
+            from kazma_ui.i18n import t
+
+            logger.exception("[agent-handler] storage full before the turn")
+            ctx = msg.context_metadata
+            notice = language_lock.in_their_language(written, t("chat.disk_full", "en"), t("chat.disk_full", "ar"))
+            if not await manager.send(OutboundMessage(_build_target_id(msg.platform, ctx), notice, context_metadata=ctx)):
+                logger.warning("[agent-handler] disk full notice did not reach the chat")
+            return
 
         # §17: pin working memory (attachments, constraints) so the intent
         # engine sees them at iteration 0. No platform IDs enter _wm.
@@ -2592,16 +2608,8 @@ def create_graph_handler(
                             streamed_text=_turn.text or "",
                         )
                         return
-                    # The card reads the HITL settings and the gate registry (audit 2026-10-26 AUD-111).
-                    prompt = await asyncio.to_thread(
-                        _build_approval_prompt, hitl_payload, thread_id, platform=msg.platform
-                    )
-                    # Interactive controls travel in context_metadata, in the
-                    # platform's own field (adapters.markup.MARKUP_KEYS).
-                    from kazma_gateway.adapters.markup import card_message
-
-                    card_sent = await manager.send(
-                        card_message(msg.platform, _build_target_id(msg.platform, ctx), prompt, ctx))
+                    card_sent = await send_card(
+                        manager, msg.platform, _build_target_id(msg.platform, ctx), hitl_payload, thread_id, ctx)
                     if card_sent:
                         logger.info(
                             "[agent-handler] HITL interrupt surfaced: thread=%s tool=%s",
@@ -2712,11 +2720,13 @@ def create_graph_handler(
                     except (RuntimeError, ValueError, LookupError, TypeError, OSError, sqlite3.Error):
                         logger.warning("[agent-handler] the plan card's last update failed", exc_info=True)
                 tg_text, tg_ctx = _prepare_tg_outbound(msg, assistant_text, ctx)
+                reply_id = uuid.uuid4().hex
                 delivered = await manager.send(
                     OutboundMessage(
                         target_id=_build_target_id(msg.platform, ctx),
                         text=tg_text,
                         context_metadata=tg_ctx,
+                        reply_id=reply_id,
                     )
                 )
                 if delivered is False:
@@ -2727,6 +2737,7 @@ def create_graph_handler(
                                    "it is saved in the chat", sender, msg.platform)
                     await manager.send(OutboundMessage(
                         target_id=_build_target_id(msg.platform, ctx),
+                        warning_for=reply_id,
                         text=language_lock.in_their_language(
                             msg.text,
                             "⚠️ I could not confirm the full reply here. The whole answer is saved in "

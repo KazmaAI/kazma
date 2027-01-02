@@ -759,6 +759,7 @@ def ensure_primary_schema(conn: Any) -> None:
     # stuffing them there was a latent bug). Added via ALTER so existing
     # DBs upgrade in place, matching the schema.py convention.
     add_missing_columns(conn, "episodes", (("embedding", "BLOB"), ("local_model", "TEXT")))
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_episodes_embedded ON episodes(tenant_id) WHERE embedding IS NOT NULL")
     # The user's other list entries an update closed with the replaced fact
     # (a JSON list of ids): an undo reopens them all (memory/changes.py).
     add_missing_columns(conn, "memory_changes", (("also_closed", "TEXT NOT NULL DEFAULT '[]'"),
@@ -1197,7 +1198,7 @@ def ensure_ops_schema(conn: Any) -> None:
     # by; never a reading of whose data a task is (the space walk reads the
     # payload's tenant).
     add_missing_columns(conn, "memory_task_queue", (("lease_token", "TEXT"), ("next_attempt_at", "REAL"),
-                                                    ("claim_space", "TEXT")))
+                                                    ("claim_space", "TEXT"), ("done_since", "INTEGER")))
     _refuse_rows_with_no_tenant(conn)
     conn.execute("PRAGMA foreign_keys = ON")
     conn.commit()

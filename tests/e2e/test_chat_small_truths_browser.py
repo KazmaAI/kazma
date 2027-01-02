@@ -100,8 +100,9 @@ def _capacity_status_on_arrival(pg, base: str, lang: str) -> tuple[dict, str]:
     with pg.expect_response(lambda r: "/api/chat/capacity" in r.url, timeout=30000) as answered:
         _to_chat_by_the_sidebar(pg, base, lang)
     snap = answered.value.json()
-    pg.wait_for_timeout(500)  # the answer's .then has run
-    return snap, pg.evaluate("() => document.getElementById('capacity-status').textContent")
+    status = eventually(pg, lambda at: at.evaluate("() => document.getElementById('capacity-status').textContent"),
+                        lambda said: said.strip() != "—", why="the bar kept the template's placeholder")
+    return snap, status
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])

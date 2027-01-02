@@ -103,5 +103,18 @@ const old = "        '<button class=\"btn btn-sm btn-success hitl-approve\" data
   "          escapeHtml(ti('hitl_approve_once', 'Approve once')) + '</button>' +\n";
 ok("control: the old Approve-once button is caught", offenders(old).length === 1, offenders(old));
 
+for (const [send, stop] of [["Send", "Stop generation"], ["إرسال", "إيقاف التوليد"]]) {
+  const button = { classList: { add() {}, remove() {} }, setAttribute(k, v) { this[k] = v; } };
+  const sync = new Function("sendBtn", "ti", "isYoloCommand", "isSteerOrAbortCommand",
+    "var inputEl, _isGenerating, _awaitingApproval, _SEND_SVG, _STOP_SVG;\n" +
+    chat.slice(chat.indexOf("  function syncSendButtonForDraft("), chat.indexOf("  function ensureSlashMenu(")) +
+    "return active => { _isGenerating = active; syncSendButtonForDraft(); };"
+  )(button, key => ({send, stop_generation: stop, send_title: send + " (Enter)"})[key], () => false, () => false);
+  sync(true);
+  ok(stop, button["aria-label"] === stop && button.title === stop);
+  sync(false);
+  ok(send, button["aria-label"] === send && button.title === send + " (Enter)");
+}
+
 if (fail) process.exitCode = 1;
 console.log(fail ? fail + " failed" : "all passed");

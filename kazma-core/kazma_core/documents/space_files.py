@@ -61,13 +61,8 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["copy_into_space_folders"]
 
-#: Every reference counts, however long ago its document was deleted: a file
-#: copied that no one needs is collected from its folder later.
-_ALL_TIME = "1970-01-01T00:00:00+00:00"
-
-
 def _marks(repository: Any) -> dict[str, Any]:
-    return repository.gc_mark(tombstone_cutoff=_ALL_TIME, rejected_cutoff=_ALL_TIME, dead_cutoff=_ALL_TIME)
+    return repository.gc_mark()
 
 
 def _other_tenants(marks: dict[str, Any], report: dict[str, Any]) -> list[str]:

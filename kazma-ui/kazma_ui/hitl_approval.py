@@ -18,6 +18,7 @@ import logging
 from typing import Any
 
 from kazma_core.safety.card_notes import card_fields
+from kazma_core.security.approval_args import redact_gate
 
 from kazma_ui.hitl_answerers import card_who
 
@@ -237,7 +238,7 @@ async def _get_pending_approvals(
                     except Exception:
                         iid = ""
                 approvals.append(
-                    {
+                    redact_gate({
                         "thread_id": thread_id,
                         "tool_name": info["tool_name"],
                         "arguments": info["arguments"],
@@ -248,7 +249,7 @@ async def _get_pending_approvals(
                         "login_lines": info.get("login_lines") or "",
                         **card_who(info),
                         **card_fields(info),
-                    }
+                    })
                 )
                 # Only need one interrupt per thread
                 break

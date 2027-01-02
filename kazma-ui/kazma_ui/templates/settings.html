@@ -1846,8 +1846,8 @@
                     <input id="f-memory-backends-graph-password" type="password" class="form-input" x-model="memoryBackends.graph.password" placeholder="{{ t('settings.mem.leave_blank') }}">
                 </div>
                 <p translate="no" style="font-size:0.72rem;color:var(--text-muted);margin:0;"
-                   :translate="memoryBackendsGraphCap.status === 'local' ? null : 'no'"
-                   x-text="memoryBackendsGraphCap.status === 'local' ? t('settings.cap_graph_local') : (memoryBackendsGraphCap.detail || '')"></p>
+                   :translate="memoryBackendsGraphCap.copy_state || memoryBackendsGraphCap.status === 'local' ? null : 'no'"
+                   x-text="memoryBackendsGraphCap.copy_state ? t('settings.copy_' + memoryBackendsGraphCap.copy_state) : memoryBackendsGraphCap.status === 'local' ? t('settings.cap_graph_local') : (memoryBackendsGraphCap.detail || '')"></p>
                 <p style="font-size:0.72rem;color:var(--text-muted);margin:8px 0 0;">
                     {{ t('settings.memory_neo4j_driver_hint') }}
                 </p>
@@ -1876,8 +1876,8 @@
                 <span :translate="memoryBackendsStateCap.status === 'local' ? null : 'no'"
                       x-text="memoryBackendsStateCap.status === 'local' ? t('settings.cap_state_local') : (memoryBackendsStateCap.detail || '')"></span>
                 ·
-                <span :translate="memoryBackendsGraphCap.status === 'local' ? null : 'no'"
-                      x-text="memoryBackendsGraphCap.status === 'local' ? t('settings.cap_graph_local') : (memoryBackendsGraphCap.detail || '')"></span>
+                <span :translate="memoryBackendsGraphCap.copy_state || memoryBackendsGraphCap.status === 'local' ? null : 'no'"
+                      x-text="memoryBackendsGraphCap.copy_state ? t('settings.copy_' + memoryBackendsGraphCap.copy_state) : memoryBackendsGraphCap.status === 'local' ? t('settings.cap_graph_local') : (memoryBackendsGraphCap.detail || '')"></span>
             </p>
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
                 <button class="btn btn-primary" @click="saveMemoryBackends()" :disabled="memoryBackendsSaving" x-text="memoryBackendsSaving ? '…' : t('settings.memory_save_backends')"></button>
@@ -4526,7 +4526,7 @@
             <!-- Active mode banner -->
             <div class="card-nested" style="padding:16px;margin-bottom:20px;">
                 <div style="font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-muted);margin-bottom:4px;">{{ t('settings.email_active_provider') }}</div>
-                <div style="font-family:var(--font-mono);font-size:1rem;font-weight:600;" translate="no" x-text="emailStatus.active_provider || 'sandbox'"></div>
+                <div style="font-family:var(--font-mono);font-size:1rem;font-weight:600;" translate="no" x-text="emailStatus.active_provider && emailStatus.active_provider !== 'none' ? emailStatus.active_provider : t('settings.email_not_connected')"></div>
                 <p style="margin:8px 0 0 0;font-size:0.8rem;color:var(--text-tertiary);">{{ t('settings.email_auto_hint') }}</p>
             </div>
 
@@ -4729,7 +4729,7 @@
                 <p style="font-size:0.85rem;color:var(--text-muted);margin:0 0 12px 0;">{{ t('settings.calendar_desc') }}</p>
                 <p style="font-size:0.8rem;margin:0 0 12px 0;">
                     <span style="color:var(--text-tertiary);">{{ t('settings.calendar_active') }}:</span>
-                    <code translate="no" x-text="calendarStatus.active_provider || 'sandbox'"></code>
+                    <code translate="no" x-text="calendarStatus.active_provider && calendarStatus.active_provider !== 'none' ? calendarStatus.active_provider : t('settings.email_not_connected')"></code>
                 </p>
                 {# One row per calendar, each with its own state and its own
                    sign-in. The card had one "Connect Calendar" button that only

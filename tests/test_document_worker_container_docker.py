@@ -333,7 +333,7 @@ def _run(broker: _Broker, request: dict[str, Any], timeout: float = 60.0) -> tup
 
 def test_memory_limit_kills_and_reports(qualification_broker) -> None:
     status, _ = _run(qualification_broker[0], {"action": "allocate", "mib": 512})
-    assert status["status"] == "memory_limit" and status["oom_killed"] is True
+    assert status["status"] == "memory_limit" and status["oom_killed"] is True, status
 
 
 def test_process_count_is_capped(qualification_broker) -> None:

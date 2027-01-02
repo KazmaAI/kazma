@@ -22,6 +22,7 @@ that only looks like Model Studio's takes no switch.
 from __future__ import annotations
 
 import json
+import logging
 
 import httpx
 import pytest
@@ -104,10 +105,28 @@ _GRAY = {
 _HEURISTIC = (IntentAct(kind="general", confidence=0.4, slots={}, source="heuristic"),)
 
 
-async def _refine(language: str, base_url: str) -> tuple[tuple[IntentAct, ...], list[dict]]:
+@pytest.fixture
+def classifier_log(monkeypatch, caplog):
+    """Let pytest bound the scripted call, including time in the thread pool."""
+    from kazma_core import bounded_cancel
+
+    wait = bounded_cancel.wait_for_bounded
+
+    async def wait_for_call(aw, timeout, *, what, **kwargs):
+        if what == "intent_classify llm.chat":
+            return await aw
+        return await wait(aw, timeout, what=what, **kwargs)
+
+    monkeypatch.setattr(bounded_cancel, "wait_for_bounded", wait_for_call)
+    caplog.set_level(logging.DEBUG, logger=classify.__name__)
+    return caplog
+
+
+async def _refine(language: str, base_url: str, classifier_log) -> tuple[tuple[IntentAct, ...], list[dict]]:
     seen: list[dict] = []
     acts = await classify._refine_acts_llm(_GRAY[language], _provider(seen, base_url, content=_REPLY),
                                            _HEURISTIC)
+    assert seen, classifier_log.text
     return acts, seen
 
 
@@ -117,25 +136,25 @@ async def _refine(language: str, base_url: str) -> tuple[tuple[IntentAct, ...], 
     (QWEN_HOSTS[0], {"enable_thinking": False}), (QWEN_HOSTS[2], {"enable_thinking": False}),
     (DEEPSEEK, {"thinking": {"type": "disabled"}}),
 ])
-async def test_the_classifier_asks_for_no_reasoning(language, base_url, switch) -> None:
-    acts, seen = await _refine(language, base_url)
+async def test_the_classifier_asks_for_no_reasoning(language, base_url, switch, classifier_log) -> None:
+    acts, seen = await _refine(language, base_url, classifier_log)
     assert [_switches(p) for p in seen] == [switch]
     assert [(a.kind, a.source) for a in acts] == [("document_generate", "llm")]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("language", ["en", "ar"])
-async def test_control_todays_classifier_asks_nothing(language, monkeypatch) -> None:
+async def test_control_todays_classifier_asks_nothing(language, monkeypatch, classifier_log) -> None:
     """The classifier as it was: no switch asked, so a thinking model thinks."""
     from kazma_core.agent import chat_reasoning
 
     monkeypatch.setattr(chat_reasoning, "_reasoning_kwargs_for", lambda client, level: {})
-    _acts, seen = await _refine(language, QWEN_HOSTS[0])
+    _acts, seen = await _refine(language, QWEN_HOSTS[0], classifier_log)
     assert [_switches(p) for p in seen] == [{}]
 
 
 @pytest.mark.asyncio
-async def test_a_client_without_the_switch_is_asked_as_before() -> None:
+async def test_a_client_without_the_switch_is_asked_as_before(classifier_log) -> None:
     """A client with a chat of its own (no ``can_turn_off_reasoning``) gets
     no argument it does not take."""
 
@@ -149,4 +168,4 @@ async def test_a_client_without_the_switch_is_asked_as_before() -> None:
 
     own = _Own()
     acts = await classify._refine_acts_llm(_GRAY["en"], own, _HEURISTIC)
-    assert own.kwargs == [{"tools": None}] and acts[0].source == "llm"
+    assert own.kwargs == [{"tools": None}] and acts[0].source == "llm", classifier_log.text

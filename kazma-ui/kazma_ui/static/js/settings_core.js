@@ -547,7 +547,7 @@
 
         // ── Email tab (Connect Gmail / Microsoft — OAuth | IMAP | POP) ──
         emailStatus: {
-            active_provider: 'sandbox',
+            active_provider: 'none',
             gmail_configured: false,
             gmail_address: '',
             gmail_auth_mode: 'none',
@@ -589,7 +589,7 @@
             outlook_connected: false,
             outlook_address: '',
             outlook_oauth_client_set: false,
-            active_provider: 'sandbox',
+            active_provider: 'none',
         },
         // Outlook Calendar's sign-in by code (a redirect Microsoft refuses)
         calendarMsDevice: { user_code: '', verification_uri: '', device_code: '' },

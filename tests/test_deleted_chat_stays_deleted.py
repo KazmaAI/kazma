@@ -312,9 +312,9 @@ def test_a_message_whose_chat_goes_as_it_is_saved_prepares_no_turn(store, web, m
     session_id, thread_id = _chat(store)
     real, opened = sse_chat._mutate_session, []
 
-    def deleted_first(sid: str, *args: Any) -> Any:
+    def deleted_first(sid: str, *args: Any, **kwargs: Any) -> Any:
         store.delete(sid)
-        return real(sid, *args)
+        return real(sid, *args, **kwargs)
 
     monkeypatch.setattr(sse_chat, "_mutate_session", deleted_first)
     monkeypatch.setattr(reply_sink, "open_reply_turn", lambda *a, **_k: opened.append(a) or "turn-x")

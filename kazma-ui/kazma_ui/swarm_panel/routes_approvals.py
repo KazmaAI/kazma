@@ -114,6 +114,10 @@ def register_approval_routes(router: APIRouter) -> None:
             if departed:
                 return JSONResponse({"ok": False, "error": departed}, status_code=503,
                                     headers={"Retry-After": "5"})
+        from kazma_ui.chat_app_answer import worker_refused
+
+        if told := worker_refused(request, approval_id):
+            return told
         actor = _actor(request)
         decided = shared_approvals.decide_from_web(approval_id, decision == "approve", actor=actor)
         if decided is None:

@@ -100,6 +100,44 @@ def _open(p, harness: Harness, lang: str, viewport: dict):
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
+def test_memory_status_follows_the_queue(harness, lang, monkeypatch):
+    from kazma_core.memory.schema_v2 import ensure_ops_schema
+    from kazma_core.paths import memory_ops_db
+    from kazma_ui.i18n import t
+    from playwright.sync_api import sync_playwright
+
+    _seed()
+    monkeypatch.setattr("kazma_core.memory.config.memory_v2_enabled", lambda: True)
+    monkeypatch.setattr("kazma_core.memory.consolidator.get_post_turn_metrics", lambda: {})
+    db = sqlite3.connect(memory_ops_db())
+    try:
+        ensure_ops_schema(db)
+        sql = "INSERT INTO memory_task_queue(id,task_type,status,created_at,updated_at,payload_json) VALUES (?,?,?,0,?,'{}')"
+        db.execute(sql, ("copy", "native_pg_offsite", "failed", 1))
+        db.commit()
+        with sync_playwright() as p, p.chromium.launch(headless=True) as browser:
+            _, pg, errors = _open(browser, harness, lang, {"width": 400, "height": 850})
+            badge = pg.locator("#memory-status-badge")
+            expect(badge).to_have_text(t("memory.page.attention", lang))
+            expect(pg.locator("#v2-alert-banner")).to_contain_text(t("memory.page.job.native_pg_offsite", lang))
+            pg.click("#memory-issue-link")
+            expect(pg.locator("#queue-copy")).to_be_visible()
+            db.execute(sql, ("dump", "native_pg_backup", "completed", 2))
+            db.commit()
+            pg.click("#v2-refresh-btn")
+            expect(badge).to_have_text(t("memory.page.working", lang))
+            stays_hidden(pg.locator("#v2-alert-banner"))
+            pg.click("#v2-queue-refresh")
+            expect(pg.locator("#queue-copy")).to_contain_text(t("memory.page.done_since", lang))
+            monkeypatch.setattr("kazma_core.memory.embedder.embedder_health", lambda: {"state": "open"})
+            pg.click("#v2-refresh-btn")
+            expect(badge).to_have_text(t("memory.page.limited", lang))
+            assert not errors
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
 def test_the_memory_page_reads_and_acts_as_it_says(harness: Harness, lang: str) -> None:
     from playwright.sync_api import sync_playwright
 

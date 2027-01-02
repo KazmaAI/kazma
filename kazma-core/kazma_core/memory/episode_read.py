@@ -26,6 +26,7 @@ import logging
 import sqlite3
 from typing import Any
 
+from kazma_core.memory.local_sharing import borrowed_reader, open_reader
 from kazma_core.memory.limits import MEMORY_READ_PAGE, MEMORY_SHOW_ANSWER, MEMORY_SHOW_MAX, MEMORY_SHOW_QUESTION
 
 logger = logging.getLogger(__name__)
@@ -85,11 +86,12 @@ def _who(row: Any, asker: str | None) -> tuple[str, str] | None:
 def _open() -> sqlite3.Connection:
     from kazma_core.paths import primary_memory_db
 
-    conn = sqlite3.connect(primary_memory_db(), timeout=15)
+    conn = open_reader(primary_memory_db(), timeout=15)
     conn.row_factory = sqlite3.Row
     return conn
 
 
+@borrowed_reader
 def preview_episode(episode_id: str, *, tenant_id: str | None, conn: sqlite3.Connection | None = None,
                     asker: str | None = None, terms: frozenset[str] = frozenset(),
                     forms: tuple[tuple[str, str], ...] = (), room: int = MEMORY_SHOW_MAX) -> tuple[str, int] | None:
@@ -116,6 +118,7 @@ def preview_episode(episode_id: str, *, tenant_id: str | None, conn: sqlite3.Con
                          one_max=room, who=_who(row, asker), terms=terms, forms=forms)
 
 
+@borrowed_reader
 def read_episode(episode_id: str, *, tenant_id: str | None, offset: int = 0,
                  length: int = MEMORY_READ_PAGE, conn: sqlite3.Connection | None = None,
                  asker: str | None = None) -> dict[str, Any] | None:

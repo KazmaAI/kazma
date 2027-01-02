@@ -154,7 +154,18 @@ def _stamp_closed_objects(node: Any) -> None:
         _stamp_closed_objects(addl)
 
 
-def _generate_schema(func: Callable[..., Any]) -> dict[str, Any]:
+def _tool_hints(func: Callable[..., Any]) -> dict[str, Any]:
+    try:
+        return get_type_hints(func)
+    except (NameError, TypeError, ValueError, AttributeError, SyntaxError) as exc:
+        # A forward reference (even the return type) can hide unrelated plain parameters.
+        logger.debug("Cannot resolve all tool annotations: %s", type(exc).__name__)
+        plain = {"int": int, "float": float, "bool": bool}
+        return {k: plain.get(v, v) if isinstance(v, str) else v
+                for k, v in (getattr(func, "__annotations__", None) or {}).items()}
+
+
+def _generate_schema(func: Callable[..., Any], hints: dict[str, Any] | None = None) -> dict[str, Any]:
     """Generate an OpenAI-compatible JSON schema from a function signature.
 
     Inspects:
@@ -166,11 +177,8 @@ def _generate_schema(func: Callable[..., Any]) -> dict[str, Any]:
     lists parameters without defaults (provider-safe; not OpenAI-strict).
     """
     sig = inspect.signature(func)
-    try:
-        hints = get_type_hints(func)
-    except Exception as _e:
-        logger.debug("get_type_hints failed for %s: %s", getattr(func, "__name__", func), _e)
-        hints = {}
+    if hints is None:
+        hints = _tool_hints(func)
 
     # Parse docstring for param descriptions
     param_descriptions: dict[str, str] = {}

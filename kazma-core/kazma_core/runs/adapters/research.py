@@ -99,8 +99,11 @@ class _Sessions:
         try:
             rows = connection.execute(
                 "SELECT id, topic, status, stage, sources, created_at, updated_at, error, tenant_id, asker "
-                "FROM research_sessions WHERE depth != 'chat' AND "
-                "(status IN ('pending', 'running', 'cancelling') OR updated_at >= ?) "
+                "FROM research_sessions WHERE rowid IN ("
+                "SELECT rowid FROM research_sessions INDEXED BY research_status "
+                "WHERE depth != 'chat' AND status IN ('pending','running','cancelling') "
+                "UNION ALL SELECT rowid FROM research_sessions INDEXED BY research_recent "
+                "WHERE depth != 'chat' AND updated_at >= ?) "
                 "ORDER BY updated_at DESC LIMIT 200",
                 (now - window_s,),
             ).fetchall()

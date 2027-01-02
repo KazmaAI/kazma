@@ -525,7 +525,8 @@ def test_the_approve_route_resumes_a_forget_only_with_its_receipt(mem):
 
 
 
-def test_no_receipt_for_a_card_whose_examples_could_not_be_read(mem, monkeypatch):
+@pytest.mark.parametrize("unexpected", [False, True])
+def test_no_receipt_for_a_card_whose_examples_could_not_be_read(mem, monkeypatch, caplog, unexpected):
     """A receipt says the card was delivered whole: a note whose examples
     could not be read gets none, and its approval is refused (the recheck's
     Low). The card read whole gets one: the control."""
@@ -541,11 +542,14 @@ def test_no_receipt_for_a_card_whose_examples_could_not_be_read(mem, monkeypatch
     assert whole.get("forget_receipt")
 
     def unreadable(*_a, **_k):
+        if unexpected:
+            raise KeyError("private words")
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(forget_by_text, "render_examples", unreadable)
     [broken] = _with_forget_examples([card], "s1")
     assert "forget_receipt" not in broken and broken["card_notes"]
+    assert {"code": "text_missing"} in broken["card_notes"] and "private words" not in caplog.text
 
 
 # -- every surface that carries a card carries its notes ------------------------
@@ -576,6 +580,7 @@ def test_card_fields_carry_only_what_a_card_shows():
     assert card_fields({"card_notes": [{"code": "outside_memory"}, "x"], "card_lang": "ar", "jail_note": "j",
                         "forget_fp": {"c1": "fp:x"}, "tool": "t"}) == {
         "card_notes": [{"code": "outside_memory"}], "card_lang": "ar", "jail_note": "j"}
+    assert card_fields({"card_notes": 1}) == {"card_notes": [{"code": "text_missing"}]}
     assert card_fields(None) == {} and card_fields({"tool": "t"}) == {}
     # "" is said too: the message holds nothing beyond the call.
     assert card_fields({"message_note": ""}) == {"message_note": ""} and card_fields({"message_note": None}) == {}

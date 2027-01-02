@@ -180,7 +180,7 @@ CHECKOUTS: dict[str, tuple[str, ...]] = {
         "PostgresDocumentRepository.withdrawn_index_sequence",
     ),
     "kazma-core/kazma_core/documents/retention.py": (
-        "DocumentGarbageCollector._sweep_idle_catalog",
+        "DocumentGarbageCollector._sweep_idle_catalog", "DocumentGarbageCollector._expire",
     ),
     "kazma-core/kazma_core/memory/backends.py": (
         "PgvectorBackend._delete_vector", "PgvectorBackend._ensure_table", "PgvectorBackend._write_vector",

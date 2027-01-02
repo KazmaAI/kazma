@@ -343,6 +343,10 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                                     ["unknown", True, False], ["unknown", False, False],
                                     ["confirmed-on", False, False], ["confirmed-on", False, False]], seen
                     indicator.wait_for(state="hidden", timeout=5000)
+                if phone:
+                    # The viewport resize handler sets the height of the chat.
+                    expect(page.locator("html")).to_have_css("--app-ivh", f"{height}px", timeout=8000)
+                at_rest(page)
                 assert page.evaluate(FITS), width
                 button = page.locator("#model-picker-btn")
                 if width == 821:

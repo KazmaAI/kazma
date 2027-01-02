@@ -98,6 +98,18 @@ def card_message(platform: str, target_id: str, prompt: dict[str, Any], ctx: dic
                            context_metadata=attach_markup(out, platform, prompt.get("markup")))
 
 
+async def closed_card_reason(outbound: OutboundMessage) -> str:
+    """Stored card IDs are thread~interrupt. An unreadable or absent registry makes no objection."""
+    thread, _, gate = str((outbound.context_metadata or {}).get("approval_card") or "").partition("~")
+    if not gate:
+        return ""
+    try:
+        from kazma_ui.hitl_gate_bridge import gate_not_pending
+    except ImportError:
+        return ""
+    return await gate_not_pending(thread, gate)
+
+
 def attach_markup(ctx: dict[str, Any], platform: str | None, markup: Any) -> dict[str, Any]:
     """*ctx* with *markup* in *platform*'s field (no markup, or no field: as it was)."""
     key = MARKUP_KEYS.get((platform or "").lower())

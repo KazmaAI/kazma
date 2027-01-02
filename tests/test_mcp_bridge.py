@@ -577,7 +577,20 @@ class TestToolWorkerIntegration:
 
         result = await tool_worker_node(state, tool_executor=executor, tracer=tracer)
 
-        assert len(result["tool_calls_done"]) == 2
+        # What the two calls actually answered: without this a failed rendezvous
+        # only says "serial", hiding a refusal, a crash or a missing tool.
+        answers = [
+            {
+                "id": r.get("tool_call_id"),
+                "name": r.get("name"),
+                "is_error": r.get("is_error"),
+                "content": str(r.get("content"))[:400],
+            }
+            for r in result.get("tool_calls_done", [])
+        ]
+        assert len(result.get("tool_calls_done", [])) == 2, (
+            f"expected 2 tool results, got {len(answers)}: {answers}"
+        )
 
         # Concurrency is proved by the rendezvous, not by any clock.
         #
@@ -588,8 +601,11 @@ class TestToolWorkerIntegration:
         # parallel executor still produced no overlap. Any assertion about
         # WHEN things happened measures the host. This one asks only whether
         # both calls were in flight at once, which load cannot fake or break.
+        entered_state = {name: event.is_set() for name, event in entered.items()}
         assert sorted(met) == ["a", "b"], (
-            f"tool calls ran serially — one was stranded waiting for the other: {call_order}"
+            "the two calls never completed the rendezvous; "
+            f"met={met!r} call_order={call_order!r} entered={entered_state!r} "
+            f"answers={answers}"
         )
 
     @pytest.mark.asyncio

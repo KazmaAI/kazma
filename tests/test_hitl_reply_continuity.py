@@ -142,6 +142,64 @@ async def _drain(gen):
         pass
 
 
+@pytest.mark.parametrize("surface", ["pause", "decision", "start", "resume"])
+async def test_browser_card_text(store, surface):
+    import json
+
+    from kazma_core.llm_stream import emit_tool_activity
+    from kazma_core.safety.hitl_gates import gate_for
+    from kazma_core.security.approval_args import arguments_digest
+    from kazma_ui.delivery import get_turn_broker
+    from kazma_ui.sse_chat._streaming import stamp_hitl_part_state
+
+    tid = "mask-" + surface
+    args = {"code": 'api_key = load_key("abc123")'}
+    patch = {"name": "file_apply_patch", "args": {"patch": "+مرحبا\n"}}
+    long = {"name": "shell_exec", "args": {"command": "echo " + "x" * 5000}}
+    card = dict(type="hitl_approval", tool="python_exec", args=args, interrupt_id=tid,
+                tools=[dict(name="python_exec", args=args), patch, long], items=[{"arguments": args}])
+
+    class Graph(_Graph):
+        async def astream_events(self, state, *a, **kw):
+            self.snap.values["workspace_root"] = state["workspace_root"]
+            if surface == "start":
+                yield dict(event="on_tool_start", name="python_exec", run_id="c", data={"input": args})
+
+        async def ainvoke(self, *a, **kw):
+            emit_tool_activity("start", "python_exec", call_id="c", inputs=args, thread_id=tid)
+            return await super().ainvoke(*a, **kw)
+
+    graph = Graph()
+    graph.snap.tasks[0].interrupts[0].value = card
+    turn = reply_sink.open_reply_turn(tid)
+    config = {"configurable": {"thread_id": tid}}
+    params = dict(thread_id=tid, session_id="sess-1", reply_turn_id=turn)
+    try:
+        frames = [f async for f in _stream_langgraph_events(graph, {"messages": []}, config, **params)]
+        if surface == "decision":
+            stamp_hitl_part_state("sess-1", turn, state="denied", thread_id=tid, payload=card)
+        if surface == "resume":
+            frames = [f async for f in _stream_langgraph_events(graph, Command(resume=True), config, **params)]
+    finally:
+        mark_thread_unpaused(tid)
+    parts = _assistant_rows(store)[0]["parts"]
+    if surface in ("start", "resume"):
+        tool, = [p for p in parts if p["type"] == "tool"]
+        wire, = [f for f in frames if "event: tool_call" in f]
+        assert "abc123" not in wire + str(tool) and "****" in wire
+    else:
+        row = gate_for(tid)
+        assert "abc123" in args["code"] and row.args_digest == arguments_digest(json.dumps(args))
+        saved = next(p["payload"] for p in parts if p["type"] == "hitl")
+        assert saved["tools"][1:] == [patch, long]
+        live, = [json.loads(f.split("data: ", 1)[1]) for f in frames if "event: approval_required" in f]
+        journal = get_turn_broker().resume(tid, 0)[0]
+        replay, = [f["data"] for f in journal if f["type"] == "approval_required"]
+        for key in ("args", "tools", "items"):
+            assert saved[key] == live[key] == replay[key] == row.payload()[key]
+        assert "abc123" not in str((saved, frames, journal))
+
+
 def _assistant_rows(store):
     return [m for m in store.session.messages if m.get("role") == "assistant"]
 

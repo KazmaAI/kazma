@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import secrets
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -160,6 +161,8 @@ def authorize_mcp_sampling(params: dict[str, Any] | None = None) -> tuple[bool, 
 
 def list_sampling_pending() -> list[dict[str, Any]]:
     """HITL-card rows for GET /api/pending-approvals (no secrets)."""
+    from kazma_core.security.approval_args import redact_gate
+
     rows: list[dict[str, Any]] = []
     for item in list(_sampling_pending.values()):
         payload = dict(item.get("payload") or {})
@@ -167,7 +170,7 @@ def list_sampling_pending() -> list[dict[str, Any]]:
         payload.setdefault("tool_name", "mcp_sampling")
         payload.setdefault("tool", "mcp_sampling")
         payload.setdefault("kind", "mcp_sampling")
-        rows.append(payload)
+        rows.append(redact_gate(payload))
     return rows
 
 
@@ -426,6 +429,7 @@ async def handle_mcp_server_request(
     params: dict[str, Any] | None = None,
     *,
     server_name: str = "",
+    approval=nullcontext,
 ) -> tuple[Any, str | None]:
     """Handle a server-initiated JSON-RPC request.
 
@@ -440,7 +444,8 @@ async def handle_mcp_server_request(
     if name == "roots/list":
         return {"roots": await asyncio.to_thread(workspace_roots)}, None  # the workspace store (audit 2026-10-26 AUD-111)
     if name == "sampling/createMessage":
-        ok, reason = await request_sampling_hitl(params, server_name=server_name)
+        with approval():
+            ok, reason = await request_sampling_hitl(params, server_name=server_name)
         if not ok:
             return None, reason
         try:

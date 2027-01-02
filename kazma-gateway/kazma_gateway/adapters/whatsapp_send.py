@@ -49,11 +49,12 @@ WINDOW_CLOSED = ("WhatsApp lets a business write to a person only within 24 hour
 
 
 def make_whatsapp_send_handler(
-    manager: Any, base: Callable[..., Awaitable[str]],
+    manager: Any, base: Callable[..., Awaitable[str]], *, confirm: bool = False,
 ) -> Callable[..., Awaitable[str]]:
     """The ``whatsapp`` send backend: *base* (``make_gateway_send_handler``'s
     handler, through ``GatewayManager.send``) behind the 24-hour window of
-    the WhatsApp adapter *manager* runs. Answers ``sent:<target>`` or
+    the WhatsApp adapter *manager* runs; with *confirm* the delivery status
+    decides in an open window too. Answers ``sent:<target>`` or
     ``Error: ...`` (``send_message.send_failed`` reads it)."""
 
     async def _handler(target_id: str, text: str, **kwargs: Any) -> str:
@@ -78,7 +79,7 @@ def make_whatsapp_send_handler(
         if send_failed(answer):
             why = adapter.failure(number)
             return f"Error: WhatsApp did not take the message for {target}: {why}" if why else answer
-        if window == "open":
+        if window == "open" and not confirm:
             return answer
         outcome, why = await adapter.confirm(ids, CONFIRM_S)
         if outcome == "delivered":
