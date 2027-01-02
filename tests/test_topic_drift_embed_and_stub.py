@@ -85,6 +85,25 @@ def test_semantic_drift_detects_dissimilar_with_mock_embedder():
         )
 
 
+def test_a_message_never_waits_for_a_model_that_is_still_loading():
+    from types import SimpleNamespace
+
+    from kazma_core.agent.topic_drift import semantic_topic_drift
+
+    asked = []
+
+    def encode_batch(texts):
+        asked.append(texts)
+        return [[1.0, 0.0], [0.0, 1.0]]
+
+    emb = SimpleNamespace(loaded=False, encode_batch=encode_batch)
+    texts = ("book me a table at a restaurant by the sea", "repair the login page of the shop")
+    with patch("kazma_core.memory.embedder.get_embedder", return_value=emb):
+        assert semantic_topic_drift(*texts, threshold=0.5) is False and not asked
+        emb.loaded = True
+        assert semantic_topic_drift(*texts, threshold=0.5) is True and asked
+
+
 def test_classify_uses_embedding_when_goal_set():
     class _Emb:
         dim = 2
