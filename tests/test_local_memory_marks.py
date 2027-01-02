@@ -140,18 +140,6 @@ async def test_stop_during_first_answer(case, sharing):
     assert stored["memory_route"] == {"uid": case.state["turn_uid"], "local_model": "shared"}
 
 
-def test_a_cloud_backup_keeps_a_mark(monkeypatch):
-    monkeypatch.setattr(local_model, "_local_ref", lambda client, *_: client)
-    route, pending = dict(uid="turn", local_model=HOME), {}
-    token = local_model.PENDING_ROUTE.set(pending)
-    try:
-        for client in ("", HOME):
-            local_model.saw_turn(route, client)
-            assert route == pending == dict(uid="turn", local_model="shared")
-    finally:
-        local_model.PENDING_ROUTE.reset(token)
-
-
 def test_cut_and_recovered(mem, monkeypatch):
     route = dict(uid="turn", local_model="")
     end = turn_budget._reply_update(dict(turn_uid="turn", local_memory_used=True, memory_route=route), None, "Stopped")

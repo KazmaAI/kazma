@@ -183,9 +183,8 @@ def begin_turn(state: dict) -> None:
 
 def saw_turn(route: dict, client: Any, model: str = "") -> None:
     # An empty reference stays empty through later calls and approval resumes.
-    if (mark := route.get("local_model")) not in ("", SHARED):
+    if route.get("local_model") not in ("", SHARED):
         route["local_model"] = _local_ref(client, model)
-        mark_used(route, bool(mark))  # a cloud model goes on with what was read for a local one
 
 
 def _memory_client(local_model: str, ordinary: Any = None, failed: Any = None) -> Any:

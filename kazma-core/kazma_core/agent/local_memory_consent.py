@@ -156,13 +156,14 @@ def _share_enabled():
         return False
 
 
-async def _used(state, *preview, executor=None, calls=None):
-    """Permission is already settled. A failed comparison affects only what we store."""
+async def _used(state, *preview, executor=None, calls=None, compare=True):
+    """Permission is already settled. A failed comparison affects only what we store.
+    Without *compare*, any marked memory of the space counts as read."""
     try:
         if not await asyncio.to_thread(_marked, space_of_state(state)):
             return False
         if calls is None:
-            return await asyncio.to_thread(_differs, state, *preview)
+            return not compare or await asyncio.to_thread(_differs, state, *preview)
         for call in calls:
             if await _tool_differs(executor, [call]):
                 return True
@@ -194,8 +195,10 @@ async def prepare(state, client, model, allow, messages, text, mode, query):
         # With nothing marked there is nothing to leave out: the turn reads as before, other replicas' rows too.
         if not resuming and (permitted or local or not await asyncio.to_thread(_marked, space_of_state(state))):
             patch["local_memory_mode"] = "open"
-            if permitted and not local and not state.get("iteration"):
-                patch["local_memory_used"] = await _used(state, messages, text, mode, query, model)
+            if (permitted or local) and not state.get("iteration"):
+                # A local model's own mark wins. This one is for a cloud backup that goes on with its prompt.
+                patch["local_memory_used"] = await _used(
+                    state, messages, text, mode, query, model, compare=not local)
         elif not state.get("iteration") and who not in answers and (
                 resuming or await asyncio.to_thread(_differs, state, messages, text, mode, query, model)):
             patch.update(await _ask(text, who, answers, [0], interactive))

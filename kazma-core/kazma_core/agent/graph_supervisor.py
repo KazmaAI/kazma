@@ -2082,7 +2082,7 @@ async def supervisor_node(
             for attempt in range(1, cfg["max_attempts"] + 1):
                 try:
                     saw_turn(memory_route, turn_llm, routed_model)
-                    mark_used(memory_route, sharing.get("local_memory_used", False))
+                    mark_used(memory_route, {**state, **sharing}.get("local_memory_used", False))
                     return await invoke_llm_chat(
                         turn_llm,
                         messages=with_source_grounding(_llm_messages),
@@ -2236,6 +2236,7 @@ async def supervisor_node(
                     )
                     asked = backup_name(client, fb_model)
                     saw_turn(memory_route, client, asked)
+                    mark_used(memory_route, {**state, **sharing}.get("local_memory_used", False))
                     response = await invoke_llm_chat(
                         client,
                         messages=with_source_grounding(_llm_messages),
