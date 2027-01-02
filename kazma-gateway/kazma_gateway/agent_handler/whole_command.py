@@ -96,10 +96,29 @@ def _messages(platform: str, found: list[tuple[str, str]], lang: str, most: int,
     return [head(what, n, len(pieces), goes_on) + as_written(piece) for n, (what, piece, goes_on) in enumerate(pieces, 1)]
 
 
+def _size(held: Any) -> int:
+    """How many characters of text *held* has, at any depth."""
+    if isinstance(held, dict):
+        return sum(len(str(name)) + _size(value) for name, value in held.items())
+    return sum(map(_size, held)) if isinstance(held, (list, tuple)) else len(str(held))
+
+
+def _hides(payload: dict[str, Any]) -> bool:
+    """Whether a secret of a call or a draft of this card is hidden, in the text above it too. Blocking."""
+    if any(isinstance(note, dict) and note.get("code") == "hidden_parts" for note in payload.get("card_notes") or ()):
+        return True  # counted when the card was made: a draft's secrets are hidden only then
+    calls = [(name, call.get("args") or call.get("arguments") or {}) for name, call, _room in hitl._card_calls(payload)]
+    return any(hitl.redact_arguments(name, args) != args for name, args in calls)
+
+
 def _parts(platform: str, target_id: str, payload: dict[str, Any], ctx: dict[str, Any], most: int, mark: str,
            *, file: bool = True) -> list[OutboundMessage]:
     """What to send above the card: nothing when it cuts nothing, or more than fits. Blocking."""
     lang = lang_of(payload)
+    sizes = [(_size([call.get("login_lines") or call.get("args") or call.get("arguments"), call.get("proposal")]), room)
+             for _name, call, room in hitl._card_calls(payload)]
+    if sum(size for size, room in sizes if size > room) > _MAX_FILE_BYTES:  # cut, and no file may hold it: not built
+        return []
     found = _cut_texts(payload, lang)
     # Neither the voice reply nor the reaction to the person's message is asked for once per part.
     ctx = {k: v for k, v in ctx.items() if k not in ("voice_transcribed", "message_id")}
@@ -112,7 +131,8 @@ def _parts(platform: str, target_id: str, payload: dict[str, Any], ctx: dict[str
     data = "\n\n".join(f"{what}\n\n{indent(text, '    ')}" for what, text in found).encode("utf-8", "backslashreplace")
     if len(data) > _MAX_FILE_BYTES:
         return []
-    named = card_message(platform, target_id, {"card": say_key("gateway.hitl.whole_file", lang, mark=mark)}, ctx)
+    words = "gateway.hitl.whole_file_hidden" if _hides(payload) else "gateway.hitl.whole_file"
+    named = card_message(platform, target_id, {"card": say_key(words, lang, mark=mark)}, ctx)
     files = [Attachment("file", "text/plain", f"approval-{mark}.txt", data)]
     if ctx.get("native_reply_id"):  # a private answer on Discord puts English words above a file that has none
         return [replace(named, attachments=files)]
@@ -139,10 +159,19 @@ async def _all_arrived(manager: Any, parts: list[OutboundMessage]) -> str:
     return "sent"
 
 
-def _covered(payload: dict[str, Any]) -> bool:
-    """Whether the texts of this card cover something its call runs: such a card is never approved in a chat app. Blocking."""
+def _covers(payload: dict[str, Any]) -> bool:
+    """Whether the texts of this card cover something its call runs. Blocking."""
     from kazma_core.security.approval_args import covered_notes
     return bool(covered_notes(payload))
+
+
+def _covered(payload: dict[str, Any]) -> bool:
+    """:func:`_covers`, or nobody can tell: a cut card like this is never approved in a chat app. Blocking."""
+    try:
+        return _covers(payload)
+    except Exception as exc:  # noqa: BLE001 -- whatever it is, the texts may cover something
+        logger.warning("[HITL] what the texts of a card cover is not known: %s", type(exc).__name__)
+        return True
 
 
 def part_was_lost(manager: Any, payload: dict[str, Any]) -> bool:
@@ -196,10 +225,11 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
                     why = why if parts else say_key("gateway.hitl.whole_file_refused", lang)
                     outcome = await _all_arrived(manager, parts) if parts else outcome
             if parts and outcome == "sent":
+                hides = await asyncio.to_thread(_hides, payload)  # before the note: a card that fails here is Deny only
                 _keep(_PART_IDS, gate, ids)  # with the note: of the last time the chat was shown all of it
                 if not part_was_lost(manager, payload) and await asyncio.to_thread(
                         was_shown, payload, target_id, ctx, keep=True):
-                    above = say_key("gateway.hitl.whole_above", lang, mark=mark)
+                    above = say_key("gateway.hitl.whole_above_hidden" if hides else "gateway.hitl.whole_above", lang, mark=mark)
         except Exception as exc:  # noqa: BLE001 -- a card that does not come cannot be answered
             logger.warning("[HITL] the whole text of a long command was not sent: %s", type(exc).__name__)
         # The card reads the HITL settings and the gate registry (AUD-111): off the loop.

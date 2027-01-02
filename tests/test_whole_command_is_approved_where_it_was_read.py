@@ -15,6 +15,7 @@ from kazma_ui.hitl_gate_bridge import gate_pending_from_payload
 from langgraph.checkpoint.memory import InMemorySaver
 
 from kazma_core.safety import hitl_gates
+from kazma_core.security.approval_args import mask_notes
 from kazma_gateway.adapters.platform_callbacks import parse_callback_data
 from kazma_gateway.adapters.whatsapp_parse import WaStatus
 from kazma_gateway.agent_handler import whole_command
@@ -232,3 +233,57 @@ def test_a_long_files_text_comes_as_one_file():
     assert 1 < len(parts[3]) <= 3
     [private] = whole_command._parts("discord", "discord:7", card, {"native_reply_id": "k"}, 4, "te-1")
     assert private.attachments and private.text, "a private answer on Discord writes words of its own above a file without"
+
+
+@pytest.mark.parametrize("length", [5_000, 30_000])
+def test_the_card_says_that_a_secret_is_hidden_in_the_text_above(chat, files, length):  # noqa: F811
+    args = {"command": f"PASSWORD=apple1 ./x {_command(length)}"}
+    bodies, _ident, pressed = chat.card("telegram", {"tool": "shell_exec", "args": args, "card_lang": "ar"})
+    assert [_says("telegram", bodies, key) for key in ("whole_above_hidden", "whole_above")] == [True, False]
+    assert _says("telegram", bodies, "whole_file_hidden") is bool(files.sent) is (length > 20_000)
+    assert "approve" in [b.split(":")[1] for b in pressed] and b"apple1" not in b"".join(files.sent)
+
+
+@pytest.mark.parametrize("trouble", [KeyError("x"), AttributeError("x"), ValueError("x")])
+def test_a_cut_card_nobody_can_judge_is_only_denied(chat, monkeypatch, trouble):  # noqa: F811
+    _bodies, ident, _pressed = chat.card("telegram", LATE)
+    monkeypatch.setattr(whole_command, "_covers", Mock(side_effect=trouble))
+    assert _says("telegram", asyncio.run(chat.say("telegram", f"/hitl approve {ident}", LATE)), "command_cut_refused")
+    bodies, _ident, pressed = chat.card("telegram", LATE)
+    assert (len(bodies), _says("telegram", bodies, "command_cut"), [b.split(":")[1] for b in pressed]) == (1, True, ["deny"])
+    assert hitl_gates.gate_for("gate-1").state == "pending"
+
+
+def test_a_card_that_offers_only_deny_takes_no_typed_approve(chat, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(whole_command, "_hides", Mock(side_effect=ValueError("x")))
+    _bodies, ident, pressed = chat.card("telegram", LATE)
+    assert [b.split(":")[1] for b in pressed] == ["deny"]
+    assert _says("telegram", asyncio.run(chat.say("telegram", f"/hitl approve {ident}", LATE)), "command_cut_refused")
+    assert hitl_gates.gate_for("gate-1").state == "pending"
+
+
+@pytest.mark.parametrize("length", [1_500, 5_000])
+def test_the_card_says_that_a_secret_of_the_draft_above_is_hidden(chat, files, length):  # noqa: F811
+    card = {**_post("password=apple1 " + "word " * length), "card_lang": "ar"}
+    card["card_notes"] = mask_notes(card)
+    bodies, _ident, _pressed = chat.card("telegram", card)
+    assert [_says("telegram", bodies, key) for key in ("whole_above_hidden", "whole_above")] == [True, False]
+    assert _says("telegram", bodies, "whole_file_hidden") is bool(files.sent) is (length == 5_000)
+    assert "apple1" not in "".join(map(str, bodies)) and b"apple1" not in b"".join(files.sent)
+
+
+@pytest.mark.parametrize("calls", [[{"command": "x" * (200 * 1024 + 1)}], [{"data": ["x" * 60_000, {"y": "y" * 60_000}]}] * 2])
+def test_a_call_no_file_may_hold_is_not_written_out(monkeypatch, calls):
+    monkeypatch.setattr(whole_command.hitl, "_call_text", Mock(side_effect=AssertionError("a text that is then not sent")))
+    card = {"tool": "shell_exec", "args": calls[0], "tools": [{"name": "shell_exec", "args": args} for args in calls]}
+    assert whole_command._parts("telegram", "telegram:7", card, {}, 4, "te-1") == []
+
+
+@pytest.mark.parametrize("last, windows", [("\r\n", True), ("\n", False)])
+def test_the_text_above_a_card_says_how_its_lines_end(chat, files, last, windows):  # noqa: F811
+    content = "echo \\\r\necho a\r\n" + f"# a line{last}" * 2500
+    bodies, _ident, pressed = chat.card("telegram", {"tool": "file_write", "args": {"path": "run.sh", "content": content}, "card_lang": "ar"})
+    above = b"".join(files.sent).decode()
+    assert "echo \\⟨U+000D⟩\n" in above and _says("telegram", bodies, "whole_above") and "approve" in "".join(pressed)
+    said = whole_command.say_key("gateway.hitl.windows_line_ends", "ar")
+    assert (said in above, "echo a⟨U+000D⟩\n" in above) == (windows, not windows)

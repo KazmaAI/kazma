@@ -336,7 +336,7 @@ def approval_card_suppressed(thread_id: str, tool: str, args: Any) -> str | None
         fingerprint = hashlib.sha256(
             f"{tool}:{args!r}".encode("utf-8", "replace")
         ).hexdigest()[:16]
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError, RecursionError):  # arguments that no text can be made of
         fingerprint = str(tool)
 
     counts = _counts_toward_burst(tool, args)
