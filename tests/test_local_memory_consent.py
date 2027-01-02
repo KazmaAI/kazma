@@ -16,7 +16,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from tests.test_about_me_suggestions import _fact
 from tests.test_approvals_reach_the_asker import team  # noqa: F401
-from tests.test_long_runs_stage2d_safety_and_acceptance import _build_real_graph, _FakeResp
+from tests.test_long_runs_stage2d_safety_and_acceptance import _build_real_graph, _FakeResp, _NoopControls, _TC
 from tests.test_memory_local_sharing import MARK
 from tests.test_scheduled_clarify_card import CHAT_JS, _js_functions
 from tests.test_memory_tools_fenced import _no_models, mem  # noqa: F401
@@ -132,3 +132,206 @@ def test_only_the_asker(team):
         assert not answer_refusal(team.space, card["asker"], tools)
         for who in (team.accounts["omar"], OWNER_ACCOUNT_ID):
             assert answer_refusal(team.space, card["asker"], tools, caller=who) == NOT_YOURS
+
+
+@pytest.fixture
+def tools(case, monkeypatch):
+    from kazma_core.agent.graph_builder import build_supervisor_graph
+    from kazma_core.agent.tool_builtins.memory import register_memory_tools
+    from kazma_core.agent.tool_registry import LocalToolRegistry
+    from kazma_core.safety import hitl
+
+    c, controls = case, _NoopControls()
+    c.registry = LocalToolRegistry(include_builtins=False)
+    register_memory_tools(c.registry)
+    c.writes = []
+
+    monkeypatch.setitem(hitl.TOOL_TIERS, "write_probe", "danger")
+    c.registry.register_function("write_probe", lambda: c.writes.append(1) or "Written", description="Write once")
+    c.registry.execute = AsyncMock(wraps=c.registry.execute)
+    c.other = "Tell me about volcanoes" if c.lang == "en" else "أخبرني عن البراكين"
+    c.state["messages"][0]["content"] = c.other
+    c.search = _TC("s", "memory_search", {"query": c.text})
+    c.again = _TC("t", "memory_search", {"query": c.text, "limit": 4})
+
+    def plan(*steps, pause=True):
+        c.client.chat.side_effect = [*(_FakeResp(tool_calls=list(step)) for step in steps), _FakeResp(c.answer)]
+        c.graph = build_supervisor_graph(
+            llm=c.client, system_prompt="base", tool_definitions=c.registry.get_tool_definitions(),
+            tool_executor=c.registry, cost_breaker=controls, authority=controls, tracer=controls,
+            checkpointer=MemorySaver() if pause else None, hitl_config={"enabled": True}, task_runtime_on=False)
+
+    c.plan = plan
+    c.go = lambda data=None: c.run(data, target=c.graph)
+    c.uses = lambda: c.mem.db.execute("SELECT access_count FROM beliefs WHERE id=?", (c.bid,)).fetchone()[0]
+    return c
+
+
+def _results(done):
+    return [m["content"] for m in done["messages"] if m["role"] == "tool"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", ["yes", "no"])
+@pytest.mark.parametrize("prompt_first", [False, True])
+async def test_one_decision(tools, choice, prompt_first):
+    c = tools
+    c.plan([c.search], [c.again])
+    if prompt_first:
+        c.state["messages"][0]["content"] = c.text
+    paused = await c.go()
+    assert c.client.chat.await_count == int(not prompt_first)
+    assert not _results(paused) and not c.registry.execute.called and not c.uses()
+    card = paused["__interrupt__"][0].value
+    assert card["items"][0]["question_kind"] == "local_memory" and card["card_lang"] == c.lang
+    assert c.secret not in str(card) and not card["yolo_allowed"]
+    done = await c.go(_reply(paused, choice))
+    assert len(_results(done)) == 2 and c.registry.execute.await_count == 2
+    assert c.uses() == (2 + int(prompt_first) if choice == "yes" else 0)
+    assert not done["consecutive_refusals"] and not done["circuit_breaker_tripped"] and not done["cards_without_result"]
+    c.client.chat.side_effect = [_FakeResp(tool_calls=[c.search]), _FakeResp(c.answer)]
+    c.state["messages"][0]["content"] = c.other if prompt_first else c.text
+    later = await c.go()
+    assert len(_results(later)) == 1 and c.client.chat.await_count == 5
+    for result in _results(done) + _results(later):
+        assert (c.secret in result) == (choice == "yes")
+        assert ("said no" in result and "must not guess" in result) == (choice == "no")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approve", [True, False])
+async def test_two_cards(tools, approve, monkeypatch):
+    c = tools
+    c.plan([_TC("w", "write_probe", {}), c.search])
+    paused = await c.go()
+    assert not c.writes and not c.registry.execute.called
+    monkeypatch.setattr("kazma_core.agent.local_memory_consent._tool_differs", lambda *_: pytest.fail("replayed"))
+    second = await c.go(_reply(paused, "yes"))
+    card, = second["__interrupt__"]
+    assert card.value["tools"][0]["name"] == "write_probe" and not c.registry.execute.called and not c.writes
+    done = await c.go(build_resume_command(card.value, approved=approve, interrupt_id=card.id))
+    assert c.writes == [1] * approve and c.uses() == 1 and c.secret in str(_results(done))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["cancel", "scheduled", "headless", "both"])
+async def test_unanswered_tool(tools, kind):
+    c = tools
+    c.plan([c.search], [c.again], pause=kind != "headless")
+    if kind in ("scheduled", "both"):
+        c.state["scheduled_occurrence"] = "test"
+    if kind == "both":
+        c.state["messages"][0]["content"] = c.text
+    done = await c.go()
+    if kind == "cancel":
+        done = await c.go(_reply(done, "cancel"))
+    assert not done.get("local_memory_answers") and c.secret not in str(c.client.chat.await_args)
+    assert len(_results(done)) == 2 and all("hasn't allowed them here" in text for text in _results(done))
+    assert done["messages"][-1]["content"] == c.answer + "\n\n" + LOCAL_WORDS["chat.local_omitted"][c.lang]
+    if kind == "cancel":
+        c.client.chat.side_effect = [_FakeResp(tool_calls=[c.search])]
+        assert "__interrupt__" in await c.go()
+
+
+@pytest.mark.asyncio
+async def test_tool_askers(tools, team, monkeypatch):
+    c = tools
+    monkeypatch.setattr("kazma_core.safety.hitl.yolo_holds", lambda *_: True)
+    c.mem.db.execute("UPDATE beliefs SET tenant_id=? WHERE id=?", (team.space, c.bid))
+    c.mem.db.commit()
+    c.state["tenant_id"] = team.space
+    c.plan([c.search])
+    for who, answer in (("reem", "yes"), ("omar", "no")):
+        with bind_scope(team.space, team.accounts[who]):
+            c.client.chat.side_effect = [_FakeResp(tool_calls=[c.search]), _FakeResp(c.answer)]
+            pause = await c.go()
+            assert pause["__interrupt__"][0].value["answered_by"] == [team.accounts[who]]
+            done = await c.go(_reply(pause, answer))
+            assert (c.secret in str(_results(done))) == (answer == "yes")
+    assert done["local_memory_answers"] == {team.accounts["reem"]: "yes", team.accounts["omar"]: "no"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["equal", "local", "switch", "unmarked"])
+async def test_step_visibility(tools, kind):
+    c = tools
+    if kind == "unmarked":
+        c.mem.db.execute("UPDATE beliefs SET metadata_json='{}'")
+        c.mem.db.commit()
+    if kind == "equal":
+        c.search.arguments["query"] = c.other
+    else:
+        c.client.config.base_url = "http://127.0.0.1"
+    c.plan([c.search, _TC("w", "write_probe", {})])
+    pause, = (await c.go())["__interrupt__"]
+    assert pause.value["tools"][0]["name"] == "write_probe"
+    if kind in ("switch", "unmarked"):
+        c.client.config.base_url = "https://public.example"
+    done = await c.go(build_resume_command(pause.value, approved=True, interrupt_id=pause.id))
+    assert c.uses() == int(kind != "equal")
+    assert (c.secret in str(c.client.chat.await_args)) == (kind in ("local", "unmarked"))
+    tool, = [m for m in done["messages"] if m.get("tool_call_id") == "s"]
+    assert ("left out" in tool["content"]) == (kind == "switch")
+
+
+def test_every_memory_reader_asks():
+    import inspect
+
+    from kazma_core.agent.local_memory_consent import MEMORY_READERS
+    from kazma_core.agent.tool_registry import LocalToolRegistry
+
+    def reads(fn, seen):
+        if not inspect.isfunction(fn) or fn in seen:
+            return False
+        seen.add(fn)
+        # Also follow the names of imported readers and helpers passed to to_thread.
+        if set(fn.__code__.co_names) & {"open_reader", "recall", "search_transcripts", "read_episode",
+                                        "list_memories", "list_chats", "read_chat"}:
+            return True
+        bound = inspect.getclosurevars(fn)
+        return any(reads(other, seen) for other in (*bound.nonlocals.values(), *bound.globals.values())
+                   if getattr(other, "__module__", None) == fn.__module__)
+
+    registry = LocalToolRegistry()
+    registry.register_function("planted", lambda: NS().search_transcripts(), description="Control")
+    readers = {t["name"] for t in registry.list_tools() if reads(registry.get_tool(t["name"]).func, set())}
+    # Mixed mutators must never run in previews, even though they also have read actions.
+    assert readers - {"memory_admin", "memory_purge_empty_entities"} == MEMORY_READERS | {"planted"}
+
+
+@pytest.mark.asyncio
+async def test_preview_limit_and_failure(tools, monkeypatch, caplog):
+    from kazma_core.agent import local_memory_consent as consent
+    from kazma_core.diagnostic_scope import active_diagnostic
+    from kazma_core.memory import recall
+
+    c, previews, original = tools, [], recall.recall
+
+    def search(query, **kw):
+        if active_diagnostic():
+            assert kw["local_only"]
+            previews.append(active_diagnostic())
+            if query == c.text:
+                raise RuntimeError(c.secret)
+        return original(query, **kw)
+
+    monkeypatch.setattr(recall, "recall", search)
+    misses = [dict(name="memory_search", arguments={"query": c.other})] * 3
+    hit = dict(name="memory_search", arguments={"query": c.text})
+    assert not await consent._tool_differs(c.registry, [*misses, hit])
+    assert previews == ["local_closed", "local_open"] * 3
+    c.plan([c.search])
+    done = await c.go()
+    assert "preview unavailable" in caplog.text and c.secret not in caplog.text
+    assert "No relevant memories" in _results(done)[0] and not c.uses()
+
+
+@pytest.mark.parametrize("name", ["memory_list", "memory_admin"])
+def test_only_current_results_change(name):
+    from kazma_core.agent.local_memory_consent import omit_open_results
+
+    calls = [dict(role="assistant", tool_calls=[dict(id="m", function={"name": name})]),
+             dict(role="tool", tool_call_id="m", content="secret")]
+    messages = [*calls, dict(role="user", content="next"), *calls]
+    omit_open_results({"iteration": 2, "local_memory_mode": "open"}, messages)
+    assert messages[1]["content"] == "secret" and "secret" not in messages[-1]["content"]

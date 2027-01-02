@@ -387,7 +387,7 @@ async def supervisor_node(
     # wave that resets the iteration counter past Settings max_iterations.
 
     # A question restarts this node. Ask before resetting the breaker or writing the task ledger.
-    from kazma_core.agent.local_memory_consent import focus_for_call, may_retry_open, prepare
+    from kazma_core.agent.local_memory_consent import focus_for_call, may_retry_open, omit_open_results, prepare
     from kazma_core.agent.turn_input import extract_latest_user_text
 
     last_user_content = extract_latest_user_text(messages, image_marker=False)
@@ -398,6 +398,7 @@ async def supervisor_node(
     if sharing["local_memory_mode"] == "closed" and state.get("local_memory_mode") != "closed":
         stale = {"memory_recall", "memory_incomplete", "memory_changes", "past_chats", "self_improvement"}
         messages = [m for m in messages if note_kind(m) not in stale]
+        omit_open_results(state, messages)
     _stop_gen_patch.update(sharing)
     breaker_reset = dict(_stop_gen_patch)
     if iteration == 0:

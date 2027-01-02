@@ -328,8 +328,8 @@ LOCAL_WORDS = {
     "chat.local_yes": {"en": "Yes", "ar": "نعم"},
     "chat.local_no": {"en": "No", "ar": "لا"},
     "chat.local_omitted": {
-        "en": "I left out something from a chat with a local model, because I couldn't ask here.",
-        "ar": "تركتُ شيئًا من محادثة مع نموذج محلي لأني لم أتمكن من السؤال هنا.",
+        "en": "I left out something from a chat with a local model, because you haven't allowed me to use it here yet.",
+        "ar": "تركتُ شيئًا من محادثة مع نموذج محلي لأنك لم تسمح لي باستخدامه هنا بعد.",
     },
 }
 
