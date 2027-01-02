@@ -13,6 +13,7 @@ import asyncio
 import logging
 from typing import Any, Mapping, NotRequired, Sequence, TypedDict
 
+from kazma_core.security.approval_args import redact_gate
 from kazma_ui.turn_document import hitl_parts_of
 
 logger = logging.getLogger(__name__)
@@ -171,9 +172,10 @@ def worker_outcome(row: Any, outcome: str | None = None) -> Any:
 
 
 def status_rows(thread_id: str) -> tuple[list[Any], list[Any]]:
-    from kazma_core.safety.hitl_gates import live_gates, recent_worker_gates
-    live = live_gates(thread_id)
-    views = {r.gate_id: worker_outcome(r) for r in live}
+    from kazma_core.safety.hitl_gates import display_gates, recent_worker_gates
+    rows = display_gates(thread_id)
+    live = [r for r in rows if r.is_live]
+    views = {r.gate_id: worker_outcome(r) for r in rows}
     views.update((r.gate_id, r) for r in recent_worker_gates(thread_id))
     return live, sorted(views.values(), key=lambda r: r.created_at)
 
@@ -210,12 +212,18 @@ def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateVi
             pass
         return out
     if st in _INFLIGHT_ROW_STATES:
+        from kazma_ui.hitl_decision import DECISIONS
+
+        # The graph can still be resuming after the decision was recorded.
+        # Require the stamp and the registry to agree, including auto-denial.
+        stamp = _part_state(part or {})
+        confirmed = st == "resuming" and (stamp, getattr(row, "decision", "")) in DECISIONS.values()
         return _view(
             gate_id=gid,
             interrupt_id=iid or gid,
             tool=tool or _row_tool(row),
             kind=kind or _row_kind(row),
-            state="inflight",
+            state=stamp if confirmed else "inflight",
             interactive=False,
             slot="settled",
         )
@@ -325,6 +333,8 @@ def apply_views_to_parts(
             continue
         copied = dict(part)
         if str(copied.get("type") or "") == "hitl":
+            if isinstance(copied.get("payload"), dict):
+                copied["payload"] = redact_gate(copied["payload"])
             iid = interrupt_id_of(copied)
             view = by.get(iid) if iid else None
             if view is not None:
@@ -473,6 +483,9 @@ def attach_view_to_hitl_frame(frame: dict[str, Any], thread_id: str) -> dict[str
             return frame
         view = dict(views[0])
         all_parts = _hitl_parts_for_thread(thread_id)
+        if iid and part_state in _DECISION_FRAME_STATES:
+            # The transcript write is best-effort. Both views must describe this decision.
+            all_parts = [part if interrupt_id_of(p) == iid else p for p in all_parts]
         if iid and not any(interrupt_id_of(p) == iid for p in all_parts):
             all_parts = list(all_parts) + [part]
         elif not all_parts:

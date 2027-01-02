@@ -66,6 +66,7 @@ __all__ = [
     "mask_notes",
     "plain_card",
     "redact_arguments",
+    "redact_gate",
     "redact_text",
     "redacted_arguments_json",
     "redacted_gate_payload",
@@ -719,13 +720,18 @@ def _redact_call(entry: Any, default_tool: str) -> Any:
     for key, value in entry.items():
         if key in _ARGUMENT_MEMBERS:
             out[key] = redact_arguments(tool, value)
-        elif key in _CALL_LISTS and isinstance(value, list):
+        elif key in _CALL_LISTS and isinstance(value, (list, tuple)):
             out[key] = [_redact_call(item, tool) for item in value]
         elif key == "message" and isinstance(value, str):
             out[key] = redact_text(value)
         else:
             out[key] = mask_url_credentials_deep(value)
     return out
+
+
+def redact_gate(payload: dict[str, Any]) -> dict[str, Any]:
+    """The display copy of a whole card. Keep the original for identity and execution."""
+    return _redact_call(payload, "")
 
 
 def redacted_gate_payload(payload_json: str | None) -> str:
@@ -742,4 +748,4 @@ def redacted_gate_payload(payload_json: str | None) -> str:
         from kazma_core.security.url_credentials import mask_url_credentials_deep
 
         return _as_json(mask_url_credentials_deep(parsed))
-    return _as_json(_redact_call(parsed, str(parsed.get("tool") or "")))
+    return _as_json(redact_gate(parsed))
