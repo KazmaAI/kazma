@@ -17,13 +17,19 @@ from __future__ import annotations
 import errno
 import json
 import sqlite3
+import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import closing
+from contextvars import copy_context
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from kazma_ui.session_manager import SessionManager
+from kazma_ui import session_manager
+from kazma_ui.session_manager import ChatSession, SessionManager
 from kazma_ui.session_spool import SessionSpool, merge_spooled, spool_path_for
 
 from tests._as_request import as_owner
@@ -350,3 +356,83 @@ def test_a_row_another_writer_added_after_the_spool_is_kept():
     assert merge_spooled({**primary, "updated_at": "2026-09-24T09:00:00+00:00"}, spooled)[
         "messages"
     ] == spooled["messages"]
+
+
+@pytest.mark.parametrize("pg", [False, True])
+def test_six_chats_in_three_slots(tmp_path, monkeypatch, pg):
+    from kazma_core.db import pg_helpers
+
+    db = str(tmp_path / "six.db")
+    with closing(SessionManager()) as stand_in:
+        # Execute the Postgres statements locally on the same schema.
+        def execute(sql, params=None):
+            conn = stand_in._conn
+            conn.row_factory = sqlite3.Row
+            sql = sql.replace("kazma_chat_sessions", "sessions").replace("%s", "?").replace("::jsonb", "")
+            with conn:
+                return [dict(row) for row in conn.execute(sql, params or ())]
+
+        pool = Mock(execute=execute, execute_one=lambda *a: next(iter(execute(*a)), None))
+        monkeypatch.setattr(pg_helpers, "get_pool", lambda: pool)
+        monkeypatch.setattr(pg_helpers, "use_postgres", lambda: pg)
+        ids = "abcdef"
+        with closing(SessionManager(3, db)) as sm:
+            assert sm._pg is pg
+            for sid in ids:
+                sm.put(ChatSession(sid, thread_id="t" + sid, messages=[{"role": "user", "content": sid}]))
+            assert len(sm._sessions) == 3
+        with closing(SessionManager(3, db)) as sm:
+            for lookup in (sm.get, lambda sid: sm.get_by_thread_id("t" + sid)):
+                for sid in ids:
+                    assert lookup(sid).messages[0]["content"] == sid
+                    assert len(sm._sessions) == 3
+            assert len(sm.list_all(prune_empty=False)) == len(sm._sessions) == 3
+
+
+def test_busy_chat_writes(tmp_path, alerts, monkeypatch):
+    with closing(SessionManager(1, str(tmp_path / "busy.db"), backend="sqlite")) as sm:
+        other = sm.get_or_create("other")
+        stale = dict(vars(other), updated_at="2000", title="old", messages=[{"content": "removed"}])
+        started = threading.Event()
+        sm._conn.set_trace_callback(lambda sql: started.set() if "INSERT INTO sessions" in sql else None)
+        with closing(sqlite3.connect(sm.db_path)) as lock, ThreadPoolExecutor(4) as pool:
+            lock.execute("BEGIN IMMEDIATE")
+            until = time.monotonic() + 8
+            save = pool.submit(copy_context().run, sm.put, ChatSession("a", title="first"))
+            assert started.wait(3)
+            read = pool.submit(copy_context().run, sm.get, "other")
+            listing = pool.submit(copy_context().run, sm.list_all, prune_empty=False)
+            second = pool.submit(copy_context().run, sm.put, ChatSession("b", title="second"))
+            assert not wait([read, listing], timeout=1.5).not_done
+            assert read.result() is other and "a" in {s.session_id for s in listing.result()}
+            assert not wait([save, second], timeout=0.5).not_done
+            assert save.result() is second.result() is None
+            assert len(sm._spool.keys()) == 2 and not alerts
+            time.sleep(max(0, until - time.monotonic()))
+        with sm._conn:
+            sm._conn.execute("UPDATE sessions SET title='newer', updated_at='2099' WHERE session_id='other'")
+        sm._spool.save(other.tenant_id, other.session_id, stale)
+        monkeypatch.setattr(session_manager, "time", Mock(monotonic=lambda: until + 10))
+        sm.list_all(prune_empty=False)
+        assert not sm._spool.keys() and not alerts
+        assert sm.held("other") == other and other.title == "newer" and not other.messages
+        assert (sm.held("a").title, sm.held("b").title) == ("first", "second")
+
+
+def test_busy_grace_and_other_failures(monkeypatch, alerts):
+    clock = Mock()
+    monkeypatch.setattr(session_manager, "time", clock)
+    with closing(SessionManager(backend="sqlite")) as sm:
+        busy = sqlite3.OperationalError("locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_LOCKED | 256
+        with monkeypatch.context() as blocked:
+            blocked.setattr(sm, "_upsert_db", Mock(side_effect=busy))
+            for now in (0, 59, 61):
+                clock.monotonic.return_value = now
+                sm.put(ChatSession("a"))
+                assert len(alerts) == int(now > 60)
+        sm.put(ChatSession("b"))
+        assert not sm._spool.keys() and sm.held("a")
+        monkeypatch.setattr(sm, "_upsert_db", Mock(side_effect=sqlite3.OperationalError("database or disk is full")))
+        sm.put(ChatSession("c"))
+        assert alerts == ["session.persist_spooled"] * 2
