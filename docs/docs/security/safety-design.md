@@ -57,10 +57,9 @@ app the turn came from, unless a standing approval covers the call. A tool with 
   answers, so a retried click cannot approve a later question the person
   never saw.
 - **The card shows what will happen.** Every argument is shown (secrets
-  hidden, the arguments' digest kept); a long value is shortened on a chat
-  card, which says how much it hides. A command or code too long for the card
-  is sent whole above it and approved in that chat only once every part
-  arrived; otherwise the card takes only Deny.
+  hidden, the arguments' digest kept). A call too long for a chat card is
+  sent whole above the card and approved in that chat only once every part
+  arrived; otherwise the card says how much it hides and takes only Deny.
   An action that cannot run anyway --
   a shell command the policy refuses, a browser the machine cannot start --
   is refused before a card is shown.

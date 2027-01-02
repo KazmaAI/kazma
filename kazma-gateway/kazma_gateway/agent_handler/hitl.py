@@ -617,13 +617,15 @@ def _is_follow_tool(tool: str) -> bool:
 _CLIP_MARK = chr(0x2060)  # WORD JOINER
 
 
-def _clip_to_budget(tool: str, text: str, budget: int, lang: str = "en", above: str = "") -> str:
-    """The card text, cut only when it does not fit, and the cut is said in *lang*, or by *above*: the chat was shown all
-    of it (``whole_command``)."""
-    if len(text) <= budget:
+def _clip_to_budget(tool: str, text: str, budget: int, lang: str = "en", above: str = "", cut: bool = False) -> str:
+    """The card text; a cut is said in *lang*, or by *above*: the chat was shown all of it (``whole_command``).
+    *cut*: *text* leaves something out already, and says so itself."""
+    if len(text) <= budget and not cut:
         return text
     if above:
         return f"{text[:budget]}\n\n{above}"
+    if len(text) <= budget:
+        return text + _CLIP_MARK
     hidden = len(text) - budget
     if tool in EXEC_TOOLS or deny_only_when_cut(tool):
         why = "gateway.hitl.clip_exec"
@@ -640,29 +642,30 @@ def _follow_card_clipped(tool: str, shown: str) -> bool:
     return _is_follow_tool(tool) and _CLIP_MARK in shown
 
 
-def _command_card_cut(tool: str, shown: str) -> bool:
-    """A command or code the card cut: Deny only from chat (2026-12: the
-    text said "Do NOT approve this from chat" and the button approved)."""
-    return _CLIP_MARK in shown and (tool in EXEC_TOOLS or deny_only_when_cut(tool))
+def _command_card_cut(shown: str) -> bool:
+    """A call the card cut, whichever tool it is: Deny only from chat (2026-12:
+    the text said "Do NOT approve this from chat" and the button approved)."""
+    return _CLIP_MARK in shown
+
+
+def _card_calls(payload: dict[str, Any]) -> list[tuple[str, dict[str, Any], int]]:
+    """Each call this card shows: its tool's name, the call, and the room its text has."""
+    tools = payload.get("tools")
+    if not isinstance(tools, list) or len(tools) < 2:
+        return [(str(payload.get("tool") or ""), payload, _ARGS_BUDGET)]
+    calls = [item if isinstance(item, dict) else {} for item in tools]
+    return [(str(call.get("name") or call.get("tool") or ""), call, _MULTI_BUDGET) for call in calls]
 
 
 def _payload_command_cut(payload: dict[str, Any]) -> bool:
-    """True when this card cut a command or code its call runs, or a draft it
+    """True when this card cut a call, or a draft it
     publishes, at the budget the card uses (``_approval_prompt``): the card is drawn again
     from the payload, as every press is judged on the live card. Blocking
     (the card's code-exec note reads settings): run it in a thread."""
     lang = lang_of(payload)
-    tools = payload.get("tools")
-    if isinstance(tools, list) and len(tools) > 1:
-        calls = [(str(t.get("name") or t.get("tool") or ""), t.get("args") or t.get("arguments") or {},
-                  _MULTI_BUDGET) for t in tools if isinstance(t, dict)]
-    else:
-        calls = [(str(payload.get("tool") or ""), payload.get("args", {}), _ARGS_BUDGET)]
     return any(
-        _command_card_cut(name, _format_args_for_approval(name, redact_arguments(name, args),
-                                                          budget=budget, lang=lang))
-        for name, args, budget in calls if name in EXEC_TOOLS or deny_only_when_cut(name)
-    ) or _draft_cut(_proposal_lines(payload, tools, lang))
+        _command_card_cut(_call_text(name, call, lang, budget=budget)) for name, call, budget in _card_calls(payload)
+    ) or _draft_cut(_proposal_lines(payload, payload.get("tools"), lang))
 
 
 def _draft_cut(proposal_lines: list[str]) -> bool:
@@ -773,13 +776,14 @@ def _format_args_for_approval(
     from kazma_core.safety.github_follow import approval_text
     from kazma_core.security.approval_args import visible_marks
 
-    listed = approval_text(str(tool or ""), args)
+    listed, cut = approval_text(str(tool or ""), args), False
     if listed is not None:
         text = listed
     else:
         preview = _format_patch_preview(tool, args, lang=lang)
         if preview is None:
             preview = _format_content_preview(tool, args, lang=lang, whole=budget == WHOLE)
+            cut = budget != WHOLE and preview != _format_content_preview(tool, args, lang=lang, whole=True)
         if preview is not None:
             text = preview
         else:
@@ -802,7 +806,7 @@ def _format_args_for_approval(
     except Exception:
         pass
 
-    return _clip_to_budget(tool, text, budget, lang=lang, above=above)
+    return _clip_to_budget(tool, text, budget, lang=lang, above=above, cut=cut)
 
 
 def _gate_request_id(thread_id: str, payload: dict[str, Any]) -> str:
@@ -1041,7 +1045,7 @@ def _approval_prompt(
             tstr = _call_text(tname, item, lang, budget=_MULTI_BUDGET, above=above)
             if _follow_card_clipped(tname, tstr):
                 chat_approve, why_multi = False, why_multi or cut_why
-            elif _command_card_cut(tname, tstr):
+            elif _command_card_cut(tstr):
                 # A cut command is approved where it is read whole (2026-12).
                 chat_approve = False
                 why_multi = why_multi or why_cut
@@ -1076,7 +1080,7 @@ def _approval_prompt(
     # A single follow card holds its whole list at today's cap, so this stays
     # True for it; only the batch card above clips one (_payload_follow_clipped).
     # A command or code the card cut is Deny only here too (2026-12).
-    _command_cut = _command_card_cut(tool, args_str) or _draft_cut(proposal_lines)
+    _command_cut = _command_card_cut(args_str) or _draft_cut(proposal_lines)
     chat_approve = (not _follow_card_clipped(str(tool or ""), args_str) and not _forget_refused
                     and not _command_cut)
     _why = _forget_refused or (why_cut if _command_cut else cut_why)
@@ -1813,8 +1817,8 @@ async def _chat_approval_stopped(
 ) -> bool:
     """True when this chat press must not approve. Deny still answers the card.
 
-    A command, code, a draft or a login list its card cut is approved only in
-    the chat that was shown all of it (``whole_command.was_shown``). An always-ask tool (X writes) takes a
+    What its card cut is approved only in the chat that was shown all of it
+    (``whole_command.was_shown``). An always-ask tool (X writes) takes a
     one-time approval only: "Approve for task" approved THIS call while
     reading as "allow the task, it will still ask me" -- the web route's
     "Allow tool" published a post that way on 2026-10-16. Both are refused
