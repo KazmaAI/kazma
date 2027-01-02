@@ -182,7 +182,7 @@ async def _tool_differs(executor, calls):
 
     # Only the built-in reader body. No hooks, approvals, receipts, traces or procedural memory.
     registry = getattr(executor, "_local", executor)
-    for call in calls[:3]:
+    for call in calls:
         name = call["name"]
         if name not in getattr(executor, "allowed", MEMORY_READERS) or await asyncio.to_thread(
                 registry.cannot_start, name, call.get("arguments") or {}):
