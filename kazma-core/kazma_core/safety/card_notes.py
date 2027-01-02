@@ -391,6 +391,26 @@ def _budgets(lang: str) -> list[tuple[str, int]]:
     return [("ar", _FORGET_BUDGET // 2), ("en", _FORGET_BUDGET // 2)]
 
 
+def read_card(draw: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """None means a card could not be drawn or checked. Never log the text it held."""
+    try:
+        return draw(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 -- any unreadable part rules out approval
+        logger.warning("[HITL] part of an approval card is unreadable: %s", type(exc).__name__)
+        return None
+
+
+def incomplete_card(card: dict[str, Any]) -> bool:
+    """Check the live notes and the calls themselves, including on older cards. Blocking."""
+    from kazma_core.security.approval_args import covered_notes
+
+    return text_missing(card_fields(card)) or bool(covered_notes(card))
+
+
+def deny_only(card: dict[str, Any]) -> bool:
+    return read_card(incomplete_card, card) is not False
+
+
 def text_missing(card: Any) -> bool:
     """A card missing any of its text can only be denied."""
     return isinstance(card, dict) and any(
@@ -408,6 +428,11 @@ def card_fields(card: Any) -> dict[str, Any]:
     set of fields and dropped them: a forget card drew no form there, and its
     approval could only be refused (the recall fixes' recheck, 2026-12-03).
     {} for what is not a card."""
+    fields = read_card(_card_fields, card)
+    return fields if fields is not None else {"card_notes": [{"code": "text_missing"}]}
+
+
+def _card_fields(card: Any) -> dict[str, Any]:
     if not isinstance(card, dict):
         return {}
     out: dict[str, Any] = {}

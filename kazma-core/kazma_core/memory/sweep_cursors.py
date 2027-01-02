@@ -117,6 +117,30 @@ def ensure_cursor_schema(conn: Any) -> None:
                      f"BEGIN {bump} END")
         conn.execute(f"CREATE TRIGGER IF NOT EXISTS kazma_change_seq_au_{table} "
                      f"AFTER UPDATE OF {', '.join(columns)} ON {table} WHEN {changed} BEGIN {bump} END")
+    _graph_triggers(conn)
+
+
+def _graph_triggers(conn: Any) -> None:
+    """One stamp per space, including both sides of a move. Ignore access and vector writes."""
+    from kazma_core.memory.schema_v2 import GRAPH_EDGE_COLUMNS
+
+    watched = {
+        "beliefs": (*GRAPH_EDGE_COLUMNS, "id", "predicate_type", "valid_from", "structural_importance"),
+        "entities": ("tenant_id", "id", "name", "aliases_json", "type", "is_high_stakes", "is_major"),
+        "graph_associations": ("tenant_id", "group_root", "member", "member_tier", "label"),
+    }
+    stamp = ("INSERT INTO memory_change_seq(name,seq) SELECT 'graph:' || {side}.tenant_id, random() "
+             "WHERE {when} ON CONFLICT(name) DO UPDATE SET seq=excluded.seq;")
+    new = stamp.format(side="new", when="1")
+    for table, columns in watched.items():
+        changed = " OR ".join(f"old.{c} IS NOT new.{c}" for c in columns)
+        for event, condition, body in (
+            ("INSERT", "", new), ("DELETE", "", stamp.format(side="old", when="1")),
+            ("UPDATE", f"WHEN {changed}", new + stamp.format(side="old", when="old.tenant_id IS NOT new.tenant_id")),
+        ):
+            action = "UPDATE OF " + ", ".join(columns) if event == "UPDATE" else event
+            conn.execute(f"CREATE TRIGGER IF NOT EXISTS graph_stamp_{event}_{table} AFTER {action} "
+                         f"ON {table} {condition} BEGIN {body} END")
 
 
 @dataclass

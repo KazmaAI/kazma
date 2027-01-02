@@ -225,7 +225,7 @@ class TestCompactionEngine:
         """compact() should retrieve memories via V2 recall when available.
 
         retrieve_memories moved to the V2 recall read path
-        (kazma_core.memory.recall.search) in the V1→V2 memory cutover — it no
+        (kazma_core.memory.recall.search_with_status) in the V1→V2 memory cutover — it no
         longer delegates to a memory_store. Mock the recall seam instead.
         """
         from unittest.mock import patch
@@ -238,7 +238,7 @@ class TestCompactionEngine:
         state = initial_state()
         state["messages"] = [{"role": "user", "content": "test"}]
 
-        with patch("kazma_core.memory.recall.search", return_value=v2_hits):
+        with patch("kazma_core.memory.recall.search_with_status", return_value=(v2_hits, None)):
             new_state = await engine.compact(state)
 
         system_content = new_state["messages"][0]["content"]
@@ -279,7 +279,7 @@ class TestCompactionEngine:
 
         v2_hits = [{"content": "memory 1"}, {"content": "memory 2"}]
         engine = CompactionEngine()
-        with patch("kazma_core.memory.recall.search", return_value=v2_hits):
+        with patch("kazma_core.memory.recall.search_with_status", return_value=(v2_hits, None)):
             memories = await engine.retrieve_memories("test query", limit=2)
         assert len(memories) == 2
 

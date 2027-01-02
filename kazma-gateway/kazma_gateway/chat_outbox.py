@@ -45,6 +45,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from kazma_core.db.sqlite_columns import add_missing_columns
 from kazma_core.tools.send_message import SendResult
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,8 @@ class ChatOutbox:
         # This process's mark on the rows it is sending: a row marked by
         # another is a dead process's (one Kazma per data folder).
         self.owner = uuid.uuid4().hex
+        self._abandoned: set[str] = set()
+        self._unwritten: dict[str, tuple[str, float, str]] = {}  # outcomes a lock kept out
         self._schema_ready = False
 
     # -- the connection -----------------------------------------------------------
@@ -147,6 +150,9 @@ class ChatOutbox:
         conn.execute("PRAGMA synchronous=FULL")
         if not self._schema_ready:
             conn.executescript(_SCHEMA)
+            add_missing_columns(conn, "outbox", [("warning_for", "TEXT")])
+            conn.execute("CREATE INDEX IF NOT EXISTS outbox_warnings ON outbox(warning_for) "
+                         "WHERE warning_for IS NOT NULL")
             self._schema_ready = True
         return conn
 
@@ -178,13 +184,14 @@ class ChatOutbox:
                         outbound.target_id.split(":", 1)[0])
             return None
         now = time.time() if now is None else now
-        row_id = uuid.uuid4().hex
+        row_id = getattr(outbound, "reply_id", "") or uuid.uuid4().hex
         platform = outbound.target_id.split(":", 1)[0]
         self._tx(lambda c: c.execute(
             "INSERT INTO outbox (id, target_id, platform, payload, state, owner, attempts, "
-            "created_at, next_attempt_at, lease_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "created_at, next_attempt_at, lease_until, warning_for) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (row_id, outbound.target_id, platform, payload, "pending" if pending else "sending",
-             None if pending else self.owner, int(not pending), now, now, None if pending else now + LEASE_S)))
+             None if pending else self.owner, int(not pending), now, now, None if pending else now + LEASE_S,
+             getattr(outbound, "warning_for", "") or None)))
         return row_id
 
     def start_attempt(self, row_id: str) -> bool:
@@ -207,14 +214,20 @@ class ChatOutbox:
             raise ValueError("Unrecognized delivery outcome")
 
         def work(c: sqlite3.Connection) -> str:
-            row = c.execute("SELECT target_id, attempts, created_at, state, owner FROM outbox WHERE id = ?",
+            row = c.execute("SELECT target_id, attempts, created_at, state, owner, warning_for FROM outbox WHERE id = ?",
                             (row_id,)).fetchone()
             if row is None or row["state"] not in ("sending", "reserved") or row["owner"] != self.owner:
                 return row["state"] if row is not None else "missing"
-            if outcome in ("sent", "dropped"):
+            if outcome == "sent":
+                c.execute("UPDATE outbox SET state = 'dropped', payload = NULL, owner = NULL, lease_until = NULL, "
+                          "settled_at = ?, last_error = 'reply delivered' WHERE warning_for = ? "
+                          "AND state IN ('pending', 'reserved')", (now, row_id))
+            if outcome != "not_sent":
                 state = outcome
-            elif outcome in ("partial", "unknown"):
-                state = outcome
+            elif row["warning_for"] and c.execute(
+                    "SELECT 1 FROM outbox WHERE id = ? AND state = 'sent'", (row["warning_for"],)).fetchone():
+                # The answer arrived while the warning's first try was in flight.
+                state = "dropped"
             elif now - row["created_at"] >= GIVE_UP_AFTER_S:
                 state = "undeliverable"
             else:
@@ -232,20 +245,48 @@ class ChatOutbox:
                           (row["target_id"], now))
             return state
 
-        return self._tx(work)
+        try:
+            state = self._tx(work)
+        except (sqlite3.Error, OSError):
+            self._unwritten[row_id] = (outcome, now, error)
+            raise
+        self._unwritten.pop(row_id, None)
+        return state
 
-    def claim_due(self, now: float | None = None, limit: int = 20) -> tuple[list[tuple[str, Any, float]],
-                                                                           list[dict[str, Any]]]:
+    def release_reserved(self, ids: list[str]) -> None:
+        """A lock can outlast cleanup too. Remember those rows until the next writable pass."""
+        try:
+            self._tx(lambda c: c.executemany(
+                "UPDATE outbox SET state = 'pending', owner = NULL, lease_until = NULL "
+                "WHERE id = ? AND state = 'reserved' AND owner = ?", [(key, self.owner) for key in ids]))
+        except (sqlite3.Error, OSError):
+            self._abandoned.update(ids)
+            logger.warning("[chat_outbox] could not release reservations until the next pass")
+
+    def claim_due(self, now: float | None = None, limit: int = 20, *,
+                  busy: tuple[str, ...] = ()) -> tuple[list[tuple[str, Any, float]], list[dict[str, Any]]]:
         """Claim the replies due another try. Returns ``(to_send, gave_up)``:
         ``(row id, reply, first tried at)`` for each to send, and the rows
         that ran out of time while waiting (now ``undeliverable``)."""
         now = time.time() if now is None else now
+        for row_id, (outcome, at, error) in list(self._unwritten.items()):
+            # A refused one is due at once: its wait has passed.
+            self.finish(row_id, outcome, 0.0 if outcome == "not_sent" else at, error)
+        abandoned = self._abandoned.copy()
 
         def work(c: sqlite3.Connection):
+            c.execute("UPDATE outbox SET state = 'pending', owner = NULL, lease_until = NULL "
+                      "WHERE state = 'reserved' AND ((lease_until <= ? AND "
+                      "target_id NOT IN (SELECT value FROM json_each(?))) OR "
+                      "(owner = ? AND id IN (SELECT value FROM json_each(?))))",
+                      (now, json.dumps(busy), self.owner, json.dumps(list(abandoned))))
             rows = c.execute(
                 "SELECT id, target_id, platform, payload, attempts, created_at, last_error FROM outbox "
-                "WHERE state = 'pending' AND next_attempt_at <= ? ORDER BY created_at LIMIT ?",
-                (now, limit)).fetchall()
+                "WHERE rowid IN (SELECT rowid FROM outbox WHERE state = 'pending' AND next_attempt_at <= ? "
+                "AND target_id NOT IN (SELECT value FROM json_each(?)) "
+                "ORDER BY row_number() OVER (PARTITION BY target_id ORDER BY created_at, rowid), "
+                "created_at, rowid LIMIT ?) ORDER BY created_at, rowid",
+                (now, json.dumps(busy), limit)).fetchall()
             to_send, gave_up = [], []
             for row in rows:
                 if now - row["created_at"] >= GIVE_UP_AFTER_S:
@@ -262,6 +303,7 @@ class ChatOutbox:
             return to_send, gave_up
 
         claimed, gave_up = self._tx(work)
+        self._abandoned.difference_update(abandoned)
         replies = []
         for row_id, payload, first in claimed:
             try:

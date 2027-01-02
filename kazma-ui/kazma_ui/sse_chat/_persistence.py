@@ -131,7 +131,7 @@ async def _persist_detached_reply(
         except Exception:
             pass
 
-def _mutate_session(session_id: str, mutate: Any, fallback: Any = None) -> Any:
+def _mutate_session(session_id: str, mutate: Any, fallback: Any = None, **options: Any) -> Any:
     """Change a stored chat session under its transaction; return the result.
 
     AUD-052: the stream route appended the user's message, cleared the
@@ -161,7 +161,7 @@ def _mutate_session(session_id: str, mutate: Any, fallback: Any = None) -> Any:
             return None
         store.put(fallback)
     try:
-        with store.transact(session_id) as sess:
+        with store.transact(session_id, **options) as sess:
             mutate(sess)
             return sess
     except ChatDeleted:

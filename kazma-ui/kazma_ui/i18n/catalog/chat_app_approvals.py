@@ -175,6 +175,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # ── The card ────────────────────────────────────────────────────────
     "gateway.hitl.approval_required": {"en": "⚠️ Approval required", "ar": "⚠️ مطلوب موافقة"},
     "gateway.hitl.card_tool": {"en": "Tool: {tool}", "ar": "الأداة: {tool}"},
+    "gateway.hitl.request_id": {"en": "request: {id}", "ar": "الطلب: {id}"},
+    "gateway.hitl.worker_timeout": {
+        "en": "times out in {duration}; the tool does not run unless approved",
+        "ar": "تنتهي المهلة بعد {duration}؛ لا تعمل الأداة إلا بالموافقة",
+    },
     "gateway.hitl.card_args": {"en": "Args:", "ar": "المعطيات:"},
     "gateway.hitl.asks_every_time": {
         "en": "This tool asks you every time: YOLO and grants cannot skip it.",

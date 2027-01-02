@@ -143,6 +143,18 @@ function run(frames) {
     JSON.stringify(calls),
   );
 
+  for (const [code, message] of [["disk_full", "لم تُحفظ الرسالة."], ["busy", "Try later."]]) {
+    async function refused(body) {
+      currentResponse = { ok: false, status: 507, json: async () => JSON.parse(body) };
+      return new Promise(resolve => KS.sse("/api/chat/stream", {}, { onError: resolve }));
+    }
+    const said = await refused(JSON.stringify({code, message, error: "private"}));
+    assert("HTTP refusal: " + code, said === message &&
+      await refused("<html>proxy</html>") === "HTTP 507" &&
+      await refused('{"message":"untyped"}') === "HTTP 507" &&
+      await refused('{"code":"busy","message":" "}') === "HTTP 507", said);
+  }
+
   if (fail) process.exit(1);
   console.log("all ok");
 })().catch(function (e) {

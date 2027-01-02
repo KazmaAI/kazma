@@ -40,6 +40,26 @@ MemStorage.prototype.setItem = function (k, v) { this.map[k] = String(v); };
 // The fold functions, exactly as shipped -- and the ONE preference writer
 // they call (_writeFoldPreference, shared with the thoughts fold).
 const src = fs.readFileSync(path.join(JS, "chat.js"), "utf8").replace(/\r\n/g, "\n");
+for (const state of ["approved", "denied", "timeout", "error"]) {
+  const gate = new Function("clearTimeout",
+    "var _serverGateViews = [], _serverGatesAuth;\n" +
+    src.slice(src.indexOf("  function _mergeGateViews("), src.indexOf("  function _statusHasLiveHitl(")) +
+    src.slice(src.indexOf("  function _hitlInterruptIdOf("), src.indexOf("  function _hitlToolOf(")) +
+    src.slice(src.indexOf("  function _gateViewById("), src.indexOf("  function _hitlShouldLock(")) +
+    "_hitlOverlay.g = {view: {state: 'inflight'}}; " +
+    "return {frame: _ingestFrameGateViews, answer: _applyApproveView, read: _hitlDisplayState};"
+  )(clearTimeout);
+  const part = { interrupt_id: "g" };
+  const late = { ...part, state: "inflight", interactive: false };
+  gate.frame({ gate_views: [{ ...part, state, interactive: false }] });
+  ok(state + " beats the click overlay", gate.read(part) === state);
+  gate.answer({ view: late }, "g");
+  gate.frame({ gate_views: [late] });
+  ok(state + " survives delayed claim replies and polls", gate.read(part) === state);
+  for (const old of ["pending", "settled"]) gate.frame({ gate_views: [{ ...part, state: old, interactive: old === "pending" }] });
+  // A decision nobody confirmed may be asked again.
+  ok(state + " and a poll from before the decision", gate.read(part) === (state === "error" ? "settled" : state));
+}
 const start = src.indexOf("  function _hitlFoldKey(");
 const end = src.indexOf("  function _revealHitlCard(");
 const wStart = src.indexOf("  function _writeFoldPreference(");
@@ -78,6 +98,23 @@ function card(env, gate, opts) {
 
 const collapsed = (c) => c.classList.contains("hitl-collapsed");
 const header = (c) => c.querySelector(".hitl-approval-header");
+
+{
+  const node = card(makeDocument(), "clicked");
+  const paint = new Function("card", "noop",
+    "const data = {}, yoloDecisions = new Set(), ti = key => key, escapeHtml = s => s;" +
+    "const _stopHitlCountdown = noop, _setHitlHeaderTitle = noop, _collapseClaimedHitlCard = noop," +
+    "_hitlToolOf = noop, _hitlInterruptIdOf = noop, _noteGateDecided = (_, s) => paint(s);" +
+    "const paint = s => _paintHitlSlotCard(card, data, {}, s);\n" +
+    src.slice(src.indexOf("    function setCardState("), src.indexOf("      function submitApproval(")) +
+    src.slice(src.indexOf("  function _paintHitlSlotCard("), src.indexOf("  function ingestHitlApproval(")) +
+    "paint('inflight'); setCardState('denied'); return paint;"
+  )(node, () => {});
+  const label = () => node.querySelector(".hitl-approval-actions").innerHTML;
+  ok("the accepted click paints Denied over Applying", label().includes("hitl_status_denied"));
+  paint("settled");
+  ok("no confirmed decision stays unconfirmed", label().includes("hitl_no_longer_pending"));
+}
 
 {
   const env = makeDocument();

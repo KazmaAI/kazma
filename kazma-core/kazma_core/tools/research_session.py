@@ -164,15 +164,22 @@ class ResearchSession:
     #: Kazma started. Its author may change it (decision N32).
     asker: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        return d
+    def to_dict(self, *, cards: bool = False) -> dict[str, Any]:
+        if cards:
+            return {key: getattr(self, key) for key in (*_CARD_FIELDS, "meta")}
+        return asdict(self)
 
 
 def _db_path() -> Path:
     from kazma_core.paths import data_dir
 
     return data_dir() / "research_sessions.db"
+
+
+_CARD_FIELDS = ("id", "depth", "topic", "status", "stage", "report_path", "sources",
+                "rubric_score", "rubric_ok", "created_at", "updated_at")
+_RESULTS = "CASE WHEN json_valid(meta_json) THEN json_extract(meta_json, '$.results') END"
+_CARD_COLUMNS = ", ".join(_CARD_FIELDS)
 
 
 def _conn() -> sqlite3.Connection:
@@ -222,6 +229,12 @@ def _conn() -> sqlite3.Connection:
             ("thread_ids", "TEXT DEFAULT ''"),
         ),
     )
+    # Keep both the filtered totals and the ordered cards off the report/log pages.
+    c.execute("CREATE INDEX IF NOT EXISTS research_cards ON research_sessions("
+              "COALESCE(archived, 0), COALESCE(created_at, 0) DESC, id DESC, COALESCE(tenant_id, ''), "
+              f"{', '.join(_CARD_FIELDS[1:])}, {_RESULTS})")
+    c.execute("CREATE INDEX IF NOT EXISTS research_status ON research_sessions(status, depth)")
+    c.execute("CREATE INDEX IF NOT EXISTS research_recent ON research_sessions(updated_at, depth)")
     c.commit()
     return c
 
@@ -644,6 +657,7 @@ def _read_cursor(cursor: str) -> tuple[float, str]:
 
 def page_sessions(
     *, limit: int = 50, archived: bool | None = False, kind: str | None = None, cursor: str = "",
+    cards: bool = False,
 ) -> tuple[list[ResearchSession], str, int]:
     """One page of :func:`list_sessions`' list: ``(sessions, next_cursor,
     total)``. Newest first by creation time, then id, so a page never skips
@@ -682,9 +696,12 @@ def page_sessions(
             page_clauses.append("(COALESCE(created_at, 0) < ? OR (COALESCE(created_at, 0) = ? AND id < ?))")
             page_params.extend([after[0], after[0], after[1]])
         page_where = ("WHERE " + " AND ".join(page_clauses)) if page_clauses else ""
+        fields = (f"{_CARD_COLUMNS}, json_patch('{{}}', json_object('results', {_RESULTS})) AS meta_json, "
+                  "'' AS summary, '[]' AS log_json, '' AS message, '' AS error, 8 AS max_sources"
+                  if cards else "*")
         rows = c.execute(
             f"""
-            SELECT * FROM research_sessions
+            SELECT {fields} FROM research_sessions
             {page_where}
             ORDER BY COALESCE(created_at, 0) DESC, id DESC
             LIMIT ?
