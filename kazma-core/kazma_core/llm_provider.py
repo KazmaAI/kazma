@@ -25,6 +25,7 @@ import traceback
 import uuid
 import weakref
 from contextlib import aclosing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -473,13 +474,22 @@ def refused_by_finish(endpoint: str, finish: str, content: str, tool_calls: Any)
 _RATE_LIMIT_RETRIES = 3
 
 
-def _rate_limit_wait(headers: Any, retry: int) -> float:
-    """How long to wait before retry number *retry* (0-based) after a 429."""
+# Only a caller that can actually fail over supplies this check.
+_rate_backup: ContextVar[Any] = ContextVar("rate_backup", default=None)
+
+
+async def _rate_limit_wait(headers: Any, retry: int) -> float | None:
+    """None ends backoff. The caller owns eligibility and the per-call retry count."""
+    check = _rate_backup.get()
+    if check is not None and (remaining := await check()) is not None:
+        return min(10.0, retry_after_seconds(headers, minimum=0.0)) if remaining else None
+    if retry >= _RATE_LIMIT_RETRIES:
+        return None
     return retry_after_seconds(headers) * (1.5 ** retry)
 
 
-def retry_after_seconds(headers: Any, default: float = 30.0) -> float:
-    """Parse a Retry-After header, clamped to [1.0, 60.0] seconds.
+def retry_after_seconds(headers: Any, default: float = 30.0, *, minimum: float = 1.0) -> float:
+    """Parse a Retry-After header, clamped to [1.0, 60.0] seconds by default.
 
     A hostile or misbehaving server sending ``Retry-After: 3600`` used to
     stall a turn for hours — the sleep was honored unbounded and was
@@ -496,7 +506,7 @@ def retry_after_seconds(headers: Any, default: float = 30.0) -> float:
                 retry_after = float(raw)
         except (TypeError, ValueError, AttributeError):
             pass
-    return min(max(1.0, float(retry_after)), 60.0)
+    return min(max(minimum, float(retry_after)), 60.0)
 
 
 # ── Configuration ─────────────────────────────────────────────────────
@@ -874,6 +884,36 @@ def own_key_answer(response: Any) -> Any:
         except AttributeError:  # a stand-in answer that takes no attribute
             logger.debug("[LLMProvider] an answer of type %s cannot be marked", type(response).__name__)
     return response
+
+
+class _StreamProgress:
+    """Bound reads between output chunks, including time spent skipping SSE comments."""
+
+    def __init__(self, resp: httpx.Response, default: float) -> None:
+        extensions = getattr(getattr(resp, "request", None), "extensions", {})
+        self.idle = (extensions.get("timeout") or {}).get("read", default)
+        self.loop = asyncio.get_running_loop()
+        self.expired = False
+        self.advance()
+
+    def advance(self) -> None:
+        self.deadline = None if self.idle is None else self.loop.time() + float(self.idle)
+
+    async def read(self, events):
+        while True:
+            # Never leave a cancellation timer armed while yielding to a consumer.
+            timer = asyncio.timeout_at(self.deadline)
+            try:
+                async with timer:
+                    event = await anext(events)
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                if not timer.expired():
+                    raise
+                self.expired = True
+                return  # the same end as a cut connection, including a late usage frame
+            yield event
 
 
 def _delta_thinking(delta: Any) -> str:
@@ -1675,6 +1715,31 @@ class LLMProvider:
                     raise
         return await call(*args, **kwargs)
 
+    async def _retry_limited(self, client, payload, error, start) -> LLMResponse:
+        retries, waited = 0, 0.0
+        for _ in range(_RATE_LIMIT_RETRIES):
+            wait = await _rate_limit_wait(error.response.headers, retries)
+            if wait is None:
+                break
+            logger.warning("Rate limited (429) — retrying after %.1fs", wait)
+            await asyncio.sleep(wait)
+            retries += 1
+            waited += wait
+            resp = await client.post("/chat/completions", json=payload)
+            if resp.status_code != 429:
+                try:
+                    resp.raise_for_status()
+                except httpx.HTTPStatusError as failure:
+                    self._raise_refused(failure)
+                return self._parse_response(self._json_answer(resp), (time.monotonic() - start) * 1000)
+        raise self._rate_limit_error(retries, waited, _body_text(error.response)) from error
+
+    def _rate_limit_error(self, retries: int, waited: float, detail: str) -> LLMError:
+        return LLMError(
+            f"LLM rate-limited: {retries + 1} attempts over {waited:.0f}s: {self._log_text(detail)}",
+            transient=True, kind="rate_limit_exhausted", attempts=retries + 1, waited_s=waited,
+        )
+
     async def _chat_inner(
         self,
         messages: list[dict[str, Any]],
@@ -1724,16 +1789,13 @@ class LLMProvider:
         except httpx.HTTPStatusError as e:
             # Capture the response body so the user can see WHY the API
             # rejected the request (e.g. invalid model, bad tool schema).
-            try:
-                detail = e.response.text if e.response is not None else ""
-            except Exception as exc:
-                logger.debug("Failed to read error response body: %s", self._log_text(exc))
-                detail = ""
-            status_code = e.response.status_code if e.response is not None else 0
+            detail = _body_text(e.response) if e.response is not None else ""
+            status_code = getattr(e.response, "status_code", 0)
 
+            logged_model = self._log_text(payload.get("model") or "<unset>")
             logger.error(
                 "LLM call failed: %s | status=%s | response_body=%s | model=%s | tools=%d",
-                self._log_text(e), status_code, self._log_text(detail), self._log_text(payload.get("model")),
+                self._log_text(e), status_code, self._log_text(detail), logged_model,
                 len(tools) if tools else 0,
             )
 
@@ -1755,7 +1817,7 @@ class LLMProvider:
             if status_code == 429 and _is_balance_exhausted(detail):
                 raise LLMError(
                     f"The {self._describe_endpoint()} account has no credit left "
-                    f"(model {self._log_text(payload.get('model') or '<unset>')!r}). This will not "
+                    f"(model {logged_model!r}). This will not "
                     f"clear by retrying — top up that provider, or switch to "
                     f"another in Settings → Providers. Provider said: "
                     f"{self._log_text(detail, 200)}",
@@ -1764,50 +1826,7 @@ class LLMProvider:
 
             # ── Rate-limit handling (429 Too Many Requests) ────────────────
             if status_code == 429:
-                retry_after = retry_after_seconds(
-                    e.response.headers if e.response is not None else None
-                )
-                logger.warning(
-                    "Rate limited (429) — retrying after %.1fs with exponential backoff",
-                    retry_after,
-                )
-
-                # Exponential backoff (max 3 retries)
-                _waited = 0.0
-                for retry_attempt in range(_RATE_LIMIT_RETRIES):
-                    _wait = retry_after * (1.5 ** retry_attempt)
-                    await asyncio.sleep(_wait)
-                    _waited += _wait
-                    try:
-                        resp = await client.post("/chat/completions", json=payload)
-                        if resp.status_code != 429:
-                            resp.raise_for_status()
-                            data = self._json_answer(resp)
-                            # Return the successful response after retry
-                            duration_ms = (time.monotonic() - start) * 1000
-                            response = self._parse_response(data, duration_ms)
-                            return response
-                        # Still 429, continue retrying
-                    except httpx.HTTPStatusError as retry_err:
-                        if retry_err.response is not None and retry_err.response.status_code != 429:
-                            self._raise_refused(retry_err)
-                        # Still rate-limited, continue retrying
-                        continue
-                else:
-                    # All retries exhausted with 429. Per AGENTS.md §3 a 429 IS
-                    # transient (so model failover still fires), but we tag it
-                    # kind="rate_limit_exhausted" so the supervisor's own
-                    # retry loop skips re-invoking THIS provider (we already
-                    # did bounded exponential backoff here) — re-retrying would
-                    # amplify load against an already-rate-limited provider.
-                    raise LLMError(
-                        f"LLM rate-limited: {_RATE_LIMIT_RETRIES + 1} attempts over "
-                        f"{_waited:.0f}s: {self._log_text(detail)}",
-                        transient=True,
-                        kind="rate_limit_exhausted",
-                        attempts=_RATE_LIMIT_RETRIES + 1,
-                        waited_s=_waited,
-                    ) from e
+                return await self._retry_limited(client, payload, e, start)
 
             detail_lower = detail.lower()
             problem = content_refusal(self._describe_endpoint(), status_code, detail, context=True, client=self)
@@ -1958,13 +1977,7 @@ class LLMProvider:
                     # defaulting to permanent froze failover chains (audit).
                     _fb_resp = getattr(fallback_error, "response", None)
                     _fb_code = getattr(_fb_resp, "status_code", None)
-                    _combo_transient = (
-                        status_code >= 500
-                        or status_code == 429
-                        or _fb_code is None      # network-level failure (no response)
-                        or _fb_code >= 500
-                        or _fb_code == 429
-                    )
+                    _combo_transient = _http_status_is_transient(status_code) or _http_status_is_transient(_fb_code)
                     raise LLMError(
                         f"Primary and fallback models failed: {self._log_text(e)} / {self._log_text(fallback_error)}",
                         transient=_combo_transient,
@@ -1985,7 +1998,7 @@ class LLMProvider:
                 # (audit 2026-10-26 AUD-014, §3).
                 raise LLMError(
                     f"LLM call failed (HTTP {status_code}) for model "
-                    f"{self._log_text(payload.get('model') or '<unset>')!r} at "
+                    f"{logged_model!r} at "
                     f"{self._describe_endpoint()}: {self._log_text(detail, 300)}",
                     transient=_http_status_is_transient(status_code),
                 ) from e
@@ -2041,7 +2054,7 @@ class LLMProvider:
                     sc = exc.response.status_code
                     raise LLMError(
                         f"LLM call failed (HTTP {sc}) after event-loop recovery: {self._log_text(_body_text(exc.response))}",
-                        transient=(sc == 429 or sc >= 500),
+                        transient=_http_status_is_transient(sc),
                     ) from exc
                 except (
                     httpx.ConnectError,
@@ -2071,6 +2084,9 @@ class LLMProvider:
 
         response = self._parse_response(data, duration_ms)
 
+        return await self._recover_length(client, payload, response, start)
+
+    async def _recover_length(self, client, payload, response, start) -> LLMResponse:
         # ── Auto-recover from output truncation ─────────────────────────
         # finish_reason="length" means the provider cut the completion at
         # max_tokens — tool-call JSON is severed mid-string and the task
@@ -2468,7 +2484,8 @@ class LLMProvider:
                     except Exception:
                         err_body = ""
                     raise _StreamHttpError(resp.status_code, err_body, getattr(resp, "headers", None))
-                async for obj in self._iter_sse_json(resp, unread):
+                progress = _StreamProgress(resp, self.config.timeout)
+                async for obj in progress.read(self._iter_sse_json(resp, unread)):
                     if obj is _SSE_DONE:
                         ended = True
                         continue
@@ -2506,26 +2523,24 @@ class LLMProvider:
                     # Output, timed for the reply's tokens per second: the
                     # answer, hidden reasoning (DeepSeek's reasoning_content,
                     # others' reasoning: output tokens too) and tool calls.
-                    if isinstance(delta, dict) and (
-                        text or delta.get("reasoning_content") or delta.get("reasoning")
-                        or delta.get("tool_calls")
-                    ):
-                        reasoned = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
-                        generation.tick(len(text or "") + len(reasoned) + tool_delta_size(delta.get("tool_calls")),
-                                        reasoning=bool(reasoned))
+                    thought, shown = _delta_thinking(delta), ""
+                    tcs = delta.get("tool_calls")
+                    size = len(text) + len(thought) + tool_delta_size(tcs)
+                    if size or (isinstance(tcs, list) and any(isinstance(tc, dict) and tc.get("id") for tc in tcs)):
+                        progress.advance()
+                    if size:
+                        generation.tick(size, reasoning=bool(thought))
                     # The thinking text (its own field, reasoning parts, a
                     # think block) goes apart from the answer, never in it.
-                    thought, shown = _delta_thinking(delta), ""
                     if text:
                         content_parts.append(text)
                         shown = thinking.feed(text)
                         thought += thinking.take_thinking()
                     for out in answer_deltas(shown, thought):
                         yield out
-                    tcs = delta.get("tool_calls")
                     if isinstance(tcs, list) and tcs:
                         self._accumulate_tool_delta(tool_acc, tcs)
-            if not frames:
+            if not frames and not progress.expired:
                 # Not one stream frame: the body was something else. A whole
                 # JSON answer (a server that does not stream) is the answer;
                 # anything else is named, never read as an empty answer that
@@ -2544,7 +2559,7 @@ class LLMProvider:
                     yield StreamDelta(response=response)
                     return
                 raise _unusable_answer(self, _describe_body(self._log_text(text, spaces=True)))
-            if not answered and not tool_acc:
+            if not answered and not tool_acc and not progress.expired:
                 raise _unusable_answer(
                     self, "a stream with no choices in it (no answer)"
                 )
@@ -2604,13 +2619,12 @@ class LLMProvider:
                     status_code == 429
                     and not _emitted_any
                     and not _is_balance_exhausted(detail)
-                    and _rate_retries < _RATE_LIMIT_RETRIES
+                    and (_wait := await _rate_limit_wait(e.headers, _rate_retries)) is not None
                 ):
-                    _wait = _rate_limit_wait(e.headers, _rate_retries)
                     _rate_retries += 1
                     logger.warning(
-                        "[LLMProvider] stream rate limited (429): retry %d/%d in %.1fs",
-                        _rate_retries, _RATE_LIMIT_RETRIES, _wait,
+                        "[LLMProvider] stream rate limited (429): retry %d in %.1fs",
+                        _rate_retries, _wait,
                     )
                     await asyncio.sleep(_wait)
                     _rate_waited += _wait
@@ -2672,14 +2686,7 @@ class LLMProvider:
                     ) from e
 
                 if status_code == 429:
-                    raise LLMError(
-                        f"LLM rate-limited: {_rate_retries + 1} attempts over "
-                        f"{_rate_waited:.0f}s: {self._log_text(detail)}",
-                        transient=True,
-                        kind="rate_limit_exhausted",
-                        attempts=_rate_retries + 1,
-                        waited_s=_rate_waited,
-                    ) from e
+                    raise self._rate_limit_error(_rate_retries, _rate_waited, detail) from e
                 raise LLMError(
                     f"LLM stream failed (HTTP {status_code}): {self._log_text(detail)}",
                     transient=True,

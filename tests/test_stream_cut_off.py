@@ -22,6 +22,7 @@ import pytest
 from kazma_core import llm_provider
 from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
 from kazma_core.retry import friendly_llm_error
+from tests._moved_time import in_moved_time, now
 
 
 def _chunk(obj) -> str:
@@ -107,3 +108,39 @@ def test_the_old_iterator_could_not_tell_a_cut_from_an_end():
     new = LLMProvider._iter_sse_json
     assert asyncio.run(read(new, CUT)) != asyncio.run(read(new, ended))
     assert llm_provider._SSE_DONE in asyncio.run(read(new, WHOLE))
+
+
+@pytest.mark.parametrize("word", ["answer", "الجواب"])
+@in_moved_time
+async def test_only_output_extends_the_stream_read_limit(monkeypatch, word):
+    from unittest.mock import AsyncMock
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for delta in [{"content": word}, {"reasoning": word}, {"reasoning_content": word},
+                          {"content": [{"type": "thinking", "thinking": word}]},
+                          {"tool_calls": [{"function": {"name": "read"}}]},
+                          {"tool_calls": [{"function": {"arguments": "{}"}}]}]:
+                await asyncio.sleep(40)
+                yield _chunk({"choices": [{"delta": delta}]}).encode()
+            await asyncio.sleep(20)
+            yield _chunk({"choices": [{"delta": {"role": "assistant", "content": ""}}]}).encode()
+            await asyncio.sleep(20)
+            yield _chunk({"usage": {"completion_tokens": 1}}).encode()
+            for _ in range(15):
+                yield b": keepalive\n\n"
+                await asyncio.sleep(20)
+            yield DONE_LINE.encode()
+
+    prov = LLMProvider(LLMConfig(base_url="http://test", model="stub", api_key="k"))
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, stream=Body()))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=60) as client:
+        monkeypatch.setattr(prov, "_get_client", AsyncMock(return_value=client))
+        monkeypatch.setattr(prov, "_sync_gateway_async", AsyncMock())
+        # Payload construction is off-loop, outside the simulated clock.
+        monkeypatch.setattr(asyncio, "to_thread", AsyncMock(return_value={"model": "stub"}))
+        with pytest.raises(LLMError) as cut:
+            async for delta in prov.chat_stream([]):
+                assert delta.response is None
+        assert cut.value.transient and cut.value.kind == "stream_truncated"
+        assert now() == pytest.approx(6 * 40 + 60)

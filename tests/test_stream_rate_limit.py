@@ -47,7 +47,7 @@ def waits(monkeypatch):
     return recorded
 
 
-def _provider(monkeypatch, refusals: int, *, body: str = '{"error":"rate limited"}'):
+def _provider(monkeypatch, refusals: int, *, body: str = '{"error":"rate limited"}', delay="2"):
     """A provider whose first *refusals* stream requests answer 429."""
     prov = LLMProvider(LLMConfig(base_url="http://test", api_key="k", model="stub"))
     seen = {"requests": 0}
@@ -55,7 +55,7 @@ def _provider(monkeypatch, refusals: int, *, body: str = '{"error":"rate limited
     async def handler(request: httpx.Request) -> httpx.Response:
         seen["requests"] += 1
         if seen["requests"] <= refusals:
-            return httpx.Response(429, headers={"Retry-After": "2"}, text=body)
+            return httpx.Response(429, headers={"Retry-After": delay}, text=body)
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_SSE)
 
     transport = httpx.MockTransport(handler)
@@ -135,3 +135,34 @@ def test_the_blocking_path_counts_its_attempts_too(monkeypatch, waits):
     with pytest.raises(LLMError) as raised:
         _ask(prov)
     assert raised.value.attempts == 4 and waits == [2.0, 3.0, 4.5]
+
+
+@pytest.mark.parametrize(("delay", "expected"), [("300", 10), ("2", 2), ("0.5", 0.5)])
+async def test_only_an_available_backup_shortens_backoff(monkeypatch, waits, delay, expected):
+    from unittest.mock import AsyncMock
+
+    from kazma_core.agent import resilient_chat as rc
+    from kazma_core.web_acquire.research_llm import FrozenFailover
+
+    primary, seen = _provider(monkeypatch, refusals=100, delay=delay)
+    spare, _ = _provider(monkeypatch, refusals=0)
+    spare.config.model = "spare"
+    spare.chat = AsyncMock(return_value=llm_provider.LLMResponse(content=ANSWER))
+    monkeypatch.setattr(rc, "_record", AsyncMock())
+    monkeypatch.setattr(rc, "_cooldowns", {})
+    monkeypatch.setattr("kazma_core.observability.model_fallback.report_failover", lambda **kw: None)
+    route = FrozenFailover((("spare", spare),), 0)
+    for available in (False, True):
+        rc._cooldowns["spare"] = 0 if available else float("inf")
+        waits.clear()
+        call = rc.resilient_chat(primary, messages=[], frozen_failover=route, max_attempts=2)
+        if available:
+            assert (await call).content == ANSWER
+            assert waits == [expected] and seen["requests"] == 10
+            spare.chat.assert_awaited_once()
+        else:
+            with pytest.raises(LLMError, match="rate-limited"):
+                await call
+            base = min(60, max(1, float(delay)))
+            assert waits == [base, 1.5 * base, 2.25 * base, 2, base, 1.5 * base, 2.25 * base]
+            spare.chat.assert_not_awaited()

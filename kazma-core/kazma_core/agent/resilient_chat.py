@@ -230,6 +230,23 @@ def _backups(ns: Any, frozen: Any) -> tuple[tuple[str, ...], float]:
     return (tuple(ns.failover.chain) if ns.failover.enabled else ()), ns.failover.cooldown_seconds
 
 
+async def _failover_route(frozen_failover: Any, model: str | None):
+    from kazma_core.db.pg_helpers import store_errors
+
+    try:
+        from kazma_core.agent.nonstop import get_nonstop_config
+        from kazma_core.model_registry import get_model_registry
+        ns = await asyncio.to_thread(get_nonstop_config) if frozen_failover is None else None
+        chain, cooldown_seconds = _backups(ns, frozen_failover)
+        registry = await asyncio.to_thread(get_model_registry) if chain and ns else None
+        if registry is not None:
+            _follow(registry)
+    except (*store_errors(), LookupError, ImportError):
+        return (), 0, None
+    now = time.monotonic()
+    return tuple(n for n in chain if n and n != model and now >= _cooldowns.get(n, 0)), cooldown_seconds, registry
+
+
 async def resilient_chat(
     client: Any,
     *,
@@ -266,7 +283,7 @@ async def resilient_chat(
     Returns the first successful response. Raises the last error when the
     primary and all failover models fail.
     """
-    from kazma_core.llm_provider import LLMError
+    from kazma_core.llm_provider import LLMError, LLMProvider, _rate_backup
     from kazma_core.spaces import daily_limits
 
     if daily_limits.may_apply():
@@ -283,18 +300,54 @@ async def resilient_chat(
     start = time.monotonic()
 
     gate = _chaos_gate()
+    shortened: bool | None = None
+
+    async def candidate(registry, name):
+        backup = dict(frozen_failover.clients)[name] if frozen_failover is not None else _clients.get(name)
+        if backup is None:
+            backup = await asyncio.to_thread(registry.get_client, name)
+            _clients[name] = backup
+        if is_the_primary(client, _primary_name(client, model), backup, name):
+            return None
+        return backup
+
+    async def backup_ready() -> bool | None:
+        """One wait if eligible, zero if spent, None for ordinary provider retries."""
+        nonlocal shortened
+        from kazma_core.db.pg_helpers import store_errors
+
+        if shortened is not None:
+            return False if shortened else None
+        shortened = False
+        chain, _, registry = await _failover_route(frozen_failover, model)
+        for name in chain:
+            try:
+                backup = await candidate(registry, name)
+                if backup is None:
+                    continue
+                if isinstance(backup, LLMProvider):
+                    await backup._person_call(backup_name(backup, name))
+                shortened = True
+                return True
+            except (*store_errors(), LookupError, LLMError):
+                continue
+        return None
 
     for attempt in range(1, attempts + 1):
         if before_call is not None:
             await before_call()
         try:
             await _maybe_inject(gate)
-            response = await client.chat(
-                messages,
-                tools=tools if tools else None,
-                model=model,
-                **_kwargs_for(client, chat_kwargs),
-            )
+            token = _rate_backup.set(backup_ready)
+            try:
+                response = await client.chat(
+                    messages,
+                    tools=tools if tools else None,
+                    model=model,
+                    **_kwargs_for(client, chat_kwargs),
+                )
+            finally:
+                _rate_backup.reset(token)
             usage = getattr(response, "usage", {}) or {}
             await _record(
                 thread_id=thread_id,
@@ -319,6 +372,8 @@ async def resilient_chat(
             last_exc = exc
         except LLMError as exc:
             last_exc = exc
+            if shortened and exc.kind == "rate_limit_exhausted":
+                break
             if is_content_refused(exc):
                 break  # another vendor's backup may answer, this one never will
             if not getattr(exc, "transient", False):
@@ -341,43 +396,18 @@ async def resilient_chat(
             )
             await asyncio.sleep(wait)
 
-    # ── Failover chain (opt-in via agent.nonstop.failover) ────────────
-    refused = last_exc is not None and is_content_refused(last_exc)
-    try:
-        from kazma_core.agent.nonstop import get_nonstop_config
-
-        ns = await asyncio.to_thread(get_nonstop_config) if frozen_failover is None else None
-    except Exception:
-        ns = None
-    chain, cooldown_seconds = _backups(ns, frozen_failover)
-    if chain:
-        try:
-            from kazma_core.model_registry import get_model_registry
-
-            registry = get_model_registry() if frozen_failover is None else None
-        except Exception:
-            registry = None
-        if registry is not None:
-            _follow(registry)
-        if registry is not None or frozen_failover is not None:
-            now = time.monotonic()
+    async def try_backups():
+        refused = last_exc is not None and is_content_refused(last_exc)
+        chain, cooldown_seconds, registry = await _failover_route(frozen_failover, model)
+        if chain:
             for fb_model in chain:
-                if not fb_model or fb_model == model:
-                    continue
-                cooled_until = _cooldowns.get(fb_model, 0.0)
-                if now < cooled_until:
-                    continue
                 if before_call is not None:
                     await before_call()
+                now = time.monotonic()
                 try:
-                    fb_client = dict(frozen_failover.clients)[fb_model] if frozen_failover is not None else _clients.get(fb_model)
-                    if fb_client is None:
-                        fb_client = registry.get_client(fb_model)
-                        _clients[fb_model] = fb_client
-                    if refused and not other_vendor(client, fb_client):
-                        continue  # the same filter would refuse it again
-                    if is_the_primary(client, _primary_name(client, model), fb_client, fb_model):
-                        continue  # it is the model that just failed
+                    fb_client = await candidate(registry, fb_model)
+                    if fb_client is None or (refused and not other_vendor(client, fb_client)):
+                        continue
                     logger.warning(
                         "[%s] primary model %s — failover to '%s'",
                         label or "resilient-chat",
@@ -425,6 +455,10 @@ async def resilient_chat(
                         error_for_log(fb_exc),
                         cooldown_seconds,
                     )
+
+    backup = await try_backups()
+    if backup is not None:
+        return backup
 
     await _record(
         thread_id=thread_id,
