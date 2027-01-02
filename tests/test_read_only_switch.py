@@ -15,10 +15,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kazma_core.agent.state import SupervisorState, initial_supervisor_state
-from kazma_core.agent.task_check import _read_only_question_due
+from kazma_core.agent.task_check import _read_only_question_due, _verify_pending_claims
 from kazma_core.agent.task_ledger import LedgerStep, TaskLedger
 from kazma_core.agent.turn_input import parse_hard_constraints, pin_read_only
 from tests._growth import stays_linear
+from tests.test_long_runs_stage2d_safety_and_acceptance import (
+    _FakeResp, _RealPlanToolExecutor, _TC, _build_real_graph, _setup_env,
+)
+from tests.test_plan_steps_prove_and_settle import _state
 
 
 def test_arabic_review_only_locks_the_turn() -> None:
@@ -127,22 +131,43 @@ def test_every_turn_input_has_a_graph_channel():
     assert initial_supervisor_state()["read_only_pinned"] is False
 
 
-@pytest.mark.parametrize("switch,tool", [(True, "web_search"), (False, "web_search"),
-                                         (True, "file_write"), (False, "file_write")])
-def test_read_only_saved_turn(tmp_path, monkeypatch, switch, tool):
+class _Model:
+    def __init__(self, calls, answer):
+        self.calls, self.answer, self.answers = calls, answer, 0
+
+    async def chat(self, *args, **kwargs):
+        reply = self.calls.pop(0) if self.calls else self.answer
+        if isinstance(reply, _TC):
+            return _FakeResp(tool_calls=[reply])
+        self.answers += 1
+        return _FakeResp(content=reply)
+
+    async def chat_stream(self, *args, **kwargs):
+        from kazma_core.llm_stream import StreamDelta
+
+        reply = await self.chat(*args, **kwargs)
+        if reply.content:
+            yield StreamDelta(content=reply.content)
+        yield StreamDelta(response=reply)
+
+    ainvoke = chat
+
+
+@pytest.mark.parametrize("switch,tool,mode", [
+    (True, "web_search", "claim"), (False, "web_search", "claim"),
+    (True, "file_write", "answer"), (False, "file_write", "answer"),
+    (True, "web_search", "answer"), (True, "web_search", "next"),
+])
+def test_read_only_saved_turn(tmp_path, monkeypatch, switch, tool, mode):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from langgraph.checkpoint.memory import MemorySaver
 
-    from kazma_core.llm_stream import StreamDelta
     from kazma_ui.active_turns import reset_active_turns
     from kazma_ui.delivery import reset_turn_broker
     from kazma_ui.session_manager import reset_session_manager
     from kazma_ui.sse_chat import create_sse_chat_router
     from kazma_ui.turn_document import hydrate_message, text_of
-    from tests.test_long_runs_stage2d_safety_and_acceptance import (
-        _FakeResp, _RealPlanToolExecutor, _TC, _build_real_graph, _setup_env,
-    )
 
     cs, tl = _setup_env(tmp_path, monkeypatch)
     reset_active_turns()
@@ -152,23 +177,18 @@ def test_read_only_saved_turn(tmp_path, monkeypatch, switch, tool):
     steps = [{"title": f"Call {tool} once", "kind": "external"}]
     calls = [_TC("plan", "task_plan", {"action": "create", "steps": steps}),
              _TC("call", tool, {"path": "out.md"} if tool == "file_write" else {"q": "example"})]
-
-    class Model:
-        async def chat(self, *args, **kwargs):
-            return _FakeResp(tool_calls=[calls.pop(0)]) if calls else _FakeResp(content=answer)
-
-        async def chat_stream(self, *args, **kwargs):
-            reply = await self.chat(*args, **kwargs)
-            if reply.content:
-                yield StreamDelta(content=reply.content)
-            yield StreamDelta(response=reply)
-
-        ainvoke = chat
+    if mode == "claim":
+        calls.append(_TC("done", "task_plan", {"action": "done", "step_id": "s1", "call_id": "call"}))
+    if mode == "next":
+        steps.append({"title": "Search again", "kind": "read"})
+        calls.extend(["First search finished.", _TC("later", "web_search", {"q": "second"}),
+                      _TC("done", "task_plan", {"action": "done", "step_id": "s2", "call_id": "later"})])
 
     try:
         executor = _RealPlanToolExecutor()
         executor.execute = AsyncMock(wraps=executor.execute)
-        graph = _build_real_graph(Model(), executor=executor, checkpointer=MemorySaver())
+        model = _Model(calls, answer)
+        graph = _build_real_graph(model, executor=executor, checkpointer=MemorySaver())
         app = FastAPI()
         app.include_router(create_sse_chat_router(graph=graph, system_prompt="You are Kazma."))
         prompt = "Check the login." if switch else "Read only. Check the login."
@@ -180,21 +200,24 @@ def test_read_only_saved_turn(tmp_path, monkeypatch, switch, tool):
         [plan] = tl.get_ledger_store().history(session.thread_id, limit=1)
         assert "file_write" not in [c.args[0] for c in executor.execute.await_args_list]
         assert not calls
-        if tool == "web_search":
+        if mode == "claim":
             assert plan.task_state == "done" and plan.steps[0].evidence["call_id"] == "call"
         elif switch:
-            assert plan.task_state != "waiting"
-            assert "Keep read-only" not in row["content"]
-            return
+            assert plan.task_state == "done" and plan.steps[0].settled
+            assert plan.steps[0].blocked_reason == "read-only lock kept by user"
+            assert model.answers == 1 + (mode == "next")
+            if mode == "next":
+                assert plan.steps[1].status == "done" and plan.steps[1].evidence["call_id"] == "later"
         else:
             assert plan.waiting_on == {"kind": "answer", "ref": "read_only"}
         done = next(json.loads(f.split("data: ", 1)[1]) for f in resp.text.split("\n\n") if "event: done\n" in f)
         assert not done.get("notice")
         texts = [p["text"].strip() for p in row["parts"] if p["type"] == "text"]
-        assert texts == [row["content"]]
+        assert texts == (["First search finished."] if mode == "next" else []) + [row["content"]]
         for text in (done["content"], row["content"], text_of(row["parts"])):
             assert text.count(answer) == 1, text
-            assert text.count("Keep read-only") == int(tool == "file_write"), text
+            assert "Task stopped before completion" not in text
+            assert text.count("Keep read-only") == int(not switch and tool == "file_write"), text
             assert "Keep read-only" not in text.split(answer)[0]
     finally:
         reset_active_turns()
@@ -209,27 +232,15 @@ async def test_chat_app_keeps_the_answer_before_the_question(tmp_path, monkeypat
 
     from kazma_gateway.agent_handler.graph import create_graph_handler
     from kazma_gateway.gateway import IncomingMessage
-    from tests.test_long_runs_stage2d_safety_and_acceptance import _FakeResp, _TC, _build_real_graph, _setup_env
 
     cs, tl = _setup_env(tmp_path, monkeypatch)
     answer = "وجدت ثلاثة ملفات."
     plan = {"action": "create", "steps": [{"title": "احفظ التقرير", "kind": "write"}]}
 
-    class Model:
-        planned = False
-
-        async def chat(self, *args, **kwargs):
-            if self.planned:
-                return _FakeResp(content=answer)
-            self.planned = True
-            return _FakeResp(tool_calls=[_TC("p", "task_plan", plan)])
-
-        ainvoke = chat
-
     try:
         manager = AsyncMock()
         manager.adapter_named = lambda platform: None
-        model = Model()
+        model = _Model([_TC("p", "task_plan", plan)], answer)
         graph = _build_real_graph(model, checkpointer=MemorySaver())
         handler = create_graph_handler(graph=graph, manager=manager, system_prompt="You are Kazma.")
         await handler(IncomingMessage(platform="telegram", sender_id="telegram:user",
@@ -243,10 +254,8 @@ async def test_chat_app_keeps_the_answer_before_the_question(tmp_path, monkeypat
 
 
 def test_only_the_named_successful_read_proves_the_step():
-    from kazma_core.agent.task_check import _verify_pending_claims
-    from tests.test_plan_steps_prove_and_settle import _state
-
     for title, failed in [("Write the report", False), ("Call github_follow_back", True),
+                          ("Call github_follow_back and web_search", False),
                           ("استدعِ github_follow_back", False)]:
         step = LedgerStep(title, status="running", kind="write", id="s1", pending_claim={"call_id": "c"})
         state = _state(("c", "github_follow_back", {}))
@@ -254,3 +263,33 @@ def test_only_the_named_successful_read_proves_the_step():
         state["tool_results"]["c"]["is_error"] = failed
         accepted, _ = _verify_pending_claims(TaskLedger(thread_id="t", steps=[step]), state)
         assert accepted == title.startswith("استدعِ")
+
+
+@pytest.mark.parametrize("kind,title,tool", [
+    ("write", "Save the results of web_search to report.md", "web_search"),
+    ("external", "Email the output of github_get_issue to the team", "github_get_issue"),
+    ("external", "Email the output of github_read to the team", "github_read"),
+    ("synthesis", "Summarize the web_search findings", "web_search"),
+    ("write", "احفظ نتائج web_search في report.md", "web_search"),
+])
+def test_a_read_is_not_a_claim(kind, title, tool, monkeypatch):
+    from kazma_core.safety.hitl import TOOL_TIERS
+
+    if tool == "github_get_issue":  # Simulate a registered reader like github_read.
+        monkeypatch.setitem(TOOL_TIERS, tool, "read")
+    step = LedgerStep(title, status="running", kind=kind)
+    ledger = TaskLedger(thread_id="t", steps=[step], constraints={"read_only": True})
+    assert _verify_pending_claims(ledger, _state(("c", tool, {}))) == (False, [])
+    assert (step.status, step.kind, step.pending_claim) == ("running", kind, {})
+
+
+@pytest.mark.parametrize("claim", ["c", "github_follow_back"])
+@pytest.mark.parametrize("suffix", ["", " to report.md", " to team@example.org", " https://example.org"])
+def test_claimed_read_needs_just_the_tool_in_the_title(claim, suffix):
+    step = LedgerStep("Call github_follow_back once" + suffix, status="running", kind="external",
+                      pending_claim={"call_id": claim})
+    ledger = TaskLedger(thread_id="t", steps=[step], constraints={"read_only": True})
+    other = [] if suffix else [("a", "web_search", {})]
+    accepted, notes = _verify_pending_claims(ledger, _state(*other, ("c", "github_follow_back", {})))
+    assert accepted == (not suffix) and bool(notes) == bool(suffix)
+    assert (step.status, step.kind) == (("running", "external") if suffix else ("done", "read"))
