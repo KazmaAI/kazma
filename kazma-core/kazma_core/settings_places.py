@@ -44,15 +44,18 @@ def remembered(name: str) -> str:
         raise VaultUnreadable from exc
 
 
-def built_in(row: Mapping[str, Any], place: str) -> bool:
-    """Only fixed endpoints for this name. An account, project or region is part of the address."""
+def own_places(row: Mapping[str, Any]) -> frozenset[str]:
+    """The fixed endpoints of this name. An account, project or region is part of the address."""
     from kazma_core.provider_endpoints import ENDPOINTS
     from kazma_core.providers import PROVIDER_PRESETS
 
     name = str(row.get("name") or "").strip().lower()
     urls = ["", *(url for _, url in ENDPOINTS.get(name, ()) if "{" not in url)]
-    return name in PROVIDER_PRESETS and any(
-        entry_place("providers.list", {"name": name, "base_url": url}) == place for url in urls)
+    return frozenset(entry_place("providers.list", {"name": name, "base_url": url}) for url in urls if name in PROVIDER_PRESETS)
+
+
+def built_in(row: Mapping[str, Any], place: str) -> bool:
+    return place in own_places(row)
 
 
 def at_its_mail_service(account: Mapping[str, Any]) -> bool:

@@ -168,6 +168,8 @@ ECHOES = {
 NOT_ECHOED = {
     ("kazma-core/kazma_core/config_store.py", "move_plaintext_secrets"):
         "moves secrets into the vault; shows nothing",
+    ("kazma-core/kazma_core/security/key_places.py", "note_at_start"):
+        "remembers a digest of each key's address in the vault; shows nothing",
     ("kazma-core/kazma_core/config_store.py", "export_yaml"):
         "the whole install's copy for a migration bundle and the local settings snapshot "
         "file; never shown to a person",

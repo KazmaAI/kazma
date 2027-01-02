@@ -121,6 +121,19 @@ def test_a_model_profile_has_its_address(store):
     assert store.vault.place_of("cfg:models.saved.fast.api_key") == entry_place("models.saved.fast", profile)
 
 
+@pytest.mark.parametrize(("key", "value", "name", "place"), [
+    ("mcp.servers", [{**DOCS, "headers": {"Authorization": "made-up-key"}}], "mcp.servers.docs.headers.Authorization", key_places.entry_place("mcp.servers", DOCS)),
+    ("providers.list", [_provider()], "providers.list.work.api_key", _place()),
+    ("proxy.password", "made-up", "proxy.password", ""),
+])
+def test_a_spaces_own_key_has_its_address_too(store, key, value, name, place):
+    store.set("tenant.space1.proxy.host", "proxy.example")
+    store.set(f"tenant.space1.{key}", value)
+    found = store.vault.place_of(f"cfg:tenant.space1.{name}")
+    assert found and (found == place or not place and found != key_places.group_place(key_places.group_of(key)[0], store.get))
+    assert store.vault.place_of(f"cfg:{name}") == ""  # the owner's key of that name has none
+
+
 def test_what_a_file_brings_is_not_written_down(store):
     _save(store, _provider())
     moved = {**store._stored_raw("providers.list")[0], "base_url": OTHER}
@@ -141,6 +154,44 @@ def test_once_at_a_start_for_what_was_there_before(store):
     store.vault._conn.execute("DELETE FROM vault_meta WHERE key LIKE 'place:%'")
     key_places.note_at_start(store)
     assert store.vault.place_of("cfg:proxy.password") == ""
+
+
+def test_at_a_start_a_spaces_older_keys_get_their_address_too(store, monkeypatch):
+    profile = {"provider": "openai", "model": "fast", "base_url": RELAY}
+    for space in ("", "tenant.default.", "tenant.space1."):
+        store.set(f"{space}providers.list", [_provider()], category="providers")
+        store.set(f"{space}models.saved.fast", {**profile, "api_key": "made-up-key"}, category="models")
+        store.set(f"{space}proxy.password", "made-up")
+    notes = dict(store.vault._conn.execute("SELECT key, value FROM vault_meta WHERE key LIKE 'place:%'"))
+    assert len(notes) == 9 and {_place(), entry_place("models.saved.fast", profile)} < set(notes.values())
+    store.vault._conn.execute("DELETE FROM vault_meta WHERE key LIKE 'place:%'")
+    with monkeypatch.context() as away:
+        away.setattr(store, "get_all", lambda: {})
+        key_places.note_at_start(store)  # the settings can't be read now: the next start does it
+    with monkeypatch.context() as half:
+        half.setattr(store, "_stored_raw", lambda _key: None)  # one reading decides, not a second one that may fail
+        key_places.note_at_start(store)
+    assert dict(store.vault._conn.execute("SELECT key, value FROM vault_meta WHERE key LIKE 'place:%'")) == notes
+
+
+def test_a_key_that_moves_into_the_vault_at_a_later_start_gets_its_address(store, monkeypatch):
+    _save(store, _provider())
+    store.vault._conn.execute("DELETE FROM vault_meta WHERE key LIKE 'place:%'")
+    assert store.vault._conn.execute("UPDATE secrets SET name = 'not yet' WHERE name = ?", (PROVIDER,)).rowcount == 1
+    with monkeypatch.context() as before:
+        before.setattr(store, "get_all", lambda: {"providers": {"providers.list": [_provider()]}})  # its key is plain text still
+        key_places.note_at_start(store)
+    store.vault._conn.execute("UPDATE secrets SET name = ? WHERE name = 'not yet'", (PROVIDER,))
+    key_places.note_at_start(store)
+    assert store.vault.place_of(PROVIDER) == _place()
+
+
+def test_a_vault_that_an_earlier_kazma_went_through_is_gone_through_once_more(store):
+    store.set("tenant.space1.providers.list", [_provider()], category="providers")
+    store.vault._conn.execute("DELETE FROM vault_meta WHERE key LIKE 'place:%'")
+    store.vault._conn.execute("INSERT INTO vault_meta (key, value) VALUES ('places_noted', '2027-01-02')")
+    key_places.note_at_start(store)
+    assert store.vault.place_of("cfg:tenant.space1.providers.list.work.api_key") == _place()
 
 
 def test_it_is_a_digest_and_travels_with_the_vault(store, tmp_path):

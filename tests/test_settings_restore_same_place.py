@@ -16,6 +16,7 @@ from kazma_core.mcp_servers_store import upsert_mcp_server
 from kazma_core.model_registry import ModelRegistry, initialize_model_registry
 from kazma_core.model_registry_store import SEEDED_PRESETS
 from kazma_core.provider_endpoints import ENDPOINTS
+from kazma_core.providers import get_base_url
 from kazma_core.voice.stt_keys import save_choice, saved_key
 from tests.test_key_places import store  # noqa: F401 -- a settings store with a vault
 from tests.test_secret_kept_with_its_row import vault  # noqa: F401
@@ -410,6 +411,74 @@ def test_a_key_is_never_put_beside_another_address(store, address, secret):  # n
         assert store.get(address) == there and not store.get(secret)
     sr.restore(text, store, yes=[address, secret], expect=plan["waiting_digest"])
     assert store.get(address) == here and store.get(secret) == "made-up"
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_key_typed_for_another_address_does_not_go_to_the_providers_own(store, lost):  # noqa: F811
+    key = "vault://cfg:providers.list.deepseek.api_key"
+    ModelRegistry(store).upsert_provider({"name": "deepseek", "api_key": "made-up", "base_url": HERE, "enabled": True})
+    assert _rows(store)["deepseek"]["api_key"] == key
+    if lost:
+        _lose_the_settings(store)
+    own = {"name": "deepseek", "base_url": get_base_url("deepseek"), "api_key": key, "enabled": True}
+    plan = _restore(store, {"providers.list": [own]})
+    row = _rows(store).get("deepseek", {})
+    assert "providers.list:deepseek" in plan["refused"] and (row.get("api_key"), row.get("base_url")) == ((None, None) if lost else (key, HERE))
+
+
+def test_a_secret_header_typed_for_another_address_is_asked_again(store):  # noqa: F811
+    registry, own = ModelRegistry(store), {"name": "deepseek", "base_url": get_base_url("deepseek"), "enabled": True}
+    registry.upsert_provider({**own, "base_url": HERE, "secret_headers": {"X-Key": "made-up"}})
+    there = _rows(store)["deepseek"]["secret_headers"]
+    _lose_the_settings(store)
+    plan = _restore(store, {"providers.list": [{**own, "secret_headers": there}]})
+    assert plan["keys_to_reenter"] == ["providers.list:deepseek.secret_headers.X-Key"] and not plan["refused"]
+    assert not _rows(store)["deepseek"].get("secret_headers", {}).get("X-Key")
+
+
+def test_the_chats_key_stays_with_the_address_it_was_typed_for(store):  # noqa: F811
+    store.set("llm.base_url", HERE)
+    store.set("llm.api_key", "made-up")
+    text, key = sr.backup_text(store), store._stored_raw("llm.api_key")
+    plan = _restore(store, {"llm.base_url": "", "llm.api_key": key})
+    assert "llm.base_url" in plan["refused"] and store.get("llm.base_url") == HERE
+    _lose_the_settings(store)
+    assert not restore(text, store)["plan"]["refused"] and store.get("llm.api_key") == "made-up"
+    sr.undo(store)
+    assert store.get("llm.base_url") == HERE or not store.get("llm.api_key")
+
+
+AMAZON = {"name": "bedrock", "region": "eu-west-1", "aws_access_key_id": "made-up-id", "aws_secret_access_key": "made-up"}
+
+
+@pytest.mark.parametrize("change", [{}, {"preset": "   "}, {"region": "us-east-1"}])
+@pytest.mark.parametrize("held", [True, False])
+def test_an_amazon_provider_is_added_by_hand(store, change, held):  # noqa: F811
+    ModelRegistry(store).upsert_provider({**AMAZON, "enabled": True})
+    row = {**_rows(store)["bedrock"], **change}
+    _lose_the_settings(store)
+    for name in () if held else ("aws_access_key_id", "aws_secret_access_key"):
+        store.vault.delete(f"cfg:providers.list.bedrock.{name}")
+    plan = _restore(store, {"providers.list": [row]})
+    assert "providers.list:bedrock" in plan["refused"] and not plan["messages"] and "bedrock" not in _rows(store)
+
+
+def test_a_provider_whose_key_is_gone_may_move_to_a_server_of_this_pc(store):  # noqa: F811
+    ModelRegistry(store).upsert_provider({"name": "work", "base_url": HERE, "api_key": "made-up", "enabled": True})
+    row = {**_rows(store)["work"], "base_url": "http://127.0.0.1:1234/v1", "api_key": ""}
+    assert "providers.list:work" in _restore(store, {"providers.list": [row]})["refused"]
+    _lose_the_settings(store)
+    store.vault.delete("cfg:providers.list.work.api_key")
+    assert not _restore(store, {"providers.list": [row]})["refused"] and _rows(store)["work"]["base_url"] == row["base_url"]
+
+
+def test_a_google_project_comes_back_when_one_of_its_keys_is_gone(store):  # noqa: F811
+    ModelRegistry(store).upsert_provider({"name": "google", "project_id": "my-project-1", "api_key": "made-up", "enabled": True})
+    text = sr.backup_text(store)
+    _lose_the_settings(store)
+    store.vault.delete("cfg:providers.list.google.api_key")
+    plan = restore(text, store)["plan"]
+    assert not plan["refused"] and plan["keys_to_reenter"] and "google" in _rows(store)
 
 
 def test_undo_holds_only_the_pointer_and_a_failed_batch_keeps_no_key(store, monkeypatch):  # noqa: F811
