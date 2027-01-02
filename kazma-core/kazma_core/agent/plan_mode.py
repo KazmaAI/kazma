@@ -20,6 +20,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from kazma_core.documents.arabic import fold_for_search
+
 logger = logging.getLogger(__name__)
 
 PLAN_MODE_MARKER = "[KAZMA_PLAN_MODE]"
@@ -35,6 +37,10 @@ _EXECUTE = frozenset({"go", "execute", "approve", "run", "apply"})
 _OFF = frozenset({"off", "disable", "0"})
 _ON = frozenset({"on", "enable", "1"})
 _STATUS = frozenset({"status", "?", "info", "help", ""})
+_AR_COMMANDS = {
+    "ايقاف": "off", "اوقف": "off", "طفي": "off", "تشغيل": "on", "شغل": "on",
+    "نفذ": "go", "تنفيذ": "go", "الحاله": "status", "حاله": "status", "مساعده": "help",
+}
 
 # The two languages' lists mirror each other (roadmap theme 6, 2026-11):
 # "موافق" approved a plan while "approved" did not, and "proceed" did while
@@ -43,11 +49,16 @@ _APPROVE_RE = re.compile(
     r"(?is)^\s*(?:/"
     r"?plan\s+(?:go|execute|approve|run)|"
     r"proceed|continue|go\s*ahead|do\s+it|approved|agreed|"
-    r"approve(?:\s+the\s+plan)?|execute(?:\s+the\s+plan)?|"
-    r"يلا|نفّذ|نفذ|نفّذ الخطة|نفذ الخطة|موافق|كمّل|كمل|اكمل|أكمل|تابع|"
+    r"approve(?:\s+the\s+plan)?|execute(?:\s+the\s+plan)?"
     # The spaces around the mark read once ("\s*[.!]?\s*$" read a run twice:
     # quadratic on "/plan go" + tabs, step 4's third review).
-    r"سوّها|سوها|سويها|اعتمد(?:\s+الخطة)?)\s*+(?:[.!]\s*+)?$"
+    r")\s*+(?:[.!]\s*+)?$"
+)
+_AR_APPROVE_RE = re.compile(
+    r"(?:يلا|موافق(?:ه|ين|ون)?|"
+    r"(?:يلا )?(?:(?:نفذ|اعتمد)(?:ي|وا?|ا|ن)? (?:الخطه|خطتك)|"
+    r"(?:نفذ|ا?كمل|تابع|اعتمد)(?:ي|وا?|ا|ن)?(?:ها?)?|سو[يو]?ها?))"
+    r"(?: ?[.!])?"
 )
 
 PLAN_MODE_NOTE = (
@@ -193,7 +204,7 @@ def is_plan_approve_reply(text: str | None) -> bool:
     t = (text or "").strip()
     if not t or len(t.split()) > 8:
         return False
-    return bool(_APPROVE_RE.search(t))
+    return bool(_APPROVE_RE.search(t) or _AR_APPROVE_RE.fullmatch(fold_for_search(t)))
 
 
 def apply_plan_mode_constraints(hard_constraints: list[str] | None) -> list[str]:
@@ -290,12 +301,21 @@ def apply_plan_command(
 
     parts = (text or "").strip().split(None, 2)
     sub = parts[1].lower() if len(parts) > 1 else ""
+    # Read just the command word. Keep a task such as "تشغيل الاختبارات" intact.
+    if re.search(r"[\u0600-\u06ff]", sub) and not re.search("[a-z]", sub):
+        parts[1] = fold_for_search(sub)
+        if len(parts) == 2 or parts[1] == "1":
+            sub = _AR_COMMANDS.get(parts[1], parts[1])
     if parts[0].startswith("/"):
         word, extra = command_ending(parts, 1)
         # "go.mod", "0.9" and "run/debug" are longer words that begin a task.
         longer = any(c.isalnum() for c in parts[1][len(word):]) if len(parts) > 1 else False
-        if word.lower() in _OFF | _EXECUTE and not longer:
-            sub = word.lower()
+        control = _AR_COMMANDS.get(word, word.lower())
+        # Words such as "اوقف" also begin everyday Arabic tasks. Only these endings still speak of the plan.
+        if word in _AR_COMMANDS and len(parts) > 2:
+            longer = fold_for_search(parts[2]).strip(" .!؟?") not in ("الان", "الحين", "الخطه")
+        if control in _OFF | _EXECUTE and not longer:
+            sub = control
             if extra:
                 return PlanCommandResult(
                     handled=True, action="refused", plan_active=is_plan_mode(thread_id),
