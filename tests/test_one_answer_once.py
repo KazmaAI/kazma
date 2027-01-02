@@ -139,11 +139,15 @@ def test_standstill(web, title, cut, last):
 
 
 async def test_a_scheduled_run_waits_for_nobody(runtime):
-    model = _Model([_plan("Save report.md", "write")], "Draft ready. Shall I write it now?")
+    model, seen = _Model([_plan("Save report.md", "write")], "Draft ready. Shall I write it now?\n"), []
+    chat = model.chat
+    model.chat = lambda *args, **kwargs: seen.append((args, kwargs)) or chat(*args, **kwargs)
     graph = _build_real_graph(model, checkpointer=MemorySaver())
     state = initial_supervisor_state(thread_id="cron-1")
     state.update(messages=[dict(role="user", content="Prepare the report")], scheduled_occurrence="cron-1:1")
-    await graph.ainvoke(state, {"configurable": {"thread_id": "cron-1"}})
+    done = await graph.ainvoke(state, {"configurable": {"thread_id": "cron-1"}})
+    assert "Open step: s1" in str(seen) and "action='block'" not in str(seen)
+    assert sum("Draft ready." in str(m.get("content")) for m in done["messages"]) == 1
     [plan] = runtime.get_ledger_store().history("cron-1", limit=1)
     assert plan.stop_reason == "no_progress" and not plan.waits_for_information
 
@@ -180,7 +184,7 @@ def test_what_ends_with_a_question():
     from kazma_core.agent.task_check import _ends_with_question as asks
 
     assert all(asks(t) for t in ("Save it as PDF or Word? 😊", "**Shall I write it?**", "أكتب الملف الآن؟", "(Ready?)\n"))
-    assert not any(asks(t) for t in ("", "Two plus two? Four.", "The button says 'Save it?'", "كتب «هل أرسله؟»", "تم؟ نعم."))
+    assert not any(asks(t) for t in ("", "Two plus two? Four.", "The button says 'Save it?'", "كتب «هل أرسله؟»", "تم؟ نعم.", "It says ‘Save it?’"))
 
 
 @pytest.mark.parametrize("ask", ["Tell me the title.", "ما العنوان المطلوب؟"])

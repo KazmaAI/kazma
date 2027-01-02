@@ -94,7 +94,7 @@ def _latest_assistant_message(messages: list[dict[str, Any]]) -> str:
 
 def _ends_with_question(text: str) -> bool:
     """Its last sign counts, apart from a smiley or a bracket after it. A quoted question is no question."""
-    return next((c for c in reversed(str(text or "")) if c.isalnum() or c in "?؟\"'”»`"), "") in ("?", "؟")
+    return next((c for c in reversed(str(text or "")) if c.isalnum() or c in "?؟\"'”’»`"), "") in ("?", "؟")
 
 
 def _resolve_exit_cause(state: dict[str, Any], *, ignore_settings_cap: bool = False) -> str:
@@ -1180,7 +1180,8 @@ async def _progress(ledger: TaskLedger, state: SupervisorState, messages: list[d
     # A finished step's update is narration. The next step starts its own answer.
     if not await _save_ledger(ledger):
         return _gone_meanwhile(ledger)
-    return _nudge_open_step(ledger, messages, refusal_notes, "" if any_accepted else kept)
+    return _nudge_open_step(ledger, messages, refusal_notes, "" if any_accepted else kept,
+                            bool(state.get("scheduled_occurrence")))
 
 
 async def _route_without_task(
@@ -1234,8 +1235,9 @@ def _close_summary_with_answer(
 
 def _nudge_open_step(
     ledger: TaskLedger, messages: list[dict[str, Any]], refusal_notes: list[str], checked: str,
+    scheduled: bool,
 ) -> dict[str, Any]:
-    """Back to the supervisor, naming the open step (never stacking notes)."""
+    """Back to the supervisor, naming the open step (never stacking notes). A scheduled run has nobody to ask."""
     open_step = next((s for s in ledger.steps if s.status == "running"), None) or next(
         (s for s in ledger.steps if s.status == "pending"), None
     )
@@ -1246,8 +1248,9 @@ def _nudge_open_step(
     if open_step is not None:
         extra.append(
             f"Open step: {open_step.id} ({open_step.kind}) — {open_step.title}. "
-            "Continue executing this step and close it via task_plan(action='done', ...). Only if it can't go on without "
-            "the person's answer: task_plan(action='block', reason=what you need from them), then ask them once."
+            "Continue executing this step and close it via task_plan(action='done', ...)."
+            + ("" if scheduled else " Only if it can't go on without the person's answer: "
+               "task_plan(action='block', reason=what you need from them), then ask them once.")
         )
     note_text = (block + "\n" + "\n".join(extra)).strip() if block else ("[KAZMA:TASK-LEDGER]\n" + "\n".join(extra))
     return _back_to_supervisor(

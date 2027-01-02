@@ -333,7 +333,7 @@ def _finish_checked_answer(messages: list[dict[str, Any]], first: str, thread_id
     from kazma_core.agent.task_check import answer_addition
     from kazma_core.llm_stream import emit_token_delta
     for i, m in enumerate(reversed(running_turn(messages[:-1])), 2):
-        if m.get("role") == "assistant" and not m.get("tool_calls") and m.get("content") == first:
+        if m.get("role") == "assistant" and not m.get("tool_calls") and str(m.get("content") or "").strip() == first.strip():
             del messages[-i]
             break
     first, last = first.strip(), str(messages[-1].get("content") or "").strip()
