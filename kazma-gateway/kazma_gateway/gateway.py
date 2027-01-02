@@ -46,13 +46,15 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from kazma_core.background import spawn_background
 from kazma_core.observability.log_words import error_for_log
 from kazma_core.tools.send_message import SendResult
+from kazma_gateway.chat_outbox import HOLD_LATER_S
 
 if TYPE_CHECKING:
     from kazma_gateway.receive_log import ReceiveLog
@@ -809,8 +811,9 @@ class GatewayManager:
         self._outbox: Any = None
         self._outbox_task: asyncio.Task[None] | None = None
         self._outbox_workers: dict[str, asyncio.Task[None]] = {}
-        self._outbox_slots = asyncio.Semaphore(4)
-        self._outbox_lock = asyncio.Lock()
+        self._outbox_claimed = 0
+        self._outbox_lock = asyncio.Condition()
+        self._admissions: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def set_outbox(self, outbox: Any) -> None:
         """Keep every durable reply in *outbox* and try it again until the
@@ -1072,24 +1075,6 @@ class GatewayManager:
 
         platform = outbound.target_id.split(":", 1)[0]
         outbound = _with_its_person(outbound)
-        left = await _person_left(outbound)
-        if _links_unknown() or left is None:
-            # Not yet known whether this chat is still linked, or its person
-            # still in the space: kept for the outbox's next pass (a durable
-            # reply), never sent on a guess.
-            if self._outbox is not None and self._keeps(outbound):
-                try:
-                    row = await asyncio.to_thread(self._outbox.begin, outbound, pending=True)
-                    if row is None:
-                        logger.warning("[Gateway] could not keep a reply waiting for its link")
-                except (sqlite3.Error, OSError) as exc:
-                    logger.warning("[Gateway] the chat outbox could not keep a reply: %s", exc)
-            logger.info("[Gateway] a %s reply waits: %s", platform,
-                        "its person's place cannot be read" if left is None
-                        else "the chat-app links are not read yet")
-            return SendResult.refused(_waiting_for(left))
-        if left or dropped_for_its_person(outbound.target_id):
-            return SendResult.refused("the chat is no longer linked")
         # No chat app shows a markdown table: rows as lines (chat_tables).
         if outbound.text and "|" in outbound.text and not (outbound.context_metadata or {}).get(DRAWN_KEY):
             from kazma_gateway.chat_tables import tables_to_lines
@@ -1105,18 +1090,48 @@ class GatewayManager:
             return SendResult.refused(f"no {platform} adapter")
 
         outbox = self._outbox if self._keeps(outbound) else None
-        row_id = None
-        if outbox is not None:
-            try:
-                if await asyncio.to_thread(outbox.take_notice, outbound.target_id):
-                    outbound = dataclasses.replace(outbound, text=_earlier_reply_notice(outbound.text))
-                row_id = await asyncio.to_thread(outbox.begin, outbound)
-            except (sqlite3.Error, OSError) as exc:
-                logger.warning("[Gateway] the chat outbox could not keep a reply (sent once): %s", exc)
-        result = await self._attempt(adapter, outbound)
-        if row_id is not None:
-            await self._settle(row_id, result, platform)
-        return result
+        target = outbound.target_id
+        # Take a FIFO place before the first off-loop check. Never hold it over a send.
+        async with self._admissions.setdefault(target, asyncio.Lock()) if outbox else nullcontext():
+            left = await _person_left(outbound)
+            waiting = _links_unknown() or left is None
+            if not waiting and (left or dropped_for_its_person(target)):
+                return SendResult.refused("the chat is no longer linked")
+            row_id = None
+            if outbox is not None:
+                try:
+                    if outbound.reply_id and (prior := await asyncio.to_thread(
+                            outbox.receipt, outbound.reply_id, outbound.text)):
+                        if prior.outcome != "sent":
+                            return prior
+                        outbound = dataclasses.replace(outbound, reply_id="")
+                    if not waiting and await asyncio.to_thread(outbox.take_notice, target):
+                        outbound = dataclasses.replace(outbound, text=_earlier_reply_notice(outbound.text))
+                    row_id = await asyncio.to_thread(outbox.begin, outbound, pending=True)
+                except (sqlite3.Error, OSError) as exc:
+                    logger.warning("[Gateway] the chat outbox could not keep a reply: %s", exc)
+                    if outbound.reply_id:
+                        return SendResult.uncertain(outbound.text)
+            if waiting:
+                return SendResult.refused(_waiting_for(left))
+        if row_id is None:
+            from kazma_gateway.adapters.markup import closed_card_reason
+
+            if reason := await closed_card_reason(outbound):
+                return SendResult.refused(f"approval: {reason}")
+            return await self._attempt(adapter, outbound)
+        # Continue past full batches without trying an old refusal twice in this pass.
+        tried: list[str] = []
+        try:
+            while not self._shutdown.is_set():
+                before = len(tried)
+                await self._drain_outbox_once(target=target, through=row_id, tried=tried)
+                if len(tried) == before or row_id in tried:
+                    break
+            return await asyncio.to_thread(outbox.receipt, row_id, outbound.text) or SendResult.uncertain(outbound.text)
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning("[Gateway] could not confirm a kept reply: %s", exc)
+            return SendResult.uncertain(outbound.text)
 
     @staticmethod
     def _keeps(outbound: OutboundMessage) -> bool:
@@ -1151,14 +1166,14 @@ class GatewayManager:
             await self.metrics.record_error()
         return result
 
-    async def _settle(self, row_id: str, result: SendResult, platform: str) -> None:
+    async def _settle(self, row_id: str, result: SendResult, platform: str) -> str:
         """Record a try in the outbox, and say a reply that ran out of time."""
         error = "" if result.outcome == "sent" else str(result)
         try:
             state = await asyncio.to_thread(self._outbox.finish, row_id, result, None, error)
         except (sqlite3.Error, OSError) as exc:
             logger.warning("[Gateway] the chat outbox could not record a send: %s", exc)
-            return
+            return result.outcome
         if state == "pending":
             logger.info("[Gateway] a %s reply was not taken; it is tried again shortly", platform)
         elif state in ("unknown", "partial"):
@@ -1166,22 +1181,22 @@ class GatewayManager:
                            "the next reply says so", platform, result.outcome)
         elif state == "undeliverable":
             await _alert_undeliverable(platform, error)
+        return state
 
-    async def _drain_outbox_once(self, *, wait: bool = True) -> int:
+    async def _drain_outbox_once(self, *, wait: bool = True, target: str = "", through: str = "",
+                                 tried: list[str] | None = None) -> int:
         """Schedule a batch. The poller stays free to pick up newly due chats."""
         outbox = self._outbox
         if outbox is None:
             return 0
 
-        async def retry(row_id: str, outbound: OutboundMessage, first_tried: float) -> None:
+        async def retry(row_id: str, outbound: OutboundMessage, first_tried: float) -> str | None:
             from kazma_gateway.adapters.markup import closed_card_reason
 
             platform = outbound.target_id.split(":", 1)[0]
             left = await _person_left(outbound)
             if _links_unknown() or left is None:
-                await asyncio.to_thread(outbox.finish, row_id, "not_sent", None,
-                                        _waiting_for(left))
-                return
+                return await asyncio.to_thread(outbox.finish, row_id, "not_sent", None, _waiting_for(left))
             if left or dropped_for_its_person(outbound.target_id):
                 # Waiting for a chat whose person was unlinked, deleted or
                 # disabled since (S3-07), or whose work's person may no
@@ -1193,45 +1208,59 @@ class GatewayManager:
                 return
             adapter = self.adapter_named(platform)
             if adapter is None:
-                await self._settle(row_id, SendResult.refused(f"no {platform} adapter"), platform)
-                return
+                return await self._settle(row_id, SendResult.refused(f"no {platform} adapter"), platform)
             if time.time() - first_tried > _LATE_AFTER_S:
                 outbound = dataclasses.replace(outbound, text=_late_reply_notice(outbound.text))
             if not await asyncio.to_thread(outbox.start_attempt, row_id):
                 return
             result = await self._attempt(adapter, outbound)
-            await self._settle(row_id, result, platform)
+            return await self._settle(row_id, result, platform)
 
         async def deliver(batch: list) -> None:
             complete = False
             try:
-                async with self._outbox_slots:
-                    for item in batch:
-                        if self._shutdown.is_set():
-                            return
-                        await retry(*item)
-                    complete = True
+                for item in batch:
+                    if self._shutdown.is_set():
+                        return
+                    state = await retry(*item)
+                    if state in ("pending", "not_sent") and time.time() - item[2] < HOLD_LATER_S:
+                        return
+                complete = True
+                if tried is not None:
+                    tried.extend(item[0] for item in batch)
             except (sqlite3.Error, OSError) as exc:
                 logger.warning("[Gateway] chat retry interrupted: %s", type(exc).__name__)
             finally:
-                if not complete:
-                    await asyncio.to_thread(outbox.release_reserved, [item[0] for item in batch])
+                try:
+                    if not complete:
+                        await asyncio.to_thread(outbox.release_reserved, [item[0] for item in batch])
+                finally:  # also when a stop comes meanwhile: this chat's next reply waits for it
+                    async with self._outbox_lock:
+                        workers.pop(batch[0][1].target_id)
+                        self._outbox_claimed -= 0 if through else len(batch)
+                        self._outbox_lock.notify_all()
 
         async with self._outbox_lock:
             workers = self._outbox_workers
-            busy = tuple(workers)
-            if len(busy) >= 20:
+            if through:
+                await self._outbox_lock.wait_for(lambda: target not in workers)
+            elif self._outbox_claimed >= 20:
                 return 0
-            options = {"busy": busy, "limit": 20 - len(busy)} if busy else {}
+            busy = tuple(workers)
+            options = {"busy": busy, "limit": 20 - self._outbox_claimed} if busy else {}
+            if through:
+                options = dict(busy=busy, through=through, tried=tuple(tried or ()))
             to_send, gave_up = await asyncio.to_thread(outbox.claim_due, **options)
+            self._outbox_claimed += 0 if through else len(to_send)
+            if tried is not None and not to_send:
+                tried.extend(row["id"] for row in gave_up)
             chats: dict[str, list] = {}
             for item in to_send:
                 chats.setdefault(item[1].target_id, []).append(item)
             tasks = []
-            for target, batch in chats.items():
+            for chat, batch in chats.items():
                 task = spawn_background(deliver(batch), name="gateway-chat-retry")
-                workers[target] = task
-                task.add_done_callback(lambda _, key=target: workers.pop(key))
+                workers[chat] = task
                 tasks.append(task)
         for row in gave_up:
             await _alert_undeliverable(row["platform"], row["error"])

@@ -13,8 +13,7 @@ from rich.console import Console
     ("running", False), ("paused", False), ("success", False),
 ])
 async def test_failed_dispatch(monkeypatch, status, failed):
-    monkeypatch.setattr(swarm.httpx, "AsyncClient", MagicMock())
-    monkeypatch.setattr(swarm, "shared_ssl_context", lambda: None)
+    monkeypatch.setattr(swarm, "server_client", MagicMock())
     monkeypatch.setattr(
         swarm,
         "_request",

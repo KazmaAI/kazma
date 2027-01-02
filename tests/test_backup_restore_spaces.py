@@ -362,7 +362,7 @@ def test_the_settings_file_holds_no_other_space_and_a_restore_writes_none(monkey
         older["settings"][f"tenant.{B}.connectors.x.handle"] = "erased-space-handle"
         plan = settings_restore.restore(json.dumps(older), store, dry_run=True)["plan"]
         assert plan["kept"]["other_spaces"] == 2
-        assert not any(key.startswith((f"tenant.{A}.", f"tenant.{B}.")) for key in plan["changed"])
+        assert not [key for key in [*plan["changed"], *(one["key"] for one in plan["waiting"])] if key.startswith((f"tenant.{A}.", f"tenant.{B}."))]
     finally:
         for key in (f"tenant.{A}.connectors.x.handle", f"tenant.{scope.OWNER_SPACE_ID}.connectors.x.handle",
                     "self_improvement.space_evolution"):
@@ -382,7 +382,7 @@ def test_control_the_settings_file_of_before_carries_another_space(monkeypatch) 
         older = {**json.loads(settings_restore.backup_text(store, "json"))}
         older["settings"][f"tenant.{B}.connectors.x.handle"] = "erased-space-handle"
         plan = settings_restore.restore(json.dumps(older), store, dry_run=True)["plan"]
-        assert f"tenant.{B}.connectors.x.handle" in plan["changed"]
+        assert f"tenant.{B}.connectors.x.handle" in [one["key"] for one in plan["waiting"]]
     finally:
         for key in (f"tenant.{A}.connectors.x.handle", f"tenant.{scope.OWNER_SPACE_ID}.connectors.x.handle",
                     "self_improvement.space_evolution"):

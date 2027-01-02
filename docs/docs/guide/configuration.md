@@ -50,7 +50,9 @@ flowchart LR
 - keys only by name, as references to this install's vault (`vault://cfg:providers.list.deepseek.api_key`), never the keys themselves. A key kept in plain text (no vault) and a password inside a URL are written as `****`;
 - nothing of Kazma's own state (approval grants, a chat's long-task record, boot stamps) and no credential (the sign-in secret, the password, signed-in browsers, the accounts and roles of the people who may sign in). With Spaces on, nothing of another person's space.
 
-**Restore settings backup…** (and **Import/Export → Import**, which can restore chosen sections) first shows what will change, and writes only after you confirm:
+**Restore settings backup…** (and **Import/Export → Import**, which can restore chosen sections) shows what will change. **Restore** applies preferences such as language, appearance, names, shortcuts and the time zone.
+
+For other settings, compare the current and proposed values. A new chat destination appears at the top. Tick what you want, choose **Restore the ticked settings** and confirm your choices. Secrets appear as stars. On a new computer, you can tick an entire group. Only accounts and keys relevant to the selected settings count for this choice.
 
 | What the backup holds | What a restore does |
 |---|---|
@@ -65,7 +67,7 @@ flowchart LR
 | A name this version of Kazma does not read | Never written; it is listed. |
 | A setting the backup does not name | Stays. A restore deletes nothing. |
 
-If your settings change between the preview and the confirmation, nothing is written and the preview is shown again. **Undo last restore** puts back what the last restore changed, except a setting changed again since and a key it brought back. Kazma then offers a restart, because providers, models and chat apps are read at start.
+If your settings change between the preview and the confirmation, nothing is written and the preview is shown again. **Undo last restore** puts back what both steps of the last restore changed, except a setting changed again since and a key it brought back. Kazma then offers a restart, because providers, models and chat apps are read at start.
 
 Older files restore too: the earlier backup (every row, nested) and Import/Export's earlier export (rows grouped by category). Their credentials and Kazma's own state are left out the same way.
 

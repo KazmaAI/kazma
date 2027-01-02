@@ -164,7 +164,10 @@ def test_memory_sharing_is_an_owner_setting(settings_client, monkeypatch):
     with pytest.raises(SettingRejected):
         validate_setting(key, "sometimes")
     assert is_protected_config_key(key) and _scope_of_key(key) == INSTALL and classify(key) == SETTING
-    restore(saved, store)
+    plan = restore(saved, store)["plan"]
+    assert key in [row["key"] for row in plan["waiting"]]
+    assert client.get(path).json()[field] is False, "sharing came on without the second yes"
+    restore(saved, store, yes=[key], expect=plan["waiting_digest"])
     assert client.get(path).json()[field] is True
 
 

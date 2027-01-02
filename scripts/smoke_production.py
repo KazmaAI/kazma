@@ -16,12 +16,16 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
+from runpy import run_path
+_PEER = Path(__file__).resolve().parents[1] / "kazma-core/kazma_core/security/peer_integrity.py"
+open_server = run_path(str(_PEER))["open_server"]
 
 
 def get(url: str, headers: dict | None = None, timeout: float = 10.0) -> tuple[int, dict | str]:
     req = urllib.request.Request(url, headers=headers or {}, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_server(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", errors="replace")
             try:
                 return resp.status, json.loads(body)
@@ -42,7 +46,7 @@ def post_json(url: str, payload: dict, headers: dict | None = None) -> tuple[int
     h = {"Content-Type": "application/json", **(headers or {})}
     req = urllib.request.Request(url, data=data, headers=h, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=15.0) as resp:
+        with open_server(req, timeout=15.0) as resp:
             body = resp.read().decode("utf-8", errors="replace")
             try:
                 return resp.status, json.loads(body)

@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kazma_core.documents.arabic import FILE_WORD_CHARS
+
 __all__ = [
     "GOLDEN_TOPICS",
     "RubricScore",
@@ -59,7 +61,8 @@ GOLDEN_TOPICS: list[dict[str, str]] = [
 # a later one ends in the same run, so it cites a file only when the first
 # does. Tried from every "research/" of a run, the old pattern read the rest
 # of the run each time (quadratic; Sonar S8786 sweep, 2026-11-16).
-_FILE_REF = re.compile(r"(?<![\w./-])(?>[\w./-]*?\bresearch/)[\w./-]+\.md\b")
+_PATH_CHAR = rf"[{FILE_WORD_CHARS}./-]"
+_FILE_REF = re.compile(rf"(?<!{_PATH_CHAR})(?>{_PATH_CHAR}*?\bresearch/){_PATH_CHAR}+\.md\b")
 #: A paragraph shorter than this is a caption or a list line, not a claim.
 _SUBSTANTIVE_CHARS = 120
 

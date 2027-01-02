@@ -119,11 +119,11 @@ class TestWave2M7HttpPoolLock:
         mock_client.aclose.side_effect = check_lock
 
         with hp._client_lock:
-            monkeypatch.setattr(hp, "_client", mock_client)
+            monkeypatch.setattr(hp, "_clients", {True: mock_client})
 
         await close_http_client()
         assert not lock_held_during_aclose, "Lock was held across aclose() await point!"
-        assert hp._client is None
+        assert not hp._clients
 
 
 # ── M11: File Write Tool ────────────────────────────────────────────────────

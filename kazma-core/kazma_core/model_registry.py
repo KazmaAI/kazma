@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import server_client, shared_ssl_context
 from kazma_core.llm_provider import LLMConfig, LLMProvider, _is_openai_api, http_scheme_lowercase, provider_key_env
 from kazma_core.model_details import from_listing
 from kazma_core.provider_adapters import build_client
@@ -1203,7 +1203,7 @@ class ModelRegistry:
             apply_auth_headers(headers, str(auth_header_type or "Bearer"), api_key)
 
         try:
-            async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
+            async with server_client(url, timeout=15.0) as client:
                 resp = await client.get(url, headers=headers)
                 try:
                     resp.raise_for_status()

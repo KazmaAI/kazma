@@ -900,9 +900,10 @@ def _run_status() -> None:
         httpx = None  # type: ignore[assignment]
 
     if httpx is not None:
+        from kazma_core.http_tls import trust_env
         base_url = f"http://localhost:{port}"
         try:
-            with httpx.Client(base_url=base_url, timeout=5.0) as client:
+            with httpx.Client(base_url=base_url, timeout=5.0, trust_env=trust_env(base_url)) as client:
                 gw = client.get("/api/gateway/status")
                 if gw.status_code == 200:
                     server_running = True
@@ -925,7 +926,7 @@ def _run_status() -> None:
 
         if server_running:
             try:
-                with httpx.Client(base_url=base_url, timeout=5.0) as client:
+                with httpx.Client(base_url=base_url, timeout=5.0, trust_env=trust_env(base_url)) as client:
                     sw = client.get("/api/swarm/status")
                     if sw.status_code == 200:
                         swarm_count = str(sw.json().get("count", 0))

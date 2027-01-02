@@ -109,7 +109,7 @@ async def test_damage(auto, rules, monkeypatch):  # noqa: F811
 
 @pytest.mark.parametrize("switch", ["no_links", "no_prices", "no_contacts"])
 def test_settings(store, monkeypatch, switch):  # noqa: F811
-    from kazma_core.settings_restore import backup_text, restore
+    from tests._restore_all import backup_text, restore
     from kazma_core.settings_validation import SettingRejected, validate_setting
     from kazma_ui.x_reply_api import ReplyConfigBody, SubjectBody
     monkeypatch.setattr("kazma_core.config_store.get_config_store", lambda: store)

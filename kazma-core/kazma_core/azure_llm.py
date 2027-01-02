@@ -24,7 +24,7 @@ import httpx
 
 from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
 from kazma_core.call_bounds import bound_request
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import shared_ssl_context, trust_env
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +91,7 @@ class AzureProvider(LLMProvider):
             # payload posts to .../chat/completions?api-version=...
             base = f"{self._endpoint}/openai/deployments/{self._deployment}"
             self._http = httpx.AsyncClient(
-                base_url=base,
+                base_url=base, trust_env=trust_env(base),
                 headers={
                     "Content-Type": "application/json",
                     **headers,

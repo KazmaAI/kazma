@@ -199,14 +199,14 @@ async def probe_models(client) -> ProbeResult:
     provider is reachable and not working, and that combination is the whole
     reason this script exists.
     """
-    import httpx
+    from kazma_core.http_tls import server_client
 
     cfg = client.config
     base = (cfg.base_url or "").rstrip("/")
     key = cfg.api_key or ""
     t = time.monotonic()
     try:
-        async with httpx.AsyncClient(timeout=20) as http:
+        async with server_client(base, timeout=20) as http:
             resp = await http.get(
                 f"{base}/models",
                 headers={"Authorization": f"Bearer {key}"} if key else {},
@@ -315,13 +315,13 @@ async def _first_served_model(client) -> str:
     about the provider and everything about the probe. An operator should not
     have to know a provider's model IDs to ask whether it works.
     """
-    import httpx
+    from kazma_core.http_tls import server_client
 
     cfg = client.config
     base = (cfg.base_url or "").rstrip("/")
     key = cfg.api_key or ""
     try:
-        async with httpx.AsyncClient(timeout=20) as http:
+        async with server_client(base, timeout=20) as http:
             resp = await http.get(
                 f"{base}/models",
                 headers={"Authorization": f"Bearer {key}"} if key else {},
