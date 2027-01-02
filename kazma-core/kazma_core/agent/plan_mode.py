@@ -55,7 +55,7 @@ _APPROVE_RE = re.compile(
     r")\s*+(?:[.!]\s*+)?$"
 )
 _AR_APPROVE_RE = re.compile(
-    r"(?:يلا|موافق(?:ه|ين|ون|ات)?|"
+    r"(?:يلا|موافق(?:ه|ين|ون)?|"
     r"(?:يلا )?(?:(?:نفذ|اعتمد)(?:ي|وا?|ا|ن)? (?:الخطه|خطتك)|"
     r"(?:نفذ|ا?كمل|تابع|اعتمد)(?:ي|وا?|ا|ن)?(?:ها?)?|سو[يو]?ها?))"
     r"(?: ?[.!])?"
@@ -311,6 +311,9 @@ def apply_plan_command(
         # "go.mod", "0.9" and "run/debug" are longer words that begin a task.
         longer = any(c.isalnum() for c in parts[1][len(word):]) if len(parts) > 1 else False
         control = _AR_COMMANDS.get(word, word.lower())
+        # Words such as "اوقف" also begin everyday Arabic tasks. Only these endings still speak of the plan.
+        if word in _AR_COMMANDS and len(parts) > 2:
+            longer = fold_for_search(parts[2]).strip(" .!؟?") not in ("الان", "الحين", "الخطه")
         if control in _OFF | _EXECUTE and not longer:
             sub = control
             if extra:

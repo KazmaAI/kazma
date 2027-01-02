@@ -798,7 +798,7 @@ _active_turn_ctx: ContextVar[dict[str, Any] | None] = ContextVar(
 
 _AUDIT_ONLY_RE = re.compile(
     r"(?is)\b("
-    r"just\s+audit|audit\s+only|read[\s-]?only|"
+    r"just\s+audit|audit\s+only|read[\s-]?only(?!\.\w)|"
     r"don'?t\s+change\s+(codes?|code|anything)|"
     r"do\s+not\s+change\s+(codes?|code|anything)|"
     r"no\s+code\s+changes?|without\s+changing\s+code|"
@@ -811,10 +811,11 @@ _AUDIT_ONLY_RE = re.compile(
 _WITHOUT = r"(?:من دون|بدون|دون|من غير)"
 _REFUSE = rf"(?:لا|(?:ما ?|لا |م)(?:ابي|ابغ[اي]|اريد)(?:ك[من]?|ج)?(?: ان)?|{_WITHOUT} ما)"
 _AR_AUDIT_ONLY_RE = re.compile(
-    r"\bو?(?:(?P<only>بس (?:اقر[ايو]|راجع|شوف)(?:ي|وا?|ا|ن)?(?:ه|ها|هم|هما|هن)?)|"
+    r"\bو?(?:(?P<only>بس (?:اقر[ايو]|راجع|شوف)(?:ي|وا?|ا|ن)?(?:ه|ها|هم|هما|هن)?"
+    r"|(?:اقر[ايو]|راجع|شوف)(?:ي|وا?|ا|ن)?(?:ه|ها|هم|هما|هن)? (?:فقط|وبس))|"
     rf"(?:(?P<told>{_REFUSE} ت(?:غير|عدل|كتب|حذف|لمس|مسح)(?:ي|ين|وا?|ون|ا|ن)?"
     # A lone Latin initial after "anything" leaves it global. After "the file" it names the file.
-    r"(?:ها?|هم|(?: (?:علي|في)ها?)? (?:اي ملف(?:ات)?|(?:اي )?شي(?:ء|يا|ءا)?(?: [a-z]$)?|الملف(?:ات)?|الكود))?"
+    r"(?:ها?|هم|(?: (?:علي|في)ها?)? (?:اي ملف(?:ات)?|(?:اي )?شي(?:ء|يا?|ءا)?(?: [a-z]$)?|الملف(?:ات)?|الكود))?"
     rf"|{_REFUSE} تسو(?:ي|ين|وا?|ون|يا|ن)? (?:اي )?(?:تعديل|تغيير)(?:ات)?)"
     rf"|(?:وضع )?(?:لل|ال)?(?:قراءه|مراجعه|اطلاع) فقط|{_WITHOUT} (?:اي )?(?:تعديل|تغيير)(?:ات)?)"
     r"(?=(?: (?:(?:في |ب)ال(?:ملف(?:ات)?|مشروع|كود|مجلد)|فيها?|الان|الحين|اليوم))?"
@@ -822,7 +823,7 @@ _AR_AUDIT_ONLY_RE = re.compile(
 )
 _AUDIT_EXAMPLE = re.compile(
     r"\b(?:(?:(?:ترجم|اشرح)(?:ي|وا)?|translate|explain)(?: (?:لي|التالي|this))? ?[:：]"
-    r"|مثال|مثلا|(?:ال)?(?:عباره|جمله)|معني|example|phrase)[ :：]*$"
+    r"|مثال(?: \w+){1,3} ?[:：]|مثال|مثلا|(?:ال)?(?:عباره|جمله)|معني|example|phrase)[ :：]*$"
 )
 _NO_SEND_RE = re.compile(
     r"\b(?:"

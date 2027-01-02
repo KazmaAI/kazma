@@ -98,6 +98,7 @@ def test_no_approval(text):
     ("أوقف", "off"), ("طفي", "off"), ("تشغيل", "on"), ("شغّل", "on"), ("تنفيذ", "execute"),
     ("حالة", "status"), ("۰", "off"), ("نفِّذ!", "execute"), ("إيقاف الآن", "refused"),
     ("٠ لا", "refused"), ("نفّذ؟", "refused"), ("تنفيذ الآن", "refused"), ("أوقف؟", "refused"),
+    ("نفّذ الخطة", "refused"),
 ])
 def test_arabic_command_endings(word, action):
     tid = _tid("turn")
@@ -106,7 +107,8 @@ def test_arabic_command_endings(word, action):
     assert is_plan_mode(tid) == (action not in ("off", "execute"))
 
 
-@pytest.mark.parametrize("task", ["تشغيل الاختبارات كل ليلة", "٠.٩ تحديث", "نفذها بكرة", "حالة المشروع", "مساعدة الفريق"])
+@pytest.mark.parametrize("task", ["تشغيل الاختبارات كل ليلة", "٠.٩ تحديث", "نفذها بكرة", "حالة المشروع", "مساعدة الفريق",
+                                  "أوقف الخدمة القديمة", "تنفيذ النسخ الاحتياطي كل ليلة", "نفّذ خطة النقل"])
 def test_arabic_task_is_preserved(task):
     assert apply_plan_command(_tid("task"), "/plan " + task).rewrite_user_text == task
 
