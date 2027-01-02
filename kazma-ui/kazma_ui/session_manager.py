@@ -143,9 +143,9 @@ class ChatSession:
     title: str = ""
     archived: bool = False
     pinned: bool = False
-    # Made while its stored row could not be read: that row may hold more, so
-    # the save joins the two (``_join_stored``) instead of replacing it.
-    unread: bool = False
+    # Set while this copy stands for a stored row that could not be read: the
+    # time up to which it knows that row ("0": not at all). The save joins them.
+    unread: str = ""
 
     def __post_init__(self) -> None:
         # When this copy was read or made; a copy of it keeps it. No field:
@@ -293,7 +293,7 @@ class SessionManager:
         self._lock = threading.RLock()
         self._released: weakref.WeakValueDictionary[str, ChatSession] = weakref.WeakValueDictionary()
         self._busy: set[tuple[str, str]] = set()
-        self._unread: set[tuple[str, str]] = set()
+        self._unreadable: tuple[str, str] | None = None  # the row the last read failed on
         self._next_drain = 0.0
         # A list's database read and prunes: one caller at a time, at most
         # every LIST_REFRESH_SECONDS per tenant (FA-278).
@@ -453,14 +453,13 @@ class SessionManager:
         if spool is None or not spool.has(tenant_id, session.session_id):
             return session
         spooled = spool.get(tenant_id, session.session_id)
-        if spooled is None or (not self._pg and not spooled.get("unread")
-                               and session.updated_at > str(spooled.get("updated_at") or "")):
+        if spooled is None:
             return session
         from kazma_ui.session_spool import merge_spooled
 
-        return self._session_from_payload(
-            merge_spooled(dataclasses.asdict(session), spooled)
-        )
+        joined = self._session_from_payload(merge_spooled(dataclasses.asdict(session), spooled))
+        joined.unread = ""
+        return joined
 
     def _spooled_only(self, tenant_id: str, session_id: str) -> ChatSession | None:
         """A session whose every save was refused: it exists only in the spool."""
@@ -522,7 +521,10 @@ class SessionManager:
         try:
             if queued:  # queued saves need not wait out the same writer again
                 self._conn.execute("PRAGMA busy_timeout=0")
-            self._upsert_db(session)
+            stored = self._joined(session) if session.unread else session
+            self._upsert_db(stored)
+            if stored is not session:  # only now: a refused save changes nothing
+                self._become(session, stored)
         except Exception as exc:
             if not self._spool_session(session, exc):
                 if is_disk_full(exc):
@@ -634,23 +636,14 @@ class SessionManager:
                     if (tenant_id, session_id) in self._deleted or tenant_id in self._erased:
                         self._spool_discard(tenant_id, session_id)
                         continue
-                    if self._pg:
-                        session = self._load_one_from_db(tenant_id, session_id)
+                    with self._conn or contextlib.nullcontext():
+                        if self._conn is not None:
+                            self._conn.execute("BEGIN IMMEDIATE")
+                        session = self._load_one_from_primary(tenant_id, session_id, strict=True)
+                        session = session or self._spooled_only(tenant_id, session_id)
                         if session is None:
                             continue
                         self._upsert_db(session)
-                    else:
-                        with self._conn:
-                            self._conn.execute("BEGIN IMMEDIATE")
-                            session = self._spooled_only(tenant_id, session_id)
-                            sql = "SELECT updated_at FROM sessions WHERE tenant_id=? AND session_id=?"
-                            row = self._conn.execute(sql, (tenant_id, session_id)).fetchone()
-                            if session is None:
-                                continue
-                            if row and (row[0] or "") > session.updated_at and not session.unread:
-                                self._refresh_from_db(session_id, tenant_id)
-                            else:
-                                self._upsert_db(session)
             except Exception as exc:
                 logger.warning(
                     "[SessionManager] spooled session %s:%s still refused (%s: %s); "
@@ -666,6 +659,8 @@ class SessionManager:
                         break
                 continue
             self._spool_discard(tenant_id, session_id)
+            with statements_of(tenant_id):
+                self._refresh_from_db(session_id, tenant_id)
             logger.info(
                 "[SessionManager] spooled session %s:%s written to the primary store",
                 tenant_id,
@@ -801,10 +796,8 @@ class SessionManager:
         6431a0629). Every writer of a chat comes here."""
         from kazma_core.safety.card_notes import cards_for_storage
 
+        messages = cards_for_storage(session.messages)
         try:
-            if session.unread:
-                self._join_stored(session)
-            messages = cards_for_storage(session.messages)
             if self._pg:
                 from kazma_core.db.pg_helpers import get_pool, json_dumps
 
@@ -890,18 +883,21 @@ class SessionManager:
             )
             raise
 
-    def _join_stored(self, session: ChatSession) -> None:
-        """Add what the stored row of an ``unread`` chat holds to it, in
-        place. Raises while the row still cannot be read."""
+    def _joined(self, session: ChatSession) -> ChatSession:
+        """An ``unread`` chat together with its stored row. Raises while that
+        row still cannot be read."""
         from kazma_ui.session_spool import merge_spooled
 
         row = self._load_one_from_primary(session.tenant_id or OWNER_SPACE_ID, session.session_id, strict=True)
-        if row is not None:
-            joined = merge_spooled(dataclasses.asdict(row), dataclasses.asdict(session))
-            session.messages[:] = joined.pop("messages")
-            for name in ("created_at", "total_cost", "total_tokens", "thread_id", "title", "archived", "pinned"):
-                setattr(session, name, joined[name])
-        session.unread = False
+        # vars, no deep copy: a turn still writes into the messages it added.
+        joined = self._session_from_payload(merge_spooled(vars(row) if row else None, vars(session)))
+        joined.unread, joined.updated_at = "", session.updated_at
+        return joined
+
+    @staticmethod
+    def _become(live: ChatSession, loaded: ChatSession) -> None:
+        for field in dataclasses.fields(loaded):
+            setattr(live, field.name, getattr(loaded, field.name))
 
     # ── core CRUD ──────────────────────────────────────────────────
 
@@ -910,8 +906,9 @@ class SessionManager:
         loaded = self._load_one_from_primary(tenant_id, session_id)
         if loaded is None:
             loaded = self._spooled_only(tenant_id, session_id)
-            if loaded is not None and (tenant_id, session_id) in self._unread:
-                loaded.unread = True
+            if loaded is not None:
+                known = loaded.unread or loaded.updated_at
+                loaded.unread = known if self._unreadable == (tenant_id, session_id) else ""
         return loaded
 
     def _load_one_from_primary(self, tenant_id: str, session_id: str, *,
@@ -930,7 +927,7 @@ class SessionManager:
                     "FROM kazma_chat_sessions WHERE tenant_id = %s AND session_id = %s",
                     (tenant_id, session_id),
                 )
-                self._unread.discard((tenant_id, session_id))
+                self._unreadable = None
                 if not row:
                     return None
                 return self._session_from_row(
@@ -951,10 +948,10 @@ class SessionManager:
         except Exception as exc:
             if strict or is_space_refusal(exc):
                 raise
-            self._unread.add((tenant_id, session_id))
+            self._unreadable = (tenant_id, session_id)
             logger.debug("[SessionManager] DB load failed for %s", session_id, exc_info=True)
             return None
-        self._unread.discard((tenant_id, session_id))
+        self._unreadable = None
         if not row:
             return None
         (
@@ -974,11 +971,10 @@ class SessionManager:
             if (tenant_id, session_id) in self._deleted:
                 return None  # its row's removal may still be tried again
             held = self._cached(key)
-            if held is None or (held.unread and not held.messages):  # its row may be readable again
-                loaded = self._load_one_from_db(tenant_id, session_id)
-                if held is not None and loaded is not None:
-                    del self._sessions[key]
-                held = self._cached(key, loaded)
+            if held is None:
+                held = self._cached(key, self._load_one_from_db(tenant_id, session_id))
+            elif held.unread and not held.messages:  # an empty page: its row may be readable again
+                self._refresh_from_db(session_id, tenant_id)
             return held
 
     def get_or_create(
@@ -1019,7 +1015,7 @@ class SessionManager:
             sid = session_id or str(uuid.uuid4())
             key = f"{tenant_id}:{sid}"
             session = ChatSession(session_id=sid, tenant_id=tenant_id, thread_id=thread_id,
-                                  unread=(tenant_id, sid) in self._unread)
+                                  unread="0" if self._unreadable == (tenant_id, sid) else "")
             self._sessions[key] = session
             if durable:
                 self._write_durably(session)
@@ -1305,9 +1301,9 @@ class SessionManager:
                 key = f"{loaded.tenant_id}:{loaded.session_id}"
                 live = self._cached(key, loaded)
                 # Never under a turn that is changing the chat: its own save follows.
-                if live is not None and loaded.updated_at > live.updated_at and not self._mutation(session_id).locked():
-                    for field in dataclasses.fields(loaded):
-                        setattr(live, field.name, getattr(loaded, field.name))
+                if (live is not None and not loaded.unread and (live.unread or loaded.updated_at > live.updated_at)
+                        and not self._mutation(session_id).locked()):
+                    self._become(live, loaded)
 
     @contextlib.contextmanager
     def transact(self, session_id: str, *, sending: bool = False) -> Iterator[ChatSession]:

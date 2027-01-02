@@ -392,7 +392,7 @@ def test_six_chats_in_three_slots(tmp_path, monkeypatch, pg):
 def test_busy_chat_writes(tmp_path, alerts, monkeypatch):
     with closing(SessionManager(1, str(tmp_path / "busy.db"), backend="sqlite")) as sm:
         other = sm.get_or_create("other")
-        stale = dict(vars(other), updated_at="2000", title="old", messages=[{"content": "removed"}])
+        stale = dict(vars(other), updated_at="2000", title="old", messages=[{"content": "kept"}])
         started = threading.Event()
         sm._conn.set_trace_callback(lambda sql: started.set() if "INSERT INTO sessions" in sql else None)
         with closing(sqlite3.connect(sm.db_path)) as lock, ThreadPoolExecutor(4) as pool:
@@ -415,7 +415,7 @@ def test_busy_chat_writes(tmp_path, alerts, monkeypatch):
         monkeypatch.setattr(session_manager, "time", Mock(monotonic=lambda: until + 10))
         sm.list_all(prune_empty=False)
         assert not sm._spool.keys() and not alerts
-        assert sm.held("other") == other and other.title == "newer" and not other.messages
+        assert sm.held("other") == other and other.title == "newer" and other.messages == stale["messages"]
         assert (sm.held("a").title, sm.held("b").title) == ("first", "second")
 
 
@@ -438,8 +438,8 @@ def test_busy_grace_and_other_failures(monkeypatch, alerts):
         assert alerts == ["session.persist_spooled"] * 2
 
 
-@pytest.mark.parametrize("back", ["before the save", "after it", "after a restart"])
-def test_a_chat_that_could_not_be_read_is_never_replaced(tmp_path, alerts, back):
+@pytest.mark.parametrize("back", ["before the save", "a full disk", "after it", "after a restart"])
+def test_a_chat_that_could_not_be_read_is_never_replaced(tmp_path, alerts, monkeypatch, back):
     """Its row was out of reach when a message arrived: the chat goes on, and
     the save joins both. It was made anew, empty, and that replaced the row."""
     path = str(tmp_path / "away.db")
@@ -451,12 +451,20 @@ def test_a_chat_that_could_not_be_read_is_never_replaced(tmp_path, alerts, back)
         sm._conn.set_authorizer(lambda action, table, *_: int(action == sqlite3.SQLITE_READ and table == "sessions"))
         chat = sm.get_or_create("p", durable=False, thread_id="t-new")
         assert not chat.messages and sm.get("p") is chat
+        if back == "a full disk":
+            sm._conn.set_authorizer(None)
+            with pytest.raises(session_manager.ChatDiskFull), monkeypatch.context() as full:
+                full.setattr(sm, "_upsert_db", Mock(side_effect=OSError(errno.ENOSPC, "full")))
+                full.setattr(sm, "_spool_session", Mock(return_value=False))
+                with sm.transact("p", sending=True) as chat:
+                    chat.messages.append(new)
+            assert chat.unread and not chat.messages
         if back == "before the save":
             sm._conn.set_authorizer(None)
-            assert sm.get("p").messages == [first], "read again as soon as it can be"
+            assert sm.get("p") is chat and chat.messages == [first], "read again as soon as it can be"
         chat.messages.append(new)
         sm.put(chat)
-        assert chat.unread is (back != "before the save")
+        assert bool(chat.unread) is (back in ("after it", "after a restart")) and chat.messages[-1] is new
         sm._conn.set_authorizer(None)
         if back == "after it":
             sm._next_drain = 0
