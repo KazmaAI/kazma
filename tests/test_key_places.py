@@ -84,11 +84,14 @@ def test_a_server_is_its_address_or_how_it_is_started(server, change, same):
     assert (entry_place("mcp.servers", {**server, **change}) == place) is same and str(server) == before
 
 
-def test_a_server_without_a_key_is_not_written_down(store):
+def test_a_server_without_a_key_is_not_written_down(store, monkeypatch):
     from kazma_core.mcp_servers_store import upsert_mcp_server
 
     upsert_mcp_server(DOCS)
     assert store.vault.place_of(SIGN_IN) == ""
+    with monkeypatch.context() as closed:  # with no key kept nobody asks for the vault: its first answer counts for good
+        closed.setattr("kazma_core.security.vault.get_vault", lambda: 1 / 0)
+        key_places.note_saved(store, ["llm.base_url", "mcp.servers"])
     for more in ({"headers": {"Authorization": "Bearer made-up"}}, {"timeout": 9}):  # the key, and another field after it
         upsert_mcp_server({"name": "docs", "transport": "streamable_http", "url": DOCS["url"], **more})
         assert store.vault.place_of(SIGN_IN) == entry_place("mcp.servers", DOCS)

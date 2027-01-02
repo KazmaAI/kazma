@@ -189,10 +189,12 @@ def _places(store: Any, keys: Iterable[str]) -> dict[str, str]:
 def note_saved(store: Any, keys: Iterable[str] | None) -> None:
     """After a save of the settings *keys*: remember where the keys that they name are used."""
     concerned = [key for key in keys or () if key in ENTRIES or key.startswith(_PROFILES) or group_of(key)]
+    if _FILES_ROWS.get() or not concerned or not (places := _places(store, concerned)):
+        return  # asked for with no key kept, the vault says "none" for good
     from kazma_core.security.vault import get_vault
 
-    if concerned and not _FILES_ROWS.get() and (vault := get_vault()) is not None:
-        vault.note_places(_places(store, concerned))
+    if (vault := get_vault()) is not None:
+        vault.note_places(places)
 
 
 def note_at_start(store: Any) -> None:
