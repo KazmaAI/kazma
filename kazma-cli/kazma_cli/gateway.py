@@ -16,7 +16,7 @@ import httpx
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import shared_ssl_context, trust_env
 from kazma_core.server_port import DEFAULT_PORT
 
 logger = logging.getLogger(__name__)
@@ -112,7 +112,7 @@ def _client(base_url: str) -> httpx.AsyncClient:
     from kazma_core.runtime.local_api import auth_headers
 
     return httpx.AsyncClient(
-        base_url=base_url,
+        base_url=base_url, trust_env=trust_env(base_url),
         timeout=DEFAULT_TIMEOUT,
         headers=auth_headers(),
         verify=shared_ssl_context(),

@@ -35,7 +35,7 @@ from collections.abc import AsyncIterator
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import server_client, shared_ssl_context
 from kazma_core.observability.log_words import error_for_log
 from kazma_core.runtime.live_llm import header_key
 from kazma_core.voice.stt import _get_provider_api_key_from_db
@@ -567,7 +567,7 @@ def _nvidia_tts_provider() -> TTSProvider:
             "https://ai.api.nvidia.com/v1/tts",
         )
         try:
-            async with httpx.AsyncClient(timeout=60.0, verify=shared_ssl_context()) as client:
+            async with server_client(base_url, timeout=60.0) as client:
                 resp = await client.post(
                     f"{base_url}/speech",
                     headers={

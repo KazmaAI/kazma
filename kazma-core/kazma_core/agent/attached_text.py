@@ -67,7 +67,7 @@ def attached_text_from(value: Any) -> AttachedText | None:
     if not isinstance(text, str) or not text.strip():
         return None
     return AttachedText(name=file_label(value.get("name")), text=text[:MAX_TEXT_CHARS],
-                        more=value.get("more") is True)
+                        more=value.get("more") is True or len(text) > MAX_TEXT_CHARS)
 
 
 def _stub(name: str) -> str:

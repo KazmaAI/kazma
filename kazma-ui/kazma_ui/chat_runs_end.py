@@ -12,7 +12,7 @@ Every way a chat goes away ends what it had, here:
 * deleted -- the chat page, the Dashboard's thread delete
   (``chat_deleted``); moved to another space (``chat_moved``); its space
   erased (``space_erased``, :func:`end_space_runs`, before any of its rows
-  go); removed by the chat store's limit (``chat_store_full``);
+  go);
 * archived (``chat_archived``): only what WAITS ends -- a turn still running
   finishes and saves its answer in the archived chat, as before;
 * cleared -- ``/reset`` on the web and in the chat apps, the Dashboard's
@@ -39,8 +39,7 @@ What it had ends the same way each time:
   its drive started (``cut``, ``error``: its call may have run), denied, or
   expired; in a chat that stays its card is stamped settled; the
   commitments it held are dropped;
-* its task record: a chat deleted, cleared, erased with its space or removed
-  by the store's limit loses its whole record whatever ran
+* a deleted, cleared or erased chat loses its whole task record
   (:data:`RECORD_GOES`; a clear of every chat scrubs every idle chat's too);
   a chat that stays loses its runtime task's when something ran; the
   record's child runs are asked to stop with it;
@@ -60,8 +59,7 @@ What it had ends the same way each time:
   reply turn first, and both reported (Linux, 2026-11-28).
 
 :func:`end_chat_runs` is the way from the event loop, before the chat's state
-is removed (the cancel is awaited); :func:`chat_went_away` the same from a
-thread (the chat store's own removals), with the cancel handed to the turn's
+is removed. Space erasure hands cancellation from its worker to the turn's
 loop. ``tests/test_chat_gone_ends_runs.py`` enumerates every way a chat goes
 away from the source.
 
@@ -97,7 +95,6 @@ __all__ = [
     "RECORD_GOES",
     "ChatRunsEnded",
     "begin_drive",
-    "chat_went_away",
     "end_chat_runs",
     "end_every_chat_run",
     "end_person_runs",
@@ -117,7 +114,6 @@ REASONS = (
     "approvals_cleared",
     "chat_moved",
     "space_erased",
-    "chat_store_full",
     "asker_left",
 )
 
@@ -127,7 +123,7 @@ REASONS = (
 #: same thread got the old goal, steps and findings as its task note). Every
 #: other reason keeps the chat, and its record ends only with its runtime
 #: task, when something ran.
-RECORD_GOES = frozenset({"chat_deleted", "chat_cleared", "space_erased", "chat_store_full"})
+RECORD_GOES = frozenset({"chat_deleted", "chat_cleared", "space_erased"})
 
 #: How the gates of a chat that went away are settled: nobody decided them,
 #: and they are no longer needed.
@@ -767,10 +763,9 @@ async def _end_on_loop(thread_id: str, reason: str, *, session_id: str, title: s
                                    gate_outcome=gate_outcome, cancelled=cancelled, waiting_only=waiting_only)
 
 
-def chat_went_away(thread_id: str, *, reason: str, session_id: str = "", title: str | None = None,
+def _chat_went_away(thread_id: str, *, reason: str, session_id: str = "", title: str | None = None,
                    gate_outcome: str = GATE_OUTCOME, space: str | None = None) -> ChatRunsEnded:
-    """:func:`end_chat_runs` from a thread -- the chat store's own removals
-    (its limit, a space erased). Blocking; never on the event loop. A running
+    """:func:`end_chat_runs` from a worker thread during space erasure. A running
     turn's cancel is handed to its loop and waited for there, bounded.
     *space*: the space the run is recorded in when its thread record may be
     gone. Never raises."""
@@ -814,7 +809,7 @@ def end_space_runs(space: str) -> int:
     for thread_id in sorted(busy):
         if _step("reading its space", thread_id, lambda t=thread_id: thread_home(t), "") != space:
             continue
-        ended += chat_went_away(thread_id, reason="space_erased", space=space).recorded
+        ended += _chat_went_away(thread_id, reason="space_erased", space=space).recorded
     return ended
 
 

@@ -33,7 +33,7 @@ import logging
 import re
 from typing import Any
 
-from kazma_core.documents.arabic import fold_for_search
+from kazma_core.documents.arabic import FILE_WORD_CHARS, fold_for_search
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +99,8 @@ def _file_name_pattern() -> re.Pattern[str]:
     from kazma_core.documents.sniff import accepted_extensions
 
     endings = "|".join(sorted((re.escape(ext.lstrip(".")) for ext in accepted_extensions()), key=len, reverse=True))
-    return re.compile(r"(?<![\w.-])([\w-][\w.()-]{0,100}\.(?:" + endings + r"))\b", re.IGNORECASE)
+    chars = FILE_WORD_CHARS
+    return re.compile(rf"(?<![{chars}.-])([{chars}-][{chars}.()-]{{0,100}}\.(?:{endings}))\b", re.IGNORECASE)
 
 
 def names_my_documents(text: str) -> bool:
@@ -115,8 +116,8 @@ def names_my_documents(text: str) -> bool:
 
 
 def _file_names_in(text: str) -> list[str]:
-    """The document-like file names *text* gives ("report-q3.pdf"), lower-cased."""
-    return [m.group(1).strip().lower() for m in _file_name_pattern().finditer(str(text or ""))][:10]
+    """The document-like file names *text* gives, as written."""
+    return [m[1] for m in _file_name_pattern().finditer(str(text or ""))][:10]
 
 
 def _one_line(value: Any, limit: int) -> str:
@@ -131,7 +132,7 @@ def _when(value: Any) -> str:
 
 def _matches(title: str, names: list[str]) -> bool:
     low = title.lower()
-    return any(n == low or n in low or low in n for n in names if n)
+    return any(n in low or low in n for n in map(str.lower, names) if n)
 
 
 def _choose(rows: list[dict[str, Any]], names: list[str]) -> list[dict[str, Any]]:

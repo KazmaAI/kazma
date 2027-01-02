@@ -141,7 +141,9 @@ def build_resume_command(
         if semantic_option is not None:
             value: Any = {tcid: semantic_option}
         elif choices:
-            value = dict(choices)
+            # Only the questions this card asked: a client's other words never reach another card.
+            ids = {str(i.get("tool_call_id") or "") for i in items if isinstance(i, dict)}
+            value = {k: v for k, v in choices.items() if k in ids} or build_resume_value(payload, False)
         else:
             value = build_resume_value(payload, bool(approved))
         return Command(resume=_keyed(value, interrupt_id))
@@ -252,6 +254,8 @@ def build_resume_value(
         if not items:
             return {}  # malformed; the gate will treat as unresolved
         tcid = items[0].get("tool_call_id", "")
+        if items[0].get("question_kind") == "local_memory":
+            return {tcid: "cancel"}  # Only an explicit option answers this question.
         if approved:
             opts = items[0].get("options", [])
             if opts and opts[0].get("anchor") == "choice":

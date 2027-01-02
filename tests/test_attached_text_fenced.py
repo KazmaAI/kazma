@@ -339,6 +339,8 @@ DECLARED = {
         "other stubs carry a cleaned name and a path, never the file's text",
     ("kazma-core/kazma_core/agent/attached_text.py", "_stub"):
         "the web chat's stub; model_text puts the file's text in format_untrusted_block",
+    ("kazma-core/kazma_core/agent/task_check.py", "read_attachment"):
+        "reads only names next to whole document_attachment fences to prove reads",
     ("kazma-core/kazma_core/memory/own_words.py", "<module>"):
         "reads stubs: drops them, and everything after the web chat's",
     ("kazma-core/kazma_core/agent/turn_input.py", "extract_active_attachments"):

@@ -117,6 +117,7 @@ def test_day_of_waiting_and_ordinary_control(mem, monkeypatch, models):
     registry.get_client_by_provider.return_value = None
     now = 2e9
     monkeypatch.setattr(tq, "time", NS(time=lambda: now))
+    mem.db.execute("DROP INDEX idx_episodes_local")
     mem.db.execute("ALTER TABLE episodes DROP COLUMN local_model")
     mem.db.execute("INSERT INTO episodes(id, session_id, turn_number, user_text, created_at) VALUES "
                    "('old','chat',11,'Which flowers grow well here?',11)")

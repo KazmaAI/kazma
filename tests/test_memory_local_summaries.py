@@ -54,6 +54,7 @@ def test_topic_route(mem, clients, marks, mode, expected):
     cloud, home, spare, registry = clients
     _topic(mem, marks)
     if mode == "old":
+        mem.db.execute("DROP INDEX idx_episodes_local")
         mem.db.execute("ALTER TABLE episodes DROP COLUMN local_model")
     if mode == "duplicate":
         _topic(mem, "L", "z")

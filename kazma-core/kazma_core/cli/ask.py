@@ -43,6 +43,7 @@ __all__ = [
     "batch_grant_label",
     "extract_hitl_interrupt",
     "handle_acp_request",
+    "local_memory_question",
     "map_permission_outcome",
     "note_rows",
     "apply_repl_line",
@@ -53,6 +54,9 @@ __all__ = [
     "run_ask",
     "tool_kind_for",
 ]
+
+
+_ChatAnswers = dict[tuple[str, str], dict[str, str]]
 
 
 @dataclass
@@ -70,6 +74,7 @@ class AskOptions:
     #: The space to act in (Spaces S1-20): the owner's personal space when
     #: empty; one the owner is not a member of is refused before anything runs.
     space: str = ""
+    _answers: _ChatAnswers = field(default_factory=dict, repr=False, compare=False)
 
 
 @dataclass
@@ -355,12 +360,35 @@ def extract_hitl_interrupt(snapshot: Any) -> dict[str, Any] | None:
     return _hitl_from_value(getattr(snapshot, "interrupts", None))
 
 
+@dataclass(frozen=True)
+class LocalMemoryQuestion:
+    call_id: str
+    text: str
+    yes: str
+    no: str
+
+
+def local_memory_question(payload: dict[str, Any]) -> LocalMemoryQuestion | None:
+    """The one clarification these terminals can answer. Bind labels by id, never by position."""
+    match payload:
+        case {"kind": "semantic_clarify", "items": [{"question_kind": "local_memory", "tool_call_id": str(key),
+                                                    "question": str(text), "options": [first, second]}]}:
+            labels = {o["id"]: o.get("label") for o in (first, second)
+                      if isinstance(o, dict) and o.get("id") in ("yes", "no")}
+            if key and text and all(isinstance(labels.get(k), str) and labels[k].strip() for k in ("yes", "no")):
+                return LocalMemoryQuestion(key, text, labels["yes"], labels["no"])
+    return None
+
+
 def _repeat_answer_of(payload: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
     """What ``kazma ask`` and ACP add to the resume of a repeat card
     (``effect_journal.repeat_of``): who answered -- the account this run is
     bound to (``spaces.machine``), so the person's own "y" counts once
     Spaces is enforced -- and the card's answer when the surface chose one
-    (``effect_answer``). Nothing for any other card."""
+    (``effect_answer``). A local memory question takes only its explicit option."""
+    if local_memory_question(payload):
+        option = decision.get("semantic_option")
+        return {"semantic_option": option if option in ("yes", "no") else "cancel"}
     if not isinstance(payload.get("effect_card"), dict):
         return {}
     from kazma_core.spaces.scope import bound_asker
@@ -591,7 +619,7 @@ def _acp_card_notes(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], dict
     return blocks, forget_shown(payload, lang)
 
 
-def map_permission_outcome(result: dict[str, Any] | None) -> dict[str, Any]:
+def map_permission_outcome(result: dict[str, Any] | None, *, local_memory: bool = False) -> dict[str, Any]:
     """Map ACP ``session/request_permission`` result → graph resume value."""
     raw = result or {}
     outcome = raw.get("outcome") if isinstance(raw.get("outcome"), dict) else raw
@@ -599,6 +627,8 @@ def map_permission_outcome(result: dict[str, Any] | None) -> dict[str, Any]:
     if kind == "cancelled":
         return {"approved": False, "cancelled": True}
     oid = str(outcome.get("optionId") or raw.get("optionId") or "").strip().lower()
+    if local_memory:
+        return {"semantic_option": {"allow-once": "yes", "reject-once": "no"}.get(oid, "cancel")}
     if oid in ("allow-once", "allow-always", "allow", "allow_once", "allow_always"):
         return {
             "approved": True,
@@ -815,6 +845,7 @@ async def _run_ask_in_scope(
             yolo=opts.yolo,
             stream=opts.stream,
             json_out=opts.json_out,
+            answers=opts._answers,
             on_event=on_event,
             hitl_decide=hitl_decide,
         )
@@ -857,6 +888,7 @@ async def _invoke_supervisor(
     yolo: bool = False,
     stream: bool = True,
     json_out: bool = False,
+    answers: _ChatAnswers | None = None,
     on_event: Callable[[dict[str, Any]], Any] | None = None,
     hitl_decide: Callable[[dict[str, Any]], Any] | None = None,
 ) -> str:
@@ -920,6 +952,11 @@ async def _invoke_supervisor(
     )
 
     state = await asyncio.to_thread(initial_supervisor_state, thread_id=thread_id)
+    # The REPL and ACP build a fresh graph each turn. Carry only the graph's
+    # per-asker answers within this live chat, never across spaces or into YOLO.
+    chat = (state["tenant_id"], thread_id)
+    if checkpointer is not None and answers and chat in answers:
+        state["local_memory_answers"] = answers[chat].copy()
     state["messages"] = [{"role": "user", "content": prompt}]
     try:
         from kazma_core.agent.long_task import resolve_turn_budgets
@@ -1004,6 +1041,8 @@ async def _invoke_supervisor(
                     last_text = _turn.text
                 hitl_payload = _turn.interrupt_payload
                 result = _turn.state
+                if answers is not None and result.get("local_memory_answers"):
+                    answers[chat] = result["local_memory_answers"].copy()
                 failure = (_turn.text or _turn.error or "") if _turn.turn_failed or _turn.error else ""
             else:
                 result = {}
@@ -1093,6 +1132,7 @@ class AcpSessionState:
     yolo: bool = False
     workspace: str = ""
     _cancel: dict[str, asyncio.Event] = field(default_factory=dict)
+    _answers: _ChatAnswers = field(default_factory=dict, repr=False)
 
     def cancel_event(self, session_id: str) -> asyncio.Event:
         sid = session_id or "_any"
@@ -1459,6 +1499,16 @@ async def _acp_run_prompt(
             })
 
     async def hitl_decide(payload: dict[str, Any]) -> dict[str, Any]:
+        if question := local_memory_question(payload):
+            call = {"toolCallId": question.call_id, "title": approval_line(question.text),
+                    "kind": "other", "status": "pending"}
+            rpc.notify("session/update", {"sessionId": sid, "update": {"sessionUpdate": "tool_call", **call}})
+            result = await rpc.call("session/request_permission", {
+                "sessionId": sid, "toolCall": call, "options": [
+                    {"optionId": "allow-once", "name": question.yes, "kind": "allow_once"},
+                    {"optionId": "reject-once", "name": question.no, "kind": "reject_once"},
+                ]})
+            return map_permission_outcome(result, local_memory=True)
         tools = payload.get("tools") or []
         tool_id = ""
         if isinstance(tools, list) and tools and isinstance(tools[0], dict):
@@ -1537,6 +1587,7 @@ async def _acp_run_prompt(
         workspace=state.workspace or workspace,
         yolo=yolo,
         thread_id=sid,
+        _answers=state._answers,
         stream=True,
     )
     cancel_ev = state.reset_cancel(sid)

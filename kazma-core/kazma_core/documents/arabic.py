@@ -55,6 +55,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "Direction",
+    "FILE_WORD_CHARS",
     "ShapedSegment",
     "direction_of",
     "first_strong",
@@ -104,9 +105,12 @@ PRESENTATION_FORMS_RE = re.compile(r"[ﭐ-﷿ﹰ-﻿]")
 # Harakat (short vowels), Quranic annotation marks, and the superscript alef.
 # All are Unicode category Mn, so SQLite's unicode61 tokenizer treats them as
 # separators and shatters a vocalized word into individual letters.
-_HARAKAT_RE = re.compile(r"[ؐ-ًؚ-ٰٟۖ-ۭ]")
+_HARAKAT = "ؐ-ًؚ-ٰٟۖ-ۭ"
+_HARAKAT_RE = re.compile(f"[{_HARAKAT}]")
 
 _TATWEEL = "ـ"  # kashida — pure justification filler, never semantic
+# Inside a filename character class, keep the marks the search fold removes.
+FILE_WORD_CHARS = rf"\w{_HARAKAT}{_TATWEEL}"
 
 # Orthographic variants that must collapse for search. A user typing "احمد"
 # must find "أحمد"; a document set using "المكتبه" must be found by "المكتبة".

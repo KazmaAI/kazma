@@ -15,7 +15,9 @@ import json
 import logging
 import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import httpx
 import pytest
 
 from kazma_core.mcp.manager import AsyncMCPManager, MCPBridgeError, UnifiedToolExecutor, _MCPClient, set_active_mcp_manager
@@ -270,6 +272,27 @@ async def test_a_server_that_ended_the_session_is_connected_again(servers, manag
     assert [a["method"] for a in server.asked].count("initialize") == 1 + with_session
     assert "tools/call" not in [a["method"] for a in server.asked], "a call was sent a second time"
     assert not (await manager.execute_mcp_tool("notes", "read_note", {}))["is_error"]
+
+
+@pytest.mark.parametrize("transport", WAYS)
+@pytest.mark.parametrize("why", ["refused", "no answer", "no free connection"])
+async def test_what_never_reached_the_server_did_nothing(servers, manager, monkeypatch, transport, why):
+    from kazma_core.agent.tool_registry import _hitl_approved_ctx, call_authority
+
+    server, name = servers(), "mcp__notes__write_note"
+    server.says["tools/list"] = {"result": {"tools": [{"name": "write_note"}]}}
+    entry = _entry("notes", server, transport, timeout=2)
+    assert await manager.connect_from_config([entry]) == 1
+    handle = manager._servers["notes"]
+    error = {"refused": httpx.ConnectError(f"no way to {KEY}"), "no answer": httpx.ConnectTimeout(""),
+             "no free connection": httpx.PoolTimeout("")}[why]
+    monkeypatch.setattr(handle.http, "stream", Mock(side_effect=error))
+    with call_authority(_hitl_approved_ctx, name, {}, "one-write"):
+        result = await UnifiedToolExecutor(mcp=manager).execute(name, {})
+    assert result["is_error"] and result["not_run"] and not result.get("effect_uncertain")
+    assert "Nothing was sent" in result["content"] and "notes" in result["content"] and KEY not in result["content"]
+    assert handle.connected == (why != "refused" or transport != "sse")
+    assert handle.http.timeout.connect < handle.timeout  # a silent address ends before the whole call does
 
 
 @pytest.mark.parametrize("minutes", [10, 30, 60])
