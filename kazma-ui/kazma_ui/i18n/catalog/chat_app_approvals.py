@@ -164,6 +164,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "gateway.hitl.whole_not_confirmed": {
         "en": "It is not certain that the whole text arrived here. Ask Kazma for smaller steps, or use the web UI.",
         "ar": "ليس مؤكدًا أن النص وصل كاملًا إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب."},
+    "gateway.hitl.whole_file_refused": {
+        "en": "The file with the whole text could not be sent here. Ask Kazma for smaller steps, or use the web UI.",
+        "ar": "تعذّر إرسال ملف النص الكامل إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب."},
     # ── The card ────────────────────────────────────────────────────────
     "gateway.hitl.approval_required": {"en": "⚠️ Approval required", "ar": "⚠️ مطلوب موافقة"},
     "gateway.hitl.card_tool": {"en": "Tool: {tool}", "ar": "الأداة: {tool}"},
