@@ -289,7 +289,7 @@ _CHANNELS = {
 # _requests has already excluded quotations and refusals and split off joined objects.
 _SEND_TO_RE = re.compile(
     r"(?:(?:send|deliver|share|share it) (?:it )?(?:to|on|via|through) (?:my |the |our |your )?"
-    rf"|(?:{'|'.join(_SEND_AR.split())}) (?:ه |ها |هم )?(?:الي|علي|ل|عبر|في) )"
+    rf"|(?:{'|'.join(_SEND_AR.split())}) (?:ه |ها |هم )?(?:لي |لنا )?(?:الي|علي|ع|ل|ب|عبر|في) )"
     rf"({'|'.join(map(re.escape, _CHANNELS))})\b"
 )
 

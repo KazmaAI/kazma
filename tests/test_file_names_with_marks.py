@@ -27,7 +27,8 @@ def workspace(tmp_path, monkeypatch):
 def test_explicit_path(workspace):
     for name in ("تقرير.docx", "تقرِير.docx", "تـقْرِير.docx"):
         (workspace / name).touch()
-        for text in ("اقرأ " + name, "اقرأ:\n-" + name, "اقرأ ./" + name):  # a list's dash is no part of it
+        for before in (" ", ":\n-", " ./", " /", " ../", " ...", ":", " Q:"):  # no part of the name
+            text = "اقرأ" + before + name
             found = entities.resolve_entities(text=text, attachments=None, acts=())
             assert [f.filename for f in found.files] == [name]
 
@@ -107,11 +108,18 @@ def test_ambiguous_read(workspace):
     assert found.ambiguous == ("source_file",)
 
 
+def test_article_before_marks():
+    files = [ResolvedFile(path=name, filename=name) for name in ("تَقرير.docx", "تقرير.docx")]
+    for text, file in (("حول التَقرير", files[0]), ("حول التقرير", files[1])):
+        assert entities.named_files(files, text) == [file]
+
+
 @pytest.mark.parametrize("target,standard,gulf", [
     ("telegram", "وأرسله إلى تيليجرام", "ودزه على Telegram"),
+    ("telegram", "وأرسله بالتليجرام", "ودزه ع تلغرام"),
     ("discord", "فارسلها عبر ديسكورد", "دزها في Discord"),
     ("slack", "أرسله على سلاك", "وطرشه لـSlack"),
-    ("whatsapp", "فأرسله في واتساب", "ودزها عبر WhatsApp"),
+    ("whatsapp", "فأرسله لي في واتساب", "ودزها لنا عبر WhatsApp"),
     ("email", "وابعته عبر البريد الإلكتروني", "فطرشه على الإيميل"),
 ])
 def test_delivery(target, standard, gulf):

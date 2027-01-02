@@ -90,7 +90,8 @@ def named_files(files: Sequence[ResolvedFile], text: str, *, stems: bool = True)
     selected = set()
     for name in said:
         group = [i for i, key in enumerate(names) if key == name]
-        exact = [i for i in group if says(text, written[i])]
+        # Behind its article a name with marks is no word of its own: "التَقرير".
+        exact = [i for i in group if says(text, written[i])] or [i for i in group if written[i] in text]
         if len(group) > 1 and (not exact or len({written[i] for i in exact}) != len(exact)):
             return []
         selected.update(exact or group)
@@ -127,10 +128,11 @@ def resolve_entities(
     # 2. Explicit paths in text
     text_candidates: list[ResolvedFile] = []
     pinned_names = {f.filename for f in att_candidates}
-    paths = (m[1] or m[2] or m[0].lstrip("-") for m in _EXPLICIT_PATH_RE.finditer(text or ""))
-    for raw in dict.fromkeys(paths):
-        if raw not in pinned_names:
-            matches = _candidates(raw, in_text=True)
+    # "../report.pdf" as written, else the name behind the dots: a list's dash or a slash is often no path.
+    paths = ((m[1] or m[2] or m[0], m[3] or "") for m in _EXPLICIT_PATH_RE.finditer(text or ""))
+    for raw, bare in dict.fromkeys(paths):
+        if raw not in pinned_names and bare not in pinned_names:
+            matches = _candidates(raw, in_text=True) or (bare != raw and bare and _candidates(bare, in_text=True)) or []
             if len(matches) > 1 and not ambiguous:
                 ambiguous.append("source_file")
             text_candidates.extend(matches)
