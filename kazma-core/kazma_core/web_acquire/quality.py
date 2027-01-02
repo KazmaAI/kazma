@@ -15,6 +15,11 @@ _LOGIN_TITLE = re.compile(
 _TITLE_SCAN, TITLE_MAX = 200_000, 300
 
 
+def _one_line(text: str) -> str:
+    shown = (c for c in text if c.isspace() or c in "\u200c\u200d" or not unicodedata.category(c).startswith("C"))
+    return " ".join("".join(shown).split())[:TITLE_MAX]
+
+
 class _PageTitle(HTMLParser):
     """A page's own title stands before its body; a drawing in the body can have a <title> too."""
 
@@ -25,7 +30,8 @@ class _PageTitle(HTMLParser):
         self.over = False
 
     def handle_starttag(self, tag, attrs):
-        self.over = self.over or tag in ("body", "svg")
+        if tag in ("body", "svg") and not self.over:
+            self.over, self.reading = True, None  # a <title> that never closed is none
         if self.over:
             return
         if tag == "title":
@@ -33,11 +39,11 @@ class _PageTitle(HTMLParser):
         elif tag == "meta" and not self.shared:
             fields = dict(attrs)
             if (fields.get("property") or fields.get("name") or "").strip().lower() == "og:title":
-                self.shared = fields.get("content") or ""
+                self.shared = _one_line(fields.get("content") or "")
 
     def handle_endtag(self, tag):
         if tag == "title" and self.reading is not None:
-            self.title, self.reading = self.title or "".join(self.reading).strip(), None
+            self.title, self.reading = self.title or _one_line("".join(self.reading)), None
 
     def handle_data(self, data):
         if self.reading is not None:
@@ -48,9 +54,7 @@ def page_title(html: str) -> str:
     """The page's <title>, else its og:title, on one line; "" for a page without one."""
     page = _PageTitle()
     page.feed(html[:_TITLE_SCAN])
-    shown = (c for c in page.title or page.shared
-             if c.isspace() or c in "\u200c\u200d" or not unicodedata.category(c).startswith("C"))
-    return " ".join("".join(shown).split())[:TITLE_MAX]
+    return page.title or page.shared
 
 
 class LoginRequiredError(ValueError):

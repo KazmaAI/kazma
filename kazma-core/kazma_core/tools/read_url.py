@@ -1446,7 +1446,7 @@ async def read_url(
         return message + "\n" + result.notice()
     full = result.text
     title = result.meta.get("title", "")
-    prefix = f"Title: {title}\n" if title and not full.lstrip("# \n").startswith(title) else ""
+    prefix = f"Title: {title}\n" if title and full.lstrip("# \n").partition("\n")[0].strip() != title else ""
     window = _slice_window(full, offset=int(offset or 0), max_chars=max_chars)
     # Fenced as untrusted (audit F-09). A fetched page is the single largest
     # source of attacker-controlled text in the system, and it used to reach

@@ -55,6 +55,7 @@ def html_read(ladder):
     ("", "No title here.", None),
     ('<meta content="Only OG" property="og:title">', "Body text.", "Only OG"),
     ("<title>First Line</title>", "First Line\nThen more text.", None),
+    ("<title>News</title>", "Newsletters keep you updated.", "News"),
 ])
 async def test_page_title_in_answer(ladder, html_read, head, text, expected):
     answer = await html_read(f"<html><head>{head}</head><body><p>{text}</p></body></html>", text)
@@ -77,6 +78,7 @@ async def test_title_inside_fence_cache_and_not_in_text(ladder, html_read):
 @pytest.mark.parametrize("html, title", [
     ("<body><svg><title>Menu</title></svg><p>Text</p></body>", ""), ("<title>Never closed <p>Text", ""),
     ("<title> </title><meta name='og:title' content='Shared'>", "Shared"), ("<title>One</title><title>Two</title>", "One"),
+    ("<title>\u200b</title><meta property='og:title' content='Real'>", "Real"),
     ("<title>\u202eevil\u2066 \u0000x</title>", "evil x"), ("<title>" + "ا" * 400 + "</title>", "ا" * 300),
 ])
 def test_page_title(html, title):
