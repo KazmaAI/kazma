@@ -16,7 +16,7 @@ import logging
 import re
 from typing import Any
 
-__all__ = ["MAX_ATTEMPTS", "MAX_WAIT", "MIN_WAIT", "RETRYABLE_EXCEPTIONS", "failure_words", "friendly_llm_error", "friendly_tool_error", "load_retry_config"]
+__all__ = ["MAX_ATTEMPTS", "MAX_WAIT", "MIN_WAIT", "RETRYABLE_EXCEPTIONS", "failure_words", "friendly_llm_error", "friendly_tool_error", "load_retry_config", "retry_hint"]
 
 logger = logging.getLogger(__name__)
 
@@ -126,23 +126,42 @@ def failure_words(user_text: str | None, en: str, ar: str) -> str:
     return in_their_language(_prompt(user_text), en, ar)
 
 
+def retry_hint(user_text: str | None) -> str:
+    return " " + failure_words(user_text, "Send your message again in a moment.", "أعد إرسال رسالتك بعد قليل.")
+
+
+def _reason(exc: Exception, user_text: str | None) -> str:
+    from kazma_core.llm_provider import provider_text
+
+    # Keep the client's masked detail, dropping its diagnostic prefix and endpoint.
+    detail = provider_text(exc, spaces=True, limit=None)
+    if detail.startswith(("LLM call failed", "LLM stream failed")) and ": " in detail:
+        detail = detail.partition(": ")[2]
+    if not detail:
+        return ""
+    return " " + failure_words(user_text, "The provider says: ", "نصّ المزوّد: ") + detail[:240]
+
+
 def friendly_llm_error(
     exc: Exception, *, model: str = "", base_url: str = "", user_text: str | None = None
 ) -> str:
-    """Describe the failure without quoting the endpoint, exception or response body."""
+    """Name the failure and give the next step before the turn checks its receipts."""
     from kazma_core.errors import redact_secrets
 
     def say(en: str, ar: str) -> str:
         return "⚠️ " + failure_words(user_text, en, ar)
 
+    def temporary(en: str, ar: str) -> str:
+        return say(en, ar) + retry_hint(user_text)
+
     kind = getattr(exc, "kind", "")
-    model = redact_secrets(model.strip()) if re.fullmatch(r"[A-Za-z][\w-]*(?:\.\d[\w-]*)*", model.strip()) else ""
     if kind == "content_refused":
         from kazma_core.agent.content_refusal import refusal_failed_text
+        model = redact_secrets(model.strip()) if re.fullmatch(r"[A-Za-z][\w-]*(?:\.\d[\w-]*)*", model.strip()) else ""
         return refusal_failed_text(_prompt(user_text or ""), model, backup_tried=bool(getattr(exc, "backup_tried", False)))
 
     if kind == "unusable_answer":
-        # Only the fixed category from _describe_body / _answer_problem, never its sample.
+        # Preserve the structured, masked error description, never a raw body sample.
         sent = getattr(exc, "answer", "")
         descriptions = (
             ("an HTML page", "صفحة HTML"), ("text that is not JSON", "نصًا بغير صيغة JSON"),
@@ -151,6 +170,8 @@ def friendly_llm_error(
             ("an answer with no choices", "ردًا بلا خيارات"), ("a stream with no choices", "بثًا بلا خيارات"),
         )
         en, ar = next((pair for pair in descriptions if sent.startswith(pair[0])), ("unusable data", "بيانات غير صالحة"))
+        if sent.startswith("an error instead of an answer: "):
+            en, ar = (label + ": " + redact_secrets(sent.partition(": ")[2])[:200] for label in (en, ar))
         return say(f"The provider replied with {en}, not with a model answer. Check the provider or switch models.",
                    f"أرسل المزوّد {ar} بدلًا من إجابة النموذج. تحقّق من المزوّد أو اختر نموذجًا آخر.")
 
@@ -165,8 +186,6 @@ def friendly_llm_error(
                               "تسجيل الدخول هذا خاص بمساحة المالك. اختر مزوّدًا آخر."),
         "context_overflow": ("The request exceeds the model's context window. Choose a model with a larger window.",
                              "يتجاوز الطلب سعة سياق النموذج. اختر نموذجًا بسعة أكبر."),
-        "stream_truncated": ("The connection closed and the model's answer was cut off. Check the provider.",
-                             "انقطع الاتصال قبل اكتمال إجابة النموذج. تحقّق من المزوّد."),
     }
     if kind in reasons:
         return say(*reasons[kind])
@@ -175,6 +194,8 @@ def friendly_llm_error(
     if variable and not re.fullmatch(r"[A-Z0-9_]+_KEY", variable):
         kind, variable = "auth", ""
     if variable or kind == "auth" or status in (401, 403):
+        from urllib.parse import urlsplit
+
         try:
             from kazma_ui.i18n import t
         except ImportError:
@@ -184,53 +205,56 @@ def friendly_llm_error(
             return say("The provider rejected the API key. Check it in Settings.", "رفض المزوّد المفتاح. راجعه في الإعدادات.")
 
         if variable:
-            en, ar = (t("settings.provider_check.missing_key", lang, variable=variable) for lang in ("en", "ar"))
+            host = getattr(exc, "missing_key_host", "") if variable == "CUSTOM_API_KEY" else ""
+            words = f"settings.provider_check.missing_{'server_' if host else ''}key"
+            en, ar = (t(words, lang, variable=variable, host=host) for lang in ("en", "ar"))
             if getattr(exc, "openai_key_unused", False):
                 en, ar = (f"{said} {t('settings.provider_check.openai_key_scope', lang)}"
                           for said, lang in ((en, "en"), (ar, "ar")))
         else:
-            en = t("settings.provider_check.rejected_key", "en", target=f" by {model}" if model else "")
-            ar = t("settings.provider_check.rejected_key", "ar", target=f" ({model})" if model else "")
+            try:
+                host = urlsplit(base_url.strip()).hostname
+            except ValueError:
+                host = None
+
+            where = redact_secrets(" / ".join(p for p in (model.strip(), host) if p))
+            en = t("settings.provider_check.rejected_key", "en", target=f" by {where}" if where else "")
+            ar = t("settings.provider_check.rejected_key", "ar", target=f" ({where})" if where else "")
         return say(en, ar)
 
     if status == 402 or "has no credit left" in str(exc):
         return say("The provider account has no credit left. Top it up or switch providers.",
                    "نفد رصيد حساب المزوّد. اشحن الرصيد أو اختر مزوّدًا آخر.")
+    if kind == "stream_truncated":
+        return temporary("The connection closed and the model's answer was cut off.", "انقطع الاتصال قبل اكتمال إجابة النموذج.")
     if kind == "rate_limit_exhausted" or status == 429:
         attempts = int(getattr(exc, "attempts", 0) or 0)
         waited = float(getattr(exc, "waited_s", 0.0) or 0.0)
         en = f" It refused {attempts} requests in a row, over {waited:.0f} seconds of waiting." if attempts > 1 else ""
         ar = f" عدد الطلبات المرفوضة تباعًا {attempts}، ومدة الانتظار بالثواني {waited:.0f}." if attempts > 1 else ""
-        return say(f"The provider is limiting requests (HTTP 429).{en} Wait a minute or switch providers.",
-                   f"يحدّ المزوّد من عدد الطلبات (HTTP 429).{ar} انتظر دقيقة أو اختر مزوّدًا آخر.")
-    if status and 500 <= status < 600:
-        return say(f"The provider reported a server error (HTTP {status}). Wait a moment or switch providers.",
-                   f"حدث خطأ في خادم المزوّد (HTTP {status}). انتظر قليلًا أو اختر مزوّدًا آخر.")
-    if status and 400 <= status < 500 and status != 408:
-        return say(f"The provider rejected the request (HTTP {status}). Check the request or switch models.",
-                   f"رفض المزوّد الطلب (HTTP {status}). راجع الطلب أو اختر نموذجًا آخر.")
+        return temporary(f"The provider is limiting requests (HTTP 429).{en}", f"يحدّ المزوّد من عدد الطلبات (HTTP 429).{ar}")
+    if status in range(500, 600):
+        return temporary(f"The provider reported a server error (HTTP {status}).", f"حدث خطأ في خادم المزوّد (HTTP {status}).")
+    if status in range(400, 500) and status != 408:
+        return say(f"The provider rejected the request (HTTP {status}).", f"رفض المزوّد الطلب (HTTP {status}).") + _reason(exc, user_text)
     import httpx
     for cause in _causes(exc):
         if isinstance(cause, (TimeoutError, httpx.TimeoutException)) or status == 408:
-            return say("The request timed out waiting for the model. Check the provider.",
-                       "انتهت المهلة أثناء انتظار ردّ النموذج. تحقّق من المزوّد.")
+            return temporary("The request timed out waiting for the model.", "انتهت المهلة أثناء انتظار ردّ النموذج.")
         if (isinstance(cause, ConnectionRefusedError) or "connection refused" in str(cause).lower()
                 or isinstance(cause, (ConnectionError, httpx.ConnectError)) and str(cause).lower() == "refused"):
-            return say("The provider refused the connection. Check the model service.",
-                       "رفض المزوّد الاتصال. تحقّق من خدمة النموذج.")
+            return temporary("The provider refused the connection.", "رفض المزوّد الاتصال.")
         if isinstance(cause, (httpx.RemoteProtocolError, httpx.ReadError, ConnectionResetError)):
-            return say("The connection dropped during the reply. Check the provider.",
-                       "انقطع الاتصال أثناء الردّ. تحقّق من المزوّد.")
+            return temporary("The connection dropped during the reply.", "انقطع الاتصال أثناء الردّ.")
         if isinstance(cause, (ConnectionError, httpx.ConnectError)):
-            return say("Could not connect to the model. Check the service.", "تعذّر الاتصال بالنموذج. تحقّق من الخدمة.")
-    return say("The model request failed. Check the provider or choose another model.",
-               "فشل طلب النموذج. تحقّق من المزوّد أو اختر نموذجًا آخر.")
+            return temporary("Could not connect to the model.", "تعذّر الاتصال بالنموذج.")
+    return say("The model request failed.", "فشل طلب النموذج.") + _reason(exc, user_text)
 
 
-def friendly_tool_error(exc: Exception, *, user_text: str | None = None) -> str:
+def friendly_tool_error(exc: Exception) -> str:
     """Map tool execution failures to user-friendly messages."""
     if isinstance(exc, ConnectionError):
-        return failure_words(user_text, "Error: Could not connect to the service.", "خطأ: تعذّر الاتصال بالخدمة.")
+        return "Error: Could not connect to the service. Check your internet connection."
     if isinstance(exc, TimeoutError):
-        return failure_words(user_text, "Error: The request timed out.", "خطأ: انتهت مهلة الطلب.")
-    return failure_words(user_text, "Error: The tool failed.", "خطأ: تعذّر تنفيذ الأداة.")
+        return "Error: The request timed out. Please try again."
+    return f"Error: {exc}"

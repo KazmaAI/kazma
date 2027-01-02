@@ -173,7 +173,7 @@ def test_friendly_llm_error_marks_warnings():
         LLMError("LLM call failed (HTTP 400): bad image", transient=False)
     )
     assert permanent_msg.startswith("⚠️")
-    assert "HTTP 400" in permanent_msg and "bad image" not in permanent_msg
+    assert "bad image" in permanent_msg
 
 
 def test_friendly_llm_error_truncates_long_messages():

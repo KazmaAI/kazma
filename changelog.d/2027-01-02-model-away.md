@@ -2,4 +2,4 @@
 
 **Chat** · Kazma explains model failures in the language of your message.
 
-If a tool already finished work, Kazma lists the confirmed results first and tells you how to continue. She distinguishes a provider server error from a refused connection, a timeout and an empty reply.
+Kazma names the provider for key problems and shows a short, masked reason for rejected requests. After a temporary failure, she asks you to resend your message. If a tool already changed or sent something, she lists the confirmed work once and asks you to continue.

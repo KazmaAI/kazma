@@ -530,14 +530,13 @@ def _web_command(lang: str) -> bool:
 def _model_away(question: str) -> bool:
     from kazma_core.agent.graph_respond import _partial_notice
     from kazma_core.llm_provider import LLMError
-    from kazma_core.retry import friendly_llm_error, friendly_tool_error
+    from kazma_core.retry import friendly_llm_error
 
     replies = [_partial_notice({}, [{"role": "user", "content": question}], max_hit=True, junk_final=False, summary="")]
     for kind in ("rate_limit_exhausted", "unusable_answer", "stream_truncated", "model_not_allowed", "content_refused",
                  "daily_limit", "owner_environment", "own_key_unreadable", "context_overflow", "auth", ""):
-        replies.append(friendly_llm_error(LLMError("private", kind=kind), user_text=question, model="192.0.2.10"))
-    replies.extend(friendly_tool_error(e, user_text=question) for e in (TimeoutError(), ConnectionError(), RuntimeError("private")))
-    return all("private" not in r and "192.0.2.10" not in r and detect_user_language(r) == detect_user_language(question) for r in replies)
+        replies.append(friendly_llm_error(LLMError("password=private", kind=kind), user_text=question))
+    return all("private" not in r and detect_user_language(r) == detect_user_language(question) for r in replies)
 
 
 def _receipt_line(turn: tuple[str, str]) -> bool:

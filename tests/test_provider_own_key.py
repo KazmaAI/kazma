@@ -274,7 +274,7 @@ async def test_generic_requests(monkeypatch, wire, url, saved, custom, general, 
                     ("مرحبا بك", ("الإعدادات", "المتغيّر OPENAI_API_KEY مخصّص لعنوان OpenAI وحده.")),
                 ):
                     message = friendly_llm_error(caught.value, user_text=prompt)
-                    assert all(w in message for w in (*words, "CUSTOM_API_KEY")) and "owner.example" not in message
+                    assert all(w in message for w in (*words, "owner.example", "CUSTOM_API_KEY"))
                     assert "openai-only" not in message
         assert (await list_models(reg, entry)).models == ["mine"]
         assert (await check_model(entry, "mine"))["ok"] is bool(expected)
@@ -309,7 +309,7 @@ async def test_a_name_without_a_row_uses_the_generic_address(wire, name, url):
             with pytest.raises(LLMError) as caught:
                 await client.chat(messages)
             said = friendly_llm_error(caught.value, user_text="Hello there")
-            assert "owner.example" not in said and "CUSTOM_API_KEY" in said
+            assert "owner.example" in said and "CUSTOM_API_KEY" in said
         else:
             assert (await client.chat(messages)).content == "ok"
     finally:
@@ -393,7 +393,7 @@ def test_generic_key_hint(monkeypatch):
     with pytest.raises(LLMError) as caught:
         ModelRegistry({"llm.base_url": url}).get_client()._require_usable_key()
     message = friendly_llm_error(caught.value)
-    assert "CUSTOM_API_KEY" in message and "owner.example" not in message
+    assert "CUSTOM_API_KEY" in message and "owner.example" in message
     assert "OPENAI_API_KEY" not in message and "private-tail" not in message
 
 

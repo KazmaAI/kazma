@@ -226,10 +226,11 @@ class TestFriendlyErrors:
         assert "timed out" in msg
 
     def test_friendly_tool_error_generic(self) -> None:
+        """Other exceptions pass through."""
         from kazma_core.retry import friendly_tool_error
 
         msg = friendly_tool_error(RuntimeError("something broke"))
-        assert "something broke" not in msg and "tool failed" in msg
+        assert "something broke" in msg
 
 
 class TestRetryModuleInternals:
@@ -286,14 +287,24 @@ class TestRetryModuleInternals:
         )
 
     def test_friendly_llm_error_generic(self) -> None:
+        """Generic exceptions pass through with message."""
         from kazma_core.retry import friendly_llm_error
 
         msg = friendly_llm_error(RuntimeError("something weird"))
-        assert "something weird" not in msg and "model request failed" in msg
+        assert "something weird" in msg
 
 
 class TestAuthErrorNamesTheProvider:
-    """Identify the model on a 401 without exposing its endpoint."""
+    """A 401 must say WHICH provider rejected the call.
+
+    With several providers configured, "update your credentials" does not say
+    whose. On 2026-09-11 an operator had one working provider and eight
+    carrying a placeholder key; every model they picked outside the working one
+    produced this message, and it took five rounds of debugging to learn that
+    the credential was fine and the *provider behind the chosen model* was not.
+    The message had all the information it needed at the call site and threw it
+    away.
+    """
 
     @staticmethod
     def _auth_error():
@@ -301,7 +312,7 @@ class TestAuthErrorNamesTheProvider:
 
         return LLMError("LLM call failed (HTTP 401): invalid api key", transient=False)
 
-    def test_the_model_is_named_without_the_address(self):
+    def test_the_endpoint_and_model_are_named(self):
         from kazma_core.retry import friendly_llm_error
 
         msg = friendly_llm_error(
@@ -310,7 +321,7 @@ class TestAuthErrorNamesTheProvider:
             base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         )
         assert "qwen3.8-max" in msg
-        assert "dashscope-intl.aliyuncs.com" not in msg
+        assert "dashscope-intl.aliyuncs.com" in msg
 
     def test_it_still_reads_cleanly_with_no_context(self):
         """Callers that do not know the provider must not emit a dangling 'by'."""
