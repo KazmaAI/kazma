@@ -161,18 +161,18 @@ async def prepare(state, client, model, allow, messages, text, mode, query):
 
     who = bound_asker() or ""
     answers = state.get("local_memory_answers") or {}
-    interactive = _interactive(state, allow, who)
-    key = "local_memory:" + who
-    # A pending question already started with sharing off. Consume its answer on replay.
-    resuming = interactive and _card_answer(0, field=key) is not None
-    if state.get("iteration"):
-        shared = state.get("local_memory_shared") is True and state.get("local_memory_mode") == "open"
-    else:
-        shared = not resuming and await asyncio.to_thread(_share_enabled)
-    patch = {"local_memory_mode": "closed", "local_memory_shared": shared}
-    if not state.get("iteration") or shared:
+    patch = {"local_memory_mode": "closed", "local_memory_shared": False}
+    if not state.get("iteration"):
         patch["local_memory_notice"] = False
     try:
+        interactive = _interactive(state, allow, who)
+        # A pending question already started with sharing off. Consume its answer on replay.
+        resuming = interactive and _card_answer(0, field="local_memory:" + who) is not None
+        if state.get("iteration"):
+            shared = state.get("local_memory_shared") is True and state.get("local_memory_mode") == "open"
+        else:
+            shared = not resuming and await asyncio.to_thread(_share_enabled)
+        patch["local_memory_shared"] = shared
         local = not shared and await asyncio.to_thread(_local_ref, client, model or "", next_call=True)
         # With nothing marked there is nothing to leave out: the turn reads as before, other replicas' rows too.
         if not resuming and (shared or local or (interactive and answers.get(who) == "yes")
