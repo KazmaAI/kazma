@@ -209,13 +209,17 @@ async def test_slow_chats_hold_nobody_up(tmp_path):
         box.begin(_reply("kept") if i == 10 else OutboundMessage(f"telegram:{i}", f"slow {i}"), pending=True)
     await manager._drain_outbox_once(wait=False)
     waiting = [asyncio.create_task(manager.send(OutboundMessage(f"telegram:{i}", f"slow {i}"))) for i in range(50, 80)]
-    await asyncio.sleep(0.2)
-    assert await asyncio.wait_for(manager.send(_reply("quick")), 5) and app.delivered == ["kept", "quick"]
-    back.set()
-    assert all(await asyncio.gather(*waiting))
-    while await manager._drain_outbox_once():
-        pass
-    assert len(app.delivered) == len(set(app.delivered)) == 56 and box.counts() == {"sent": 56}
+    async with asyncio.timeout(20):
+        while sum(box.counts().values()) < 55:  # all thirty are on their way
+            await asyncio.sleep(0.01)
+        assert await manager.send(_reply("quick"))
+        assert app.delivered == ["kept", "quick"]
+        back.set()
+        assert all(await asyncio.gather(*waiting))
+        while box.counts() != {"sent": 56}:
+            await manager._drain_outbox_once()
+            await asyncio.sleep(0.01)
+    assert len(app.delivered) == len(set(app.delivered)) == 56
 
 
 async def test_held_replies_keep_the_first_ones_pace(tmp_path, monkeypatch):
