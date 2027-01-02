@@ -54,6 +54,7 @@ from weakref import WeakValueDictionary
 from kazma_core.background import spawn_background
 from kazma_core.observability.log_words import error_for_log
 from kazma_core.tools.send_message import SendResult
+from kazma_gateway.chat_outbox import HOLD_LATER_S
 
 if TYPE_CHECKING:
     from kazma_gateway.receive_log import ReceiveLog
@@ -695,7 +696,6 @@ def _links_unknown() -> bool:
 
 #: How often the outbox loop tries again what the platforms did not take.
 _OUTBOX_POLL_S = 10.0
-_HOLD_LATER_REPLIES_S = 120.0
 #: A reply sent later than this after its first try says it is late.
 _LATE_AFTER_S = 60.0
 
@@ -812,7 +812,6 @@ class GatewayManager:
         self._outbox_task: asyncio.Task[None] | None = None
         self._outbox_workers: dict[str, asyncio.Task[None]] = {}
         self._outbox_claimed = 0
-        self._outbox_slots = asyncio.Semaphore(4)
         self._outbox_lock = asyncio.Condition()
         self._admissions: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
@@ -1220,26 +1219,26 @@ class GatewayManager:
         async def deliver(batch: list) -> None:
             complete = False
             try:
-                # A slow chat may hold the poller's few slots, never another chat's new reply.
-                async with nullcontext() if through else self._outbox_slots:
-                    for item in batch:
-                        if self._shutdown.is_set():
-                            return
-                        state = await retry(*item)
-                        if state in ("pending", "not_sent") and time.time() - item[2] < _HOLD_LATER_REPLIES_S:
-                            return
-                    complete = True
-                    if tried is not None:
-                        tried.extend(item[0] for item in batch)
+                for item in batch:
+                    if self._shutdown.is_set():
+                        return
+                    state = await retry(*item)
+                    if state in ("pending", "not_sent") and time.time() - item[2] < HOLD_LATER_S:
+                        return
+                complete = True
+                if tried is not None:
+                    tried.extend(item[0] for item in batch)
             except (sqlite3.Error, OSError) as exc:
                 logger.warning("[Gateway] chat retry interrupted: %s", type(exc).__name__)
             finally:
-                if not complete:
-                    await asyncio.to_thread(outbox.release_reserved, [item[0] for item in batch])
-                async with self._outbox_lock:
-                    workers.pop(batch[0][1].target_id)
-                    self._outbox_claimed -= 0 if through else len(batch)
-                    self._outbox_lock.notify_all()
+                try:
+                    if not complete:
+                        await asyncio.to_thread(outbox.release_reserved, [item[0] for item in batch])
+                finally:  # also when a stop comes meanwhile: this chat's next reply waits for it
+                    async with self._outbox_lock:
+                        workers.pop(batch[0][1].target_id)
+                        self._outbox_claimed -= 0 if through else len(batch)
+                        self._outbox_lock.notify_all()
 
         async with self._outbox_lock:
             workers = self._outbox_workers

@@ -206,16 +206,44 @@ async def test_slow_chats_hold_nobody_up(tmp_path):
     app = Slow()
     manager, box = _manager(tmp_path, app)
     for i in range(25):  # more chats than the poller takes at once, all kept and due
-        box.begin(OutboundMessage(f"telegram:{i}", f"slow {i}"), pending=True)
+        box.begin(_reply("kept") if i == 10 else OutboundMessage(f"telegram:{i}", f"slow {i}"), pending=True)
     await manager._drain_outbox_once(wait=False)
     waiting = [asyncio.create_task(manager.send(OutboundMessage(f"telegram:{i}", f"slow {i}"))) for i in range(50, 80)]
     await asyncio.sleep(0.2)
-    assert await asyncio.wait_for(manager.send(_reply("quick")), 5) and app.delivered == ["quick"]
+    assert await asyncio.wait_for(manager.send(_reply("quick")), 5) and app.delivered == ["kept", "quick"]
     back.set()
     assert all(await asyncio.gather(*waiting))
     while await manager._drain_outbox_once():
         pass
     assert len(app.delivered) == len(set(app.delivered)) == 56 and box.counts() == {"sent": 56}
+
+
+async def test_held_replies_keep_the_first_ones_pace(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from kazma_gateway import gateway
+
+    clock = [1000.0]
+    for module in (gateway, chat_outbox):
+        monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: clock[0]))
+    app = _Fake(["refused"] * 50)
+    manager, box = _manager(tmp_path, app)
+    assert not await manager.send(_reply("one"))
+    clock[0] += 5
+    said = await manager.send_result(_reply("two"))
+    assert said.outcome == "not_sent" and "kept and follows it" in said and app.calls == 2
+    tries = []
+    for _ in range(18):  # the poller's passes until the first one is over three minutes old
+        clock[0] += 10
+        before = app.calls
+        await manager._drain_outbox_once()
+        tries += [round(clock[0] - 1000)] * (app.calls - before)
+    assert tries == [35, 105, 125, 125, 155, 155], "the first at its own pace, both from two minutes on"
+    app.answers.clear()
+    clock[0] += 900
+    while await manager._drain_outbox_once():
+        pass
+    assert [t.splitlines()[-1] for t in app.delivered] == ["one", "two"]
 
 
 async def test_receipt_beyond_a_full_batch(tmp_path):

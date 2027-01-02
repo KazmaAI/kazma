@@ -50,12 +50,14 @@ from kazma_core.tools.send_message import SendResult
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["GIVE_UP_AFTER_S", "RETRY_WAITS_S", "ChatOutbox"]
+__all__ = ["GIVE_UP_AFTER_S", "HOLD_LATER_S", "RETRY_WAITS_S", "ChatOutbox"]
 
 #: Waits between tries of a reply nothing of which arrived; the last repeats.
 RETRY_WAITS_S = (30.0, 60.0, 120.0, 240.0, 480.0, 900.0)
 #: A reply not taken this long after it was first tried is undeliverable.
 GIVE_UP_AFTER_S = 2 * 3600.0
+#: A reply that is refused holds the chat's later ones back until it is this old.
+HOLD_LATER_S = 120.0
 #: A claimed row's lease (the loop's sends are bounded well under it).
 LEASE_S = 300.0
 #: Settled rows (no text left in them) are kept this long, then purged.
@@ -205,8 +207,10 @@ class ChatOutbox:
             state, _, reason = unwritten
         if state == "sent":
             return SendResult.sent(target)
-        if state in ("sending", "partial", "unknown"):
+        if state in ("reserved", "sending", "partial", "unknown"):
             return SendResult.uncertain(text, partial=state == "partial")
+        if state == "pending" and not reason:
+            reason = "an earlier reply to this chat is still waiting, this one is kept and follows it"
         return SendResult(reason) if reason and reason.startswith("Error:") else SendResult.refused(reason or state)
 
     def start_attempt(self, row_id: str) -> bool:
@@ -246,10 +250,14 @@ class ChatOutbox:
             elif now - row["created_at"] >= GIVE_UP_AFTER_S:
                 state = "undeliverable"
             else:
+                # A later reply tries this one again too: many of those don't make its own wait longer.
+                due = now + min(_retry_wait(row["attempts"]), max(RETRY_WAITS_S[0], 2 * (now - row["created_at"])))
                 c.execute(
                     "UPDATE outbox SET state = 'pending', owner = NULL, lease_until = NULL, "
-                    "next_attempt_at = ?, last_error = ? WHERE id = ?",
-                    (now + _retry_wait(row["attempts"]), error[:300] or None, row_id))
+                    "next_attempt_at = ?, last_error = ? WHERE id = ?", (due, error[:300] or None, row_id))
+                c.execute("UPDATE outbox SET next_attempt_at = max(next_attempt_at, ?) WHERE target_id = ? "
+                          "AND state IN ('pending', 'reserved') AND rowid > (SELECT rowid FROM outbox WHERE id = ?)",
+                          (min(due, row["created_at"] + HOLD_LATER_S), row["target_id"], row_id))
                 return "pending"
             c.execute(
                 "UPDATE outbox SET state = ?, payload = NULL, owner = NULL, lease_until = NULL, "
