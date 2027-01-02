@@ -104,17 +104,19 @@ async def test_local_and_unanswered(case):
 
 
 @pytest.mark.asyncio
-async def test_no_difference(case):
-    c = case
+async def test_no_difference(case, monkeypatch):
+    c, other_replicas = case, []
+    monkeypatch.setattr("kazma_core.memory.recall._merge_remote_state_hits", lambda *_, episodes, beliefs, **__: (
+        other_replicas.append(1) or (episodes, beliefs)))
     await c.run({**c.state, "messages": [{"role": "user", "content": "volcanoes براكين"}]})
     assert c.client.chat.await_count == 1 and c.secret not in str(c.client.chat.await_args)
     _fact(c.mem.db, "lives_in", c.value, tenant="default")
     await c.run()
-    assert c.client.chat.await_count == 2 and c.secret in str(c.client.chat.await_args)
+    assert c.client.chat.await_count == 2 and c.secret in str(c.client.chat.await_args) and not other_replicas
     c.mem.db.execute("DELETE FROM beliefs WHERE id=?", (c.bid,))
     c.mem.db.commit()
-    await c.run()
-    assert c.client.chat.await_count == 3 and c.secret in str(c.client.chat.await_args)
+    await c.run()  # Nothing is marked any more: the turn reads as it always did.
+    assert c.client.chat.await_count == 3 and c.secret in str(c.client.chat.await_args) and other_replicas
 
 
 def test_only_the_asker(team):

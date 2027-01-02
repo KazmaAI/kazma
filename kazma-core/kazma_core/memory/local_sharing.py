@@ -29,7 +29,9 @@ def sharing_closed() -> bool:
 def marked_tables() -> dict[str, str]:
     from kazma_core.memory.local_model import LOCAL_MARK
 
+    archived = LOCAL_MARK.replace("metadata_json", "json_extract(original_belief_json, '$.metadata_json')")
     return {"episodes": "local_model!=''",
+            "beliefs_archive": f"(CASE WHEN json_valid(original_belief_json) THEN {archived} END)!=''",
             **{t: f"({LOCAL_MARK})!=''" for t in ("beliefs", "entities", "memory_summaries")}}
 
 

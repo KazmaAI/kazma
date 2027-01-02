@@ -101,8 +101,6 @@ def _preview(state, messages, text, mode, query, model):
 
 
 def _differs(state, *args):
-    if not _marked(space_of_state(state)):
-        return False
     with read_only_diagnostic("local_closed"), local_sharing("closed"):
         closed = _preview(state, *args)
     with read_only_diagnostic("local_open"), local_sharing("open"):
@@ -138,7 +136,9 @@ async def prepare(state, client, model, allow, messages, text, mode, query):
         key = "local_memory:" + who
         # Consume the outstanding choice even if the matching fact changed while waiting.
         resuming = interactive and _card_answer(0, field=key) is not None
-        if not resuming and (local or (interactive and answers.get(who) == "yes")):
+        # With nothing marked there is nothing to leave out: the turn reads as before, other replicas' rows too.
+        if not resuming and (local or (interactive and answers.get(who) == "yes")
+                             or not await asyncio.to_thread(_marked, space_of_state(state))):
             patch["local_memory_mode"] = "open"
         elif not state.get("iteration") and who not in answers and (
                 resuming or await asyncio.to_thread(_differs, state, messages, text, mode, query, model)):
