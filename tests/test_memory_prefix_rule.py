@@ -81,6 +81,8 @@ DECLARED: dict[tuple[str, str], str] = {
     (_M + "pasted_text.py", "_asked_about"): "a name asked about ('لعمر'), against names",
     (_M + "pasted_text.py", "_arabic_stems"): "against the closed list of headings",
     (_M + "time_words.py", "_weekdays_said"): "against the weekday names",
+    ("kazma-core/kazma_core/agent/intent/heuristics.py", "only_reads"):
+        _AND + " (the verbs that ask for a reading); each part is tried whole as well",
     ("kazma-core/kazma_core/council/prompts.py", "_attach"):
         "puts the proclitics a hidden name carried (the pattern's own closed set) back before the words that "
         "replace it; compares nothing with a word",

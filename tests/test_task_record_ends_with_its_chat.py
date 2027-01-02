@@ -3,7 +3,7 @@
 Four holes in how a chat's task record (``task_ledgers.db``) ended:
 
 - A chat deleted or cleared -- the chat page, the Dashboard, ``/reset`` on
-  the web and in the chat apps, the chat store's limit, a space erased --
+  the web and in the chat apps, a space erased --
   with no turn live returned before its record was scrubbed, and only a
   long-task runtime record was ever scrubbed: a chat app's next chat on the
   same thread got the old goal, steps and findings as its task note. The
@@ -119,7 +119,7 @@ def _thread() -> str:
 
 
 @pytest.mark.parametrize("runtime", [True, False], ids=["runtime-task", "plan-from-before"])
-@pytest.mark.parametrize("reason", ["chat_deleted", "chat_cleared", "space_erased", "chat_store_full"])
+@pytest.mark.parametrize("reason", ["chat_deleted", "chat_cleared", "space_erased"])
 def test_a_chat_gone_with_nothing_running_loses_its_task_record(ledger, store, reason, runtime):
     from kazma_ui.chat_runs_end import end_chat_runs
 
@@ -128,15 +128,6 @@ def test_a_chat_gone_with_nothing_running_loses_its_task_record(ledger, store, r
             findings=("Offer B has the longest warranty",))
     asyncio.run(end_chat_runs(thread, reason=reason))
     assert ledger.active_for(thread) is None
-    assert _emptied(ledger, thread)
-
-
-def test_from_a_thread_the_stores_limit_takes_the_record_too(ledger, store):
-    from kazma_ui.chat_runs_end import chat_went_away
-
-    thread = _thread()
-    _record(ledger, thread, goal="Draft the quarterly letter to the tenants", runtime=False)
-    chat_went_away(thread, reason="chat_store_full")
     assert _emptied(ledger, thread)
 
 
@@ -395,7 +386,7 @@ def test_the_task_check_never_routes_on_a_copy_the_store_refused(ledger, monkeyp
 
 # ── gate: every way a chat ends names a reason that decides its record ──
 
-ENDERS = frozenset({"end_chat_runs", "chat_went_away", "end_every_chat_run"})
+ENDERS = frozenset({"end_chat_runs", "_chat_went_away", "end_every_chat_run"})
 #: The reasons whose chat stays, and why its record is not taken whole.
 KEEPS = {
     "chat_archived": "the chat stays; a turn still running finishes in it",
@@ -440,8 +431,6 @@ def test_every_way_a_chat_ends_names_a_reason_that_decides_its_record():
     from kazma_ui.chat_runs_end import REASONS, RECORD_GOES
 
     found = chat_end_reasons(_product_sources())
-    # The ways it guards are read: the web and chat-app /reset, the deletes,
-    # the clear-all, the store's limit, a space erased.
     assert {"chat_deleted", "chat_cleared"} <= set(found), found
     assert len(found["chat_cleared"]) >= 3, found["chat_cleared"]  # web /reset, chat-app /reset, clear-all
     assert unclassified(found, RECORD_GOES) == []
@@ -451,8 +440,7 @@ def test_every_way_a_chat_ends_names_a_reason_that_decides_its_record():
     # A reason that is not a literal reaches the end through a caller that
     # names one (the chat delete's "deleted" or "moved").
     for where in found.get("?", set()):
-        assert where.startswith(("kazma-ui/kazma_ui/chat_delete.py", "kazma-ui/kazma_ui/chat_runs_end.py",
-                                 "kazma-ui/kazma_ui/session_manager.py")), where
+        assert where.startswith(("kazma-ui/kazma_ui/chat_delete.py", "kazma-ui/kazma_ui/chat_runs_end.py")), where
 
 
 def test_negative_control_a_new_reason_must_say_what_its_record_does():
