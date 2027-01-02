@@ -79,6 +79,10 @@
     return '<div class="empty-state" style="margin-top:1rem;">' + html + '</div>';
   }
 
+  function pollThreads() {
+    if (!document.hidden) window.KazmaReplay.loadThreads();
+  }
+
   // ── Public API ──
   window.KazmaReplay = {
     /** A thread named by the address (/replay?thread=...), opened once.
@@ -86,7 +90,6 @@
     _linked: '',
 
     init: function () {
-      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       try {
         // The incoming page's own ?thread= (data-thread): a soft navigation
         // from the chat's /replay link runs this before the push (2026-11-08).
@@ -94,19 +97,19 @@
         this._linked = (root && root.hasAttribute('data-thread')
           ? root.getAttribute('data-thread') : new URLSearchParams(window.location.search).get('thread')) || '';
       } catch (e) { this._linked = ''; }
-      this.loadThreads();
-      pollTimer = setInterval(this.loadThreads.bind(this), 10000);
+      this.retry();
       _registerSoftNavTeardown();
     },
 
     destroy: function () {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      document.removeEventListener('visibilitychange', pollThreads);
     },
 
     /** Stop polling + mark the panel as backend-unavailable (404/503). */
     _markUnavailable: function (status) {
       unavailable = true;
-      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      this.destroy();
       var sel = $('replay-thread-select');
       if (sel) {
         sel.innerHTML = '';
@@ -128,9 +131,10 @@
     /** Manual recovery after a server restart fixed the recorder. */
     retry: function () {
       unavailable = false;
-      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-      this.loadThreads();
-      pollTimer = setInterval(this.loadThreads.bind(this), 10000);
+      this.destroy();
+      pollThreads();
+      pollTimer = setInterval(pollThreads, 10000);
+      document.addEventListener('visibilitychange', pollThreads);
     },
 
     switchTab: function (name) {

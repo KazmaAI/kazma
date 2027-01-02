@@ -274,7 +274,7 @@ def conversations_for(
                     dict(r)
                     for r in conn.execute(
                         "SELECT session_id, thread_id, tenant_id, messages FROM sessions "
-                        "WHERE session_id = ? OR thread_id = ?",
+                        "WHERE session_id = ? OR thread_id = ? ORDER BY +rowid",
                         (key, key),
                     ).fetchall()
                 ]
@@ -319,7 +319,8 @@ def _id_rows(keys: list[str], sqlite_path: Path | None) -> list[dict[str, Any]]:
             marks = ",".join("?" for _ in part)
             rows.extend(dict(r) for r in conn.execute(
                 f"SELECT session_id, thread_id, tenant_id FROM sessions "
-                f"WHERE session_id IN ({marks}) OR thread_id IN ({marks})",
+                # Keep table order across both index branches, including shared legacy ids.
+                f"WHERE session_id IN ({marks}) OR thread_id IN ({marks}) ORDER BY +rowid",
                 (*part, *part),
             ).fetchall())
         finally:
