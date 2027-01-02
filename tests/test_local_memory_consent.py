@@ -77,6 +77,7 @@ async def test_answer(case, choice):
     assert uses == (2 if choice == "yes" else 0)
     assert checkpoint_payload_from_snapshot(done, "chat")["local_memory_answers"] == done["local_memory_answers"]
     fork = checkpoint_payload_from_snapshot(done, "fork")
+    assert fork["local_memory_mode"] == "closed"
     assert "__interrupt__" in await c.run({**fork, **c.state, "thread_id": "fork"}, "fork")
     with bind_scope("default", "someone"):
         assert "__interrupt__" in await c.run()

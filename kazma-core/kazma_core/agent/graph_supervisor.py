@@ -395,7 +395,7 @@ async def supervisor_node(
     turn_llm, routed_model = await _turn_client(llm, state, query if last_user_content else "", model_router)
     sharing, memory_read = await prepare(
         state, turn_llm, routed_model, allow_interrupt, messages, last_user_content, focus, query)
-    if sharing["local_memory_mode"] == "closed" and state.get("local_memory_mode") == "open":
+    if sharing["local_memory_mode"] == "closed" and state.get("local_memory_mode") != "closed":
         stale = {"memory_recall", "memory_incomplete", "memory_changes", "past_chats", "self_improvement"}
         messages = [m for m in messages if note_kind(m) not in stale]
     _stop_gen_patch.update(sharing)
