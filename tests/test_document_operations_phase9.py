@@ -605,7 +605,6 @@ def test_retention_expires_only_finished_documents(tmp_path, monkeypatch, backen
     from kazma_core.documents.admission import IntakeAdmissionStore
     from kazma_core.documents.jobs import JobNotFoundError, retry_key
     from kazma_core.documents.repository_pg import PostgresDocumentRepository
-
     cfg, repo, jobs, storage, _ = _store(tmp_path, gc_grace_seconds=0)
     db = queue = repo._conn
     IntakeAdmissionStore(jobs)
