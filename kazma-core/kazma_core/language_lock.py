@@ -39,21 +39,23 @@ _QUOTED_MATERIAL = (
 )
 
 
-_CODE_MARK = re.compile(r"`+|~{3,}")
+_CODE_MARK = re.compile(r"`+|^~{3,}", re.MULTILINE)
 _OBJECT = re.compile(r"[/\\_@\d]|\w\.\w")
-_QUOTED = re.compile(r'''"[^"\n]*"|'[^'\n]*'|«[^«»\n]*»|“[^“”\n]*”''')
+_QUOTED = re.compile(r'''"[^"\n]*"|(?<!\w)'[^'\n]*'(?!\w)|«[^«»\n]*»|“[^“”\n]*”''')
 
 
 def _sentence_words(text: str) -> list[str]:
     """Keep the prose around code, file names, addresses and identifiers."""
-    # Scan delimiter runs once. A lone backtick inside a fence cannot end it.
+    # Scan delimiter runs once. A lone backtick inside a fence cannot end it, and one
+    # that nothing closes before a fence opens was an ordinary character.
     pieces = []
     start, marker = 0, ""
     for match in _CODE_MARK.finditer(text):
-        if not marker:
+        fence = len(marker) >= 3
+        if not marker or (not fence and len(match[0]) >= 3):
             pieces.append(text[start:match.start()])
             marker, start = match[0], match.end()
-        elif match[0] == marker:
+        elif match[0] == marker or (fence and match[0].startswith(marker)):
             marker, start = "", match.end()
     if len(marker) < 3:  # An unclosed block continues to the end.
         pieces.append(text[start:])

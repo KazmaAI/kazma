@@ -87,6 +87,9 @@ SENTENCES = [
     ("`npm run build`", "en", "en", "en"),
     ("👍 123", "unknown", "unknown", ""),
     ("", "unknown", "unknown", ""),
+    ("I'm checking src/app.py because it's أرامكو", "en", "en", "en"),
+    ("أصلح `هذا:\n```\nerror connecting to database server timeout\n```", "en", "ar", "ar"),
+    ("```\nمرحبا بك يا صديقي العزيز\n````\nWhy did this fail?", "ar", "en", "en"),
 ]
 
 
