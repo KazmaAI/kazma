@@ -4975,7 +4975,7 @@ def flush_access_bumps(conn: sqlite3.Connection, *, busy_ms: int | None = None) 
                 for start in range(0, len(ids), 500):
                     part = ids[start:start + 500]
                     conn.execute(
-                        f"UPDATE {table} SET access_count = COALESCE(access_count, 0) + ?, "  # nosec B608 - a table of a closed pair, '?' marks only
+                        f"UPDATE main.{table} SET access_count = COALESCE(access_count, 0) + ?, "  # nosec B608 - a table of a closed pair, '?' marks only
                         f"last_accessed = MAX(COALESCE(last_accessed, 0), ?) WHERE id IN ({','.join('?' * len(part))})",
                         (n, last, *part),
                     )

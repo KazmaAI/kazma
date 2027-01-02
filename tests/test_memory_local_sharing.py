@@ -89,6 +89,10 @@ def test_readers(mem, monkeypatch, secret, sessions_db):
         assert secret not in str(cut)
         assert "Lisbon" in cut[4] and "Public" in cut[5] and '"belief_count": 1' in cut[5]
         assert secret not in recall.format_recall_block(recall.recall(secret, tenant_id="default", conn=db))
+        used = "SELECT access_count FROM main.beliefs WHERE id=?"
+        before = db.execute(used, (now,)).fetchone()[0] or 0
+        recall.recall("Lisbon", tenant_id="default")
+        assert db.execute(used, (now,)).fetchone()[0] == before + 1  # a closed search counts its uses too
     assert db.execute("SELECT count(*) FROM episodes").fetchone()[0] == 2
 
 
