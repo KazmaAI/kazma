@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from typing import Any, NamedTuple
 
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.diagnostic_scope import writes_suppressed
 from kazma_core.memory.local_sharing import open_reader
 
 logger = logging.getLogger(__name__)
@@ -777,6 +778,11 @@ def register_memory_tools(registry: Any) -> None:
     def _own_list_message(text: str) -> bool:
         return text == _KEPT_OUT_READ or text.startswith("Error:")
 
+    def _list_reader(path):
+        conn = open_reader(path, check_same_thread=False, schema=not writes_suppressed())
+        conn.row_factory = sqlite3.Row
+        return conn
+
     def _mem_list_beliefs(q: str = "", limit: int = 30) -> str:
         if _recall_kept_out():
             return _KEPT_OUT_READ
@@ -785,7 +791,7 @@ def register_memory_tools(registry: Any) -> None:
         from kazma_core.safety.hitl import get_current_tenant_id
 
         try:
-            conn = open_reader(primary_memory_db(), check_same_thread=False, schema=True)
+            conn = _list_reader(primary_memory_db())
             tenant = get_current_tenant_id()
             lim = max(1, min(int(limit or 30), 100))
             sql = (
@@ -817,6 +823,8 @@ def register_memory_tools(registry: Any) -> None:
                 indent=2,
             )
         except Exception as exc:
+            if writes_suppressed():
+                raise
             logger.warning("[memory_list_beliefs] failed: %s", exc)
             return f"Error: memory_list_beliefs failed — {exc}"
     def _mem_list_entities(q: str = "", limit: int = 40) -> str:
@@ -827,7 +835,7 @@ def register_memory_tools(registry: Any) -> None:
         from kazma_core.safety.hitl import get_current_tenant_id
 
         try:
-            conn = open_reader(primary_memory_db(), check_same_thread=False, schema=True)
+            conn = _list_reader(primary_memory_db())
             tenant = get_current_tenant_id()
             lim = max(1, min(int(limit or 40), 100))
             sql = """
@@ -860,6 +868,8 @@ def register_memory_tools(registry: Any) -> None:
                 indent=2,
             )
         except Exception as exc:
+            if writes_suppressed():
+                raise
             logger.warning("[memory_list_entities] failed: %s", exc)
             return f"Error: memory_list_entities failed — {exc}"
     def _mem_invalidate(belief_id: str, forget_source_turn: bool = False) -> str:
@@ -1538,7 +1548,10 @@ def register_memory_tools(registry: Any) -> None:
             asker = bound_asker()
             asked = int(limit or 1)
             limit = max(1, min(asked, RECALL_LIMIT_MAX))
-            result = v2_recall(query, limit=limit, tenant_id=get_current_tenant_id(), asker=asker)
+            result = v2_recall(query, limit=limit, tenant_id=get_current_tenant_id(), asker=asker,
+                               local_only=writes_suppressed())
+            if writes_suppressed() and (result.degraded or result.beside_unread):
+                raise RuntimeError("Incomplete memory preview")
             if result.failed:
                 # Recall catches its own failures and says so in `degraded`
                 # (AUD-026): no search ran, so neither "nothing found" nor
@@ -1585,6 +1598,8 @@ def register_memory_tools(registry: Any) -> None:
                 return f"No relevant memories found among this install's memories. {mirror}", True
             return "No relevant memories found.", True
         except Exception as exc:
+            if writes_suppressed():
+                raise
             logger.warning("[memory_search] V2 recall failed: %s", exc)
             return _RECALL_DEGRADED, True
     @registry.register(
@@ -1631,6 +1646,8 @@ def register_memory_tools(registry: Any) -> None:
             # Under who said it, for the one reading (finding 23).
             page = read_episode(mid, tenant_id=get_current_tenant_id(), offset=start, asker=bound_asker())
         except (sqlite3.Error, OSError):
+            if writes_suppressed():
+                raise
             logger.warning("[memory_read] the memory database could not be read", exc_info=True)
             return "Error: the memory could not be read right now. This is NOT a missing memory."
         if page is None:
@@ -1678,6 +1695,8 @@ def register_memory_tools(registry: Any) -> None:
             listing = list_memories(tenant_id=get_current_tenant_id(), about=str(about or ""),
                                     when=str(when or ""), offset=start, asker=bound_asker())
         except (sqlite3.Error, OSError):
+            if writes_suppressed():
+                raise
             logger.warning("[memory_list] the memory database could not be read", exc_info=True)
             return "Error: memory could not be listed right now. This is NOT an empty memory."
         if when and listing.period is None:

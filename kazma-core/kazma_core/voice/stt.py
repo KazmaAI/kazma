@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import server_client, shared_ssl_context
 from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.runtime.live_llm import header_key, url_is_local
 from kazma_core.safety.deployment_policy import policy_read_failures
@@ -711,7 +711,7 @@ def _nvidia_stt(address: str | None = None) -> STTProvider:
             headers["Authorization"] = f"Bearer {key}"
 
         try:
-            async with httpx.AsyncClient(timeout=90.0, verify=shared_ssl_context()) as client:
+            async with server_client(target_url, timeout=90.0) as client:
                 resp = await client.post(
                     target_url,
                     headers=headers,

@@ -2174,6 +2174,10 @@ def _encode_query(query: str) -> list[float] | None:
             if entry is not None and entry[0]() is embedder:
                 _QUERY_VECTORS.move_to_end(key)
                 return list(entry[1])
+        from kazma_core.diagnostic_scope import active_diagnostic
+
+        if (active_diagnostic() or "").endswith("local_open"):  # No second encoder call.
+            return None
         if memo is None:
             qvec = embedder.encode(query)
         else:

@@ -41,6 +41,7 @@ def test_what_a_cloud_model_is_shown(mem, models, route):
                        (name, name, name + " passage", n, at))
     mem.db.commit()
     if route == "legacy":
+        mem.db.execute("DROP INDEX idx_episodes_local")
         mem.db.execute("ALTER TABLE episodes DROP COLUMN local_model")
     stub = StubModel({})
     stub.config.base_url = models[int(route in ("local", "proxy"))].config.base_url

@@ -11,10 +11,10 @@ from kazma_core.agent.intent.types import (
     ActKind,
     IntentAct,
 )
-from kazma_core.documents.arabic import fold_for_search
+from kazma_core.documents.arabic import FILE_WORD_CHARS, fold_for_search
 from kazma_core.memory.query_terms import closed_word, closed_words_apart
 
-__all__ = ["detect_acts", "has_several_asks"]
+__all__ = ["detect_acts", "has_doing_order", "has_several_asks", "only_reads", "unquoted_request"]
 
 logger = logging.getLogger(__name__)
 
@@ -115,14 +115,13 @@ _AR_ALSO_A_THING = frozenset("ضع دور شغل نظم عدل سكر حمل ح�
 _TAKES = re.compile(r"(?:it|them|this|that|these|those|the|an?|my|me|us|our|your|his|her|their|all|each|every|any|some|for|to|by|with|in|on)\b")
 #: To look and then to say something about it is one ask: "read it and tell me the status", «افتح الملف ولخصه».
 #: After such a look only an order that changes, makes or sends something is a second one.
-_LOOKS = re.compile(r"(?:read|open|check|look|find|search|inspect|review)\b|(?:اقر|تقرا|[ات]?فتح|شوف|شيك|دور|[ات]?بحث|راجع|طالع|[ات]?فحص|دقق)")
+_LOOKS = re.compile(r"(?:read|open|check|look|find|search|inspect|review)\b|(?:اقر|تقرا|[ات]?فتح|شوف|شيك|دور|[ات]?بحث|راجع|طالع|[ات]?فحص|دقق)"
+                    r"|و?ا?عط[يو]?ني (?:راي|ملاحظ|ملخص|تقييم|فكره|شرح|تفاصيل)")
 _DOES = re.compile(r"(?:send|e?mail|save|write|edit|fix|correct|rewrite|delete|remove|rename|move|copy|upload|download|publish|post"
                    r"|create|make|add|book|buy|order|call|close|clean|unzip|convert|turn|draft|forward|reply|set|install)\b"
-                   r"|و?ت?(?:ا?رسل|دز|طرش|ا?بعث|ا?حفظ|عدل|صحح|ا?طبع|ا?مسح|ا?حذف|ا?نسخ|ا?نقل|ا?رفع|نزل|حمل|ا?كتب|سو|ا?عمل|ا?ضيف|ا?حجز|ا?شتر|ا?تصل|كلم|حول|قفل|سكر|شغل|ا?نشر|حط|غير)")
-_JOINED_FORMS = {
-    verb + ending + obj for ending in ("", "ي", "وا", "و") for obj in ("", "ه", "ها", "هم", "هما", "هن")
-    for verb in "اقرا افتح لخص ترجم اشرح راجع دقق صحح اطبع حدث عدل نزل ارفع قفل سكر اختصر حمل افحص جاوب".split()
-}
+                   r"|و?ت?(?:ا?رسل|دز|طرش|ا?بعث|ا?حفظ|عدل|صحح|ا?طبع|ا?مسح|ا?حذف|ا?نسخ|ا?نقل|ا?رفع|نزل|حمل|ا?كتب|سو|ا?عمل|ا?ضي?ف|ا?حجز|ا?شتر|ا?تصل|كلم|حول|قفل|سكر|شغل|ا?نشر|حط|غير"
+                   r"|خل|ا?جعل|ا?عط|ركب|شارك|ا?نشي|ا?صنع|جهز|حضر|ا?ضبط|صدر|نفذ|ارشف|رتب|نظم|فعل|وزع|ضع|حدث|ارسم|ثبت|امنح"
+                   r"|ذكرني|نبهني|فكرني|رد|جاوب|ا?غلق|ا?قفل|ا?صلح|ا?دمج|ا?لغ|ا?عتمد|قدم|شيل|سدد|ا?دفع|نسق|سجل|خزن|وثق|اعد|سلم|صمم|انجز|ابعت|ارفق|بدل|استبدل|انشا|اعيد|انزل|اطلق)")
 _START_ORDER = re.compile(r"^(?:(?:can|could|would|will) you )?(?:(?:please|kindly|ممكن|لو سمحتي?|من فضلك) )?")
 _TIME_QUESTION = re.compile(r"^(?:what|who|when|where|which|how|why|did|was|were|had|has|is|are|do (?:you|they|we|i)"
                             r"|و?(?:ما|ماذا|من|منو|هل|اين|وين|متي|كيف|ليش|لماذا|شنو|وش|شصار|شلون|ايش))\b")
@@ -274,16 +273,36 @@ _DOCUMENT_MIME_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SEND_AR = "ارسل دز طرش ابعت ابعث"
+_CHANNELS = {
+    channel: target
+    for target, spellings in {
+        "telegram": "تيليجرام تليجرام تلجرام تيليغرام تليغرام تلغرام تيليقرام تليقرام تلقرام",
+        "discord": "ديسكورد دسكورد ديسكرد دسكرد",
+        "slack": "سلاك",
+        "whatsapp": "واتساب واتس وتساب",
+        "email": "ايميل بريد بريدي ايميلي e-mail",
+    }.items()
+    for channel in (target, *spellings.split())
+}
+# _requests has already excluded quotations and refusals and split off joined objects.
 _SEND_TO_RE = re.compile(
-    r"\b(?:send|deliver|share|share\s+it)\s+(?:it\s+)?(?:to|on|via|through)\s+"
-    r"(?:my\s+|the\s+|our\s+|your\s+)?(telegram|discord|slack|whatsapp|email)",
-    re.IGNORECASE,
+    r"(?:(?:send|deliver|share|share it) (?:it )?(?:to|on|via|through) (?:my |the |our |your )?"
+    rf"|(?:{'|'.join(_SEND_AR.split())}) (?:ه |ها |هم )?(?:لي |لنا )?(?:الي|علي|ع|ل|ب|عبر|في) )"
+    rf"({'|'.join(map(re.escape, _CHANNELS))})\b"
 )
+
+
+def _delivery(clauses: list[str]) -> str:
+    for clause in clauses:
+        if match := _SEND_TO_RE.match(closed_words_apart(clause, _CHANNELS)):
+            return _CHANNELS[match[1]]
+    return ""
 
 # A quotation asks for nothing. A quoted file name keeps its ending.
 _QUOTED = re.compile(
     r"```.*?```|~~~.*?~~~|`[^`]*`|\"[^\"]*\"|“[^“”]*”|«[^«»]*»|‘[^‘’]*’(?!\w)|(?<!\w)'[^']*'(?!\w)", re.DOTALL)
-_QUOTED_FILE = re.compile(r".[\w .()/-]+(\.(?:pdf|docx|xlsx|pptx|py|sh)).", re.IGNORECASE)
+_QUOTED_FILE = re.compile(rf".[{FILE_WORD_CHARS} .()/-]+(\.(?:pdf|docx|xlsx|pptx|py|sh)).", re.IGNORECASE)
 
 # A verb asks wherever it stands in its sentence, unless the words in front of
 # it question, refuse, report or tell. Those words are a closed class in both
@@ -304,11 +323,23 @@ _EN_VERBS = frozenset(
 )
 #: As often a noun or a past tense: "the run", "a backup copy", "my wife set".
 _EN_ALSO_TOLD = frozenset("run copy move chart draft export archive research survey index set put use look swarm".split())
-_AR_VERBS = f"{_GENERATE.partition(' prepare ')[2]} امسح احذف انقل انسخ ارشف ارسم اعرض احفظ خل عط اعط ارسل دز طرش استخدم استعن استعمل اطلق ابحث شوف ذكرني نبهني فكرني".split()
+_AR_VERBS = f"{_GENERATE.partition(' prepare ')[2]} امسح احذف انقل انسخ ارشف ارسم اعرض احفظ خل عط اعط {_SEND_AR} استخدم استعن استعمل اطلق ابحث شوف ذكرني نبهني فكرني".split()
 #: Written like "he did it": "شغل" is "run it" and "he ran it".
 _AR_ALSO_TOLD = frozenset(
     "شغل نفذ نظم رتب غير ارشف حلل قارن اعد حول صدر تابع جهز حضر سوي طلع حط فعل وزع كلف اضبط ضع جدول دور دز طرش".split()
 )
+
+# The imperative ending and its object can both be present (أرسليها, دزوه).
+_JOINED_FORMS = {
+    verb + ending + obj
+    for verb in _AR_ALSO_TOLD.union(_AR_VERBS, (
+        "اقرا اقري افتح لخص ترجم اشرح راجع دقق صحح اطبع حدث عدل نزل ارفع قفل سكر اختصر حمل افحص جاوب "
+        "اجعل ركب شارك انشر اضف اضيف ابعث احجز اشتر اتصل كلم ثبت امنح نسق سجل خزن وثق سلم صمم ابعت ارفق بدل استبدل انشا انزل "
+        "رد اغلق اقفل صلح ادمج الغ اعتمد قدم شيل سدد ادفع"
+    ).split())
+    for ending in ("", "ي", "وا", "و", "ا", "ن")
+    for obj in ("", "ه", "ها", "هم", "هما", "هن", "ني", "نا", "لي", "له", "لها", "لهم")
+}
 
 
 def _arabic_forms() -> dict[str, tuple[str, str, bool]]:
@@ -549,10 +580,12 @@ def _format_of(token: str) -> str:
 _CONVERSION_FORMAT = re.compile(_FORMAT_TOKENS.pattern + r"|\bword\b")
 _FORMAT_WORDS = frozenset((*_FORMAT_MAP, "word", "بيدياف"))
 _FILE_ENDING = re.compile(r"\.(?:pdf|docx|xlsx|pptx)\b")
-_NAME_RUN = re.compile(rf"(?:(?<![\w.-])_ (?={_FILE_ENDING.pattern}))?[\w.-]++")
+_NAME_CHAR = rf"[{FILE_WORD_CHARS}.-]"
+_NAME_RUN = re.compile(rf"(?:(?<!{_NAME_CHAR})_ (?={_FILE_ENDING.pattern}))?{_NAME_CHAR}++")
 # "Convert the PDF to summary.docx": this name says what is wanted.
 _OUTPUT_NAME = re.compile(
-    r"^((?:convert|turn|export|save|write|حول|صدر|احفظ|اكتب) .*\b(?:to|into|as|الي)) (?:[\w.-]+|_ )\.(pdf|docx|xlsx|pptx)\b")
+    r"^((?:convert|turn|export|save|write|حول|صدر|احفظ|اكتب) .*\b(?:to|into|as|الي)) "
+    rf"(?:{_NAME_CHAR}+|_ )\.(pdf|docx|xlsx|pptx)\b")
 _TOWARD = (
     r"(?:to|into|(?<!well )as|in|الي|ل|ك|بصيغه|علي شكل|(?<!من )(?<!مثل )(?<!نفس )نسخه) "
     r"(?:(?:an?|(?<=to )the) (?:\w+ ){0,2}|(?:ملف|مستند|وثيقه|عرض|تقرير|جدول|شيت) )?")
@@ -696,21 +729,62 @@ def _has_document_attachment(attachments: list[dict] | None) -> tuple[bool, str]
     return False, ""
 
 
+#: The openings of a part that asks for a reading or an answer in the chat, and of one that asks for nothing.
+_POLITE = r"لو سمحت(?:ي|وا?)?|من فضلكم?|رجاءا?|فضلا|شكرا|فقط|طيب|تمام|هلا|مرحبا|يا|كاظمه|kazma|الان|الحين|اليوم"
+_READS = re.compile(rf"(?:(?:{_POLITE}|ابيك|ابغاك|اريدك|ممكن|تقدر) )*+(?:"
+                    + _LOOKS.pattern + r"|ت?(?:حلل|لخص|ا?شرح|قارن|ترجم|قيم|قول|وضح|فسر|تاكد|تحقق|ا?نظر|خبرني|ا?ذكر لي)"
+                    r"|خذ(?:ي|وا)? (?:نظره|فكره)|(?:ابي|ابغي|اريد) (?:راي|ملاحظ|ملخص|شرح))")
+_ASKS_NOTHING = re.compile(rf"(?:(?:{_POLITE})\b ?)*|لا ت(?!نس)\w+.*")
+
+
+def only_reads(rest: str) -> bool:
+    """Whether every part of *rest* asks for a reading, or for nothing. An unknown word is an action."""
+    parts = (part.strip() for part in re.split(r"[^\w\s]|\s(?=و)|\b(?:ثم|بعدين|بس|لكن)\b", rest))
+    return all(any(_ASKS_NOTHING.fullmatch(said) or _READS.match(said) for said in (part, part.removeprefix("و")))
+               for part in parts)
+
+
+def has_doing_order(body: str) -> bool:
+    """A separate action makes "don't change anything" a condition on that action."""
+    for match in re.finditer(r"\w+", body):
+        word = match[0]
+        if not _DOES.match(word) or _LOOKS.match(body, match.start()):
+            continue
+        front = _PART.split(_SENTENCE.split(body[max(0, match.start() - 80):match.start()])[-1])[-1]
+        joined, order = _order(word)
+        before = front.rstrip().rpartition(" ")[2]
+        if joined and word == "وضع" and _names_a_thing(word, before, ""):
+            continue
+        if not joined and before not in _AND:
+            if _NOT_ASKED.search(front) or before in {"ولا", "من"}:
+                continue
+            if word in _AR_ALSO_A_THING and before.isalpha() and not (_ASKS.search(front) or _FILLER.fullmatch(before)):
+                continue
+        if order or (word.startswith("ت") and _ASKS.search(front)):
+            return True
+    return False
+
+
+def unquoted_request(text: str, *, newline: str) -> str:
+    """Normalize the person's words, keeping only extensions from quoted file names."""
+    from kazma_core.safety.prompt_fence import outside_fences
+
+    body = _QUOTED.sub(lambda m: f" _ {name[1]} " if (name := _QUOTED_FILE.fullmatch(m[0])) else " _ ",
+                       outside_fences(text))
+    return fold_for_search(body.replace("\n", newline)).replace("’", "'")
+
+
 def detect_acts(
     text: str,
     attachments: list[dict] | None = None,
 ) -> tuple[IntentAct, ...]:
     """Multi-label act detection. Returns all matching acts, no first-match-wins."""
-    from kazma_core.safety.prompt_fence import outside_fences
-
     t = (text or "").strip()
     if not t:
         return (IntentAct(kind=ActKind.GENERAL, confidence=NO_MATCH),)
 
     acts: list[IntentAct] = []
-    body = _QUOTED.sub(lambda m: f" _ {name[1]} " if (name := _QUOTED_FILE.fullmatch(m[0])) else " _ ",
-                       outside_fences(_asking_part(t)))
-    body = fold_for_search(body.replace("\n", "؛")).replace("’", "'")
+    body = unquoted_request(_asking_part(t), newline="؛")
     asks, kept = _requests(_WISH.sub("wish", body))
     clauses = [clause for clause, _rest in asks]
     generation = [a for a in asks if _GENERATE_RE.match(a[0]) and not _OTHER_OUTPUT.match(a[0])]
@@ -735,7 +809,7 @@ def detect_acts(
         # No format, no document: "write the file" may mean code or notes, which the model writes as asked.
         if effective_fmt:
             slots: dict[str, Any] = {"format": effective_fmt}
-            deliver = next((m[1] for m in map(_SEND_TO_RE.match, clauses) if m), "")
+            deliver = _delivery(clauses)
             if deliver:
                 slots["deliver_to"] = deliver
             # Inline content: no attachment but user provided content in the message

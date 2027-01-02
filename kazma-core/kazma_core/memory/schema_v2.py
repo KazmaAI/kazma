@@ -779,6 +779,10 @@ def ensure_primary_schema(conn: Any) -> None:
 
     conn.execute(f"CREATE INDEX IF NOT EXISTS idx_episodes_uid ON episodes(tenant_id, {_EPISODE_TURN_UID})")
     conn.execute(f"CREATE INDEX IF NOT EXISTS idx_beliefs_uid ON beliefs(tenant_id, {_EPISODE_TURN_UID})")
+    from kazma_core.memory.local_sharing import marked_tables
+
+    for table, condition in marked_tables().items():
+        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_local ON {table}(tenant_id) WHERE {condition}")
     # A summary's level: week, or a month or project roll-up (topic_rollups).
     add_missing_columns(conn, "memory_summaries", (("level", "TEXT NOT NULL DEFAULT 'week'"),))
     add_missing_columns(

@@ -490,6 +490,34 @@ def test_a_failed_answer_says_so_keeps_holding_and_retries(harness: Harness, lan
 
 
 @pytest.mark.parametrize("language", LANGS)
+def test_a_chat_left_open_still_takes_the_choice(harness: Harness, language: str) -> None:
+    """An empty chat is tidied away after ten minutes, its page still open:
+    the choice is saved all the same, and the first message goes out."""
+    from kazma_ui.session_manager import get_session_manager
+
+    store = get_session_manager()
+    with _chat(harness, language) as (page, wire, errors):
+        chat = eventually(page, _choice, lambda choice: choice["chat"])["chat"]
+        _until(page, lambda: store.get(chat) is not None, "the page never registered its chat")
+        store.prune_empty_web_sessions(max_age_seconds=0)
+        assert store.get(chat) is None
+        page.locator("#chat-memory-choice").click()
+        for _ in range(2):  # refused, then written again once the chat is registered
+            _until(page, lambda: bool(wire.held_writes), "the page never wrote the memory choice")
+            wire.held_writes.pop(0).continue_()
+        eventually(page, _state, lambda state: state == _is(chat, "confirmed-off", False))
+        assert _saved(harness, chat) is False
+        assert not _toasts(page, _word("chat.memory_choice_not_saved", language))
+
+        store.delete(chat)  # a deleted chat stays deleted, and the page says so
+        page.locator("#chat-memory-choice").click()
+        _until(page, lambda: bool(wire.held_writes), "the page never wrote the second choice")
+        wire.held_writes.pop(0).continue_()
+        _toast(page, _word("chat.memory_choice_not_saved", language))
+        assert store.get(chat) is None and errors == [], errors
+
+
+@pytest.mark.parametrize("language", LANGS)
 def test_repeated_clicks_send_one_write_and_a_reversal_is_held_too(harness: Harness, language: str) -> None:
     with _chat(harness, language) as (page, wire, errors):
         page.evaluate("() => { const b = document.getElementById('chat-memory-choice');"

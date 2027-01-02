@@ -25,6 +25,8 @@ import json
 import re
 from typing import Any
 
+from kazma_core.documents.arabic import FILE_WORD_CHARS
+
 __all__ = ["check_answer_receipts", "completed_work"]
 
 #: Tools whose success writes or sends a file.
@@ -41,8 +43,10 @@ _EXT = r"(?:md|markdown|pdf|docx?|xlsx?|csv|tsv|txt|json|html?|py|js|ts|tsx|css|
 #: ones; the old patterns tried each start again to the run's end, quadratic
 #: on an answer's long run of digits or hyphens (the regex sweep, once it read
 #: an f-string over ``_EXT``, 2026-12-06).
-_FILE = re.compile(rf"(?<![\w؀-ۿ.\-])[.\-]*+([\w؀-ۿ][\w؀-ۿ.\-]*\.{_EXT}\b)", re.I)
-_PATHISH = re.compile(rf"(?<![\w؀-ۿ.:\-/\\])[\w؀-ۿ.:\-/\\]*[\w؀-ۿ]\.{_EXT}\b", re.I)
+_NAME = rf"[{FILE_WORD_CHARS}.-]"
+_PATH = rf"[{FILE_WORD_CHARS}.:\-/\\]"
+_FILE = re.compile(rf"(?<!{_NAME})[.-]*+([{FILE_WORD_CHARS}]{_NAME}*\.{_EXT}\b)", re.I)
+_PATHISH = re.compile(rf"(?<!{_PATH}){_PATH}*[{FILE_WORD_CHARS}]\.{_EXT}\b", re.I)
 _AR = "\u0600-\u06FF"
 _CLAIM = re.compile(
     r"\b(?:saved|wrote|written|created|generated|exported|sent|attached|stored|produced|uploaded)\b"
@@ -152,7 +156,7 @@ def completed_work(state: dict[str, Any], turn: list[dict[str, Any]], prompt: st
     if not done:
         return "", set()
     tools = ", ".join(dict.fromkeys(done))[:300]
-    shown = ", ".join(f for f in files[:8] if re.fullmatch(r"[\w. -]{1,200}", f))
+    shown = ", ".join(f for f in files[:8] if re.fullmatch(rf"[{FILE_WORD_CHARS}. -]{{1,200}}", f))
     work = redact_secrets(f"{tools} ({shown})" if shown else tools)
     lead = failure_words(prompt, f"Completed this turn: {work}.", f"اكتمل في هذه الدورة: {work}.")
     if shown and set(done) == {"file_write"}:

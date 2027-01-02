@@ -203,7 +203,10 @@ def _answerers(space_id: str, asker: str | None, tools: Iterable[str] = (), *, o
     accounts = registry.get("accounts") or {}
     names = tuple(tools)
     ordered: tuple[str, ...]
-    if own:
+    if "local_memory" in names:
+        ordered = (who,) if who and _acts_in(registry, who, space) else ()
+        why = "asker"
+    elif own:
         mine = (who,) if who and who in accounts and _acts_in(registry, who, space) else ()
         ordered = tuple(dict.fromkeys((*mine, *_space_owners(registry, space)))) or (_admin_of(registry),)
         why = "asker" if mine else "space_owners"

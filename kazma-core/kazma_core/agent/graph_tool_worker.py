@@ -796,10 +796,10 @@ def _approved_forget(tc: Any, approval: Any) -> Any:
 # and it decides every call its card showed.
 
 
-def _card_answer(asked: int) -> dict[str, Any] | None:
+def _card_answer(asked: int, *, field: str | None = "approved") -> dict[str, Any] | None:
     """The answer a person gave to this step's approval card, when the step
     runs again to carry it out; None on a first run, outside a graph run, or
-    when what waits is not a security card's answer (a semantic choice).
+    when the answer does not carry *field* (security by default, None for any card).
 
     Read without taking it: the ``interrupt()`` below takes it. *asked* is
     how many interrupts this run of the step has made before (the semantic
@@ -825,7 +825,7 @@ def _card_answer(asked: int) -> dict[str, Any] | None:
     else:
         peek = getattr(pad, "get_null_resume", None)
         value = peek(False) if callable(peek) else None
-    return value if isinstance(value, dict) and "approved" in value else None
+    return value if isinstance(value, dict) and (field is None or field in value) else None
 
 
 def _calls_answered(answer: dict[str, Any] | None) -> set[str] | None:
@@ -1310,7 +1310,9 @@ async def tool_worker_node(
         allow_interrupt = False
 
     called = pending
+    sharing = contextlib.ExitStack()
     try:
+        from kazma_core.agent.local_memory_consent import prepare_tools
         from kazma_core.agent.turn_input import extract_latest_user_text
 
         pending, preflight_refused = await _refuse_unrunnable_calls(
@@ -1333,6 +1335,7 @@ async def tool_worker_node(
         # to_thread copies -- the way a sync node's interrupt runs in a
         # worker thread -- and its GraphInterrupt propagates through the await.
         _asked = [0]  # the interrupts this run made before the approval card
+        memory_patch, omissions = await prepare_tools(state, pending, tool_executor, allow_interrupt, _asked, sharing)
         choice_words: list[str] = []
         # Five approved cards without a result: a question, no further card (agent.approval_stop).
         _no_more_cards = bool(state.get("cards_without_result")) and await asyncio.to_thread(
@@ -1353,7 +1356,8 @@ async def tool_worker_node(
             stopped = await asyncio.to_thread(
                 approval_stop.stop_round, state, answered, card, _last_user_text(state))
             _show_refused_steps(state, [*answered, *stopped.pop("shown")])
-            return {**stopped, "messages": [_normalize_msg(m) for m in state["messages"]] + stopped["messages"],
+            return {**memory_patch, **stopped,
+                    "messages": [_normalize_msg(m) for m in state["messages"]] + stopped["messages"],
                     "next_node": NodeName.RESPOND, **({"exit_cause": "breaker"} if _tw_rt_on else {})}
 
         if _held:
@@ -2593,7 +2597,7 @@ async def tool_worker_node(
                 {
                     "role": "tool",
                     "tool_call_id": tr["tool_call_id"],
-                    "content": tr["content"],
+                    "content": tr["content"] + omissions.get(tr["tool_call_id"], ""),
                 }
             )
 
@@ -2686,6 +2690,7 @@ async def tool_worker_node(
 
         _claim_recorded_now = any(_is_task_plan_claim(tr) for tr in results)
         out: dict[str, Any] = {
+            **memory_patch,
             "messages": messages + tool_messages,
             "tool_calls_pending": [],  # all consumed
             "tool_calls_done": list(results),
@@ -2744,6 +2749,7 @@ async def tool_worker_node(
     finally:
         # Always restore prior ContextVar values, even if a tool raised or
         # the graph was interrupted by HITL.
+        sharing.close()
         reset_current_session_messages(_messages_token)
         TURN_SENT.reset(_sent_token)
         reset_answered_model(_answered_token)

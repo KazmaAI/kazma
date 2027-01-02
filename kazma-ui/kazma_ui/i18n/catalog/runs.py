@@ -58,10 +58,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "runs.ended.chat_moved": {"en": "The chat moved to another space", "ar": "نُقلت المحادثة إلى مساحة أخرى"},
     "runs.ended.space_erased": {"en": "Its space was erased", "ar": "مُحيت مساحتها"},
-    "runs.ended.chat_store_full": {
-        "en": "The chat store's limit removed the chat",
-        "ar": "أزال حدّ مخزن المحادثات هذه المحادثة",
-    },
     "runs.ended.asker_left": {
         "en": "The person who asked can no longer work in this space",
         "ar": "لم يعد بإمكان صاحب الطلب العمل في هذه المساحة",
