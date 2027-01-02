@@ -322,6 +322,8 @@ def _call_named(
 
 
 def _promote_next(ledger: TaskLedger, state: dict[str, Any]) -> None:
+    if any(s.status == "running" for s in ledger.steps):
+        return
     if nxt := next((s for s in ledger.steps if s.status == "pending"), None):
         nxt.status = "running"
         nxt.opened_at_iter = int(state.get("iteration", 0) or 0)
@@ -458,7 +460,7 @@ def _verify_pending_claims(
         used_call_ids.add(cid)
         any_accepted = True
 
-    if any_accepted and not any(s.status == "running" for s in ledger.steps):
+    if any_accepted:
         _promote_next(ledger, state)
 
     return any_accepted, refusals
@@ -926,8 +928,11 @@ async def _check_live_task(
 
     # A call the person declined blocks the step it was for.
     _block_declined_steps(ledger, state)
-    if exit_cause == "model_done" and assistant_text:
-        any_accepted = _settle_pinned_step(ledger, answering, state) or any_accepted
+    if exit_cause == "model_done" and assistant_text and _settle_pinned_step(ledger, answering, state):
+        any_accepted = True
+        # The same answer may be the summary that comes next.
+        _accepted, _notes = await asyncio.to_thread(_close_summary_with_answer, ledger, state, assistant_text)
+        refusal_notes = [*refusal_notes, *_notes]
 
     # Active time accounting: accumulate only while running; freeze while waiting.
     _accrue_active_time(ledger)

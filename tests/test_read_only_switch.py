@@ -156,7 +156,7 @@ class _Model:
 @pytest.mark.parametrize("switch,tool,mode", [
     (True, "web_search", "claim"), (False, "web_search", "claim"),
     (True, "file_write", "answer"), (False, "file_write", "answer"),
-    (True, "web_search", "answer"), (True, "web_search", "next"),
+    (True, "web_search", "answer"), (True, "web_search", "next"), (True, "web_search", "summary"),
 ])
 def test_read_only_saved_turn(tmp_path, monkeypatch, switch, tool, mode):
     from fastapi import FastAPI
@@ -179,6 +179,9 @@ def test_read_only_saved_turn(tmp_path, monkeypatch, switch, tool, mode):
              _TC("call", tool, {"path": "out.md"} if tool == "file_write" else {"q": "example"})]
     if mode == "claim":
         calls.append(_TC("done", "task_plan", {"action": "done", "step_id": "s1", "call_id": "call"}))
+    if mode == "summary":
+        answer = "The login is example, it was found in the search, and the check of the page is complete."
+        steps.append({"title": "Summarize the findings", "kind": "synthesis"})
     if mode == "next":
         steps.append({"title": "Search again", "kind": "read"})
         calls.extend(["First search finished.", _TC("later", "web_search", {"q": "second"}),
@@ -206,6 +209,8 @@ def test_read_only_saved_turn(tmp_path, monkeypatch, switch, tool, mode):
             assert plan.task_state == "done" and plan.steps[0].settled
             assert plan.steps[0].blocked_reason == "read-only lock kept by user"
             assert model.answers == 1 + (mode == "next")
+            if mode == "summary":
+                assert plan.steps[1].status == "done"
             if mode == "next":
                 assert plan.steps[1].status == "done" and plan.steps[1].evidence["call_id"] == "later"
         else:
