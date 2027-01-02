@@ -177,6 +177,7 @@ CATALOG = {
     "swarm.sent": ("Task submitted. Follow progress at /swarm.", "أُرسلت المهمة. تابع التقدّم في /swarm."),
     "gate.web": ("Review this request in web Chat (/chat).", "راجع هذا الطلب في محادثة الويب (/chat)."),
     "gate.expired": ("This request is no longer pending.", "لم يعد هذا الطلب معلّقًا."),
+    "gate.answered": ("Answer sent.", "أُرسلت الإجابة."),
     "gate.thread": ("Chat", "المحادثة"),
     "gate.tool": ("Tool", "الأداة"),
     "gate.args": ("Arguments", "المعاملات"),
