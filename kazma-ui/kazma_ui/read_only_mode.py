@@ -147,8 +147,9 @@ async def _download(adapter: Any, ref: dict) -> bytes | None:
     return None
 
 
-def keep(msg: Any, outage: float) -> bool:
-    """Keep *msg*; True when its chat is to be told now that its messages
+def keep(msg: Any, outage: float) -> bool | None:
+    """Keep *msg*; None when it is here already (the app delivered it again),
+    True when its chat is to be told now that its messages
     are kept: the first in this outage. A Help request is kept as the
     command alone: its question is never stored (``guide_command.kept_text``),
     and the command is answered when the database is back. One whose words
@@ -173,7 +174,7 @@ def keep(msg: Any, outage: float) -> bool:
              float(getattr(msg, "timestamp", None) or time.time()), outage, -kind if told else 0, _delivery_key(msg), _place(msg)))
         conn.execute("COMMIT")
         committed = True
-        return told and bool(added.rowcount)
+        return told if added.rowcount else None
     finally:
         if not committed and conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -432,6 +433,8 @@ async def _start_gateway(snapshot: SnapshotSettings, state: dict[str, Any]) -> A
         from kazma_gateway.guide_command import drops_words
 
         tell = await asyncio.to_thread(keep, msg, state["since"])
+        if tell is None:
+            return
         missing = len(_references(msg)) < len(msg.attachments)
         if tell or drops_words(msg.text):
             key = ""

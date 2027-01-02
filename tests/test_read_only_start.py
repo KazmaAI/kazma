@@ -374,6 +374,14 @@ async def test_only_confirmed_notice_counts(offline):
         assert send.await_count == (1 if text == "one" else 2)
 
 
+@pytest.mark.parametrize("text", ["/help what does this do", "/help ماذا يفعل هذا", "hello"])
+async def test_the_same_message_delivered_twice_is_told_once(offline, text):
+    receive, send = offline
+    for _ in range(2):
+        await receive(gateway.IncomingMessage("slack", "slack:1", text, context_metadata={"channel_id": "C1", "message_ts": "1.2"}))
+    assert send.await_count == 1
+
+
 async def test_work_that_failed_was_told_and_never_runs_again(offline):
     """The gateway tells the person of a handler's error (``_say_it_failed``)."""
     await offline[0](gateway.IncomingMessage("telegram", "telegram:1", "pay the bill"))
