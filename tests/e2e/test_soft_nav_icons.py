@@ -28,6 +28,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
 )
+from tests.e2e._waits import at_rest, eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -64,7 +65,9 @@ def _open(p, harness: Harness, lang: str, nav_source: str | None = None):
 
 def _settle(pg) -> None:
     pg.wait_for_function("() => !!window.Alpine", timeout=30000)
-    pg.wait_for_timeout(1200)
+    # The sidebar icon is filled in the same pass as the page icons.
+    expect(pg.locator(".sidebar-toggle [data-ki-done='x'] svg").first).to_be_attached()
+    at_rest(pg)
 
 
 def _blank_after_load(pg, harness: Harness, href: str) -> int:
@@ -73,7 +76,7 @@ def _blank_after_load(pg, harness: Harness, href: str) -> int:
     return pg.evaluate(_BLANK_JS)
 
 
-def _blank_after_sidebar(pg, href: str) -> int:
+def _blank_after_sidebar(pg, href: str, loaded: int, *, control: bool = False) -> int:
     if href == "/settings":
         from tests.e2e._shell_navigation import open_settings
 
@@ -82,8 +85,12 @@ def _blank_after_sidebar(pg, href: str) -> int:
         pg.evaluate("(href) => document.querySelector('.sidebar .nav-links a[href=\"' + href + '\"]').click()", href)
     pg.wait_for_function("(p) => location.pathname === p", arg=href, timeout=20000)
     pg.wait_for_function("() => !document.body.classList.contains('kazma-soft-nav')", timeout=20000)
-    pg.wait_for_timeout(1200)
-    return pg.evaluate(_BLANK_JS)
+    at_rest(pg)
+    return eventually(
+        pg, lambda p: p.evaluate(_BLANK_JS),
+        lambda count: count > loaded if control else count <= loaded,
+        why=f"{href} had {loaded} blank icons on a direct load",
+    )
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -96,12 +103,8 @@ def test_a_page_reached_by_the_sidebar_shows_its_icons(harness: Harness, lang: s
             loaded = {href: _blank_after_load(pg, harness, href) for href in PAGES}
             pg.goto(harness.base + "/dashboard", wait_until="domcontentloaded", timeout=30000)
             _settle(pg)
-            problems = []
             for href in PAGES:
-                blank = _blank_after_sidebar(pg, href)
-                if blank > loaded[href]:
-                    problems.append((href, f"{blank} blank by the sidebar, {loaded[href]} on a load"))
-            assert problems == [], problems
+                _blank_after_sidebar(pg, href, loaded[href])
         finally:
             browser.close()
 
@@ -119,7 +122,7 @@ def test_control_without_the_hydrate_the_workspace_icons_are_blank(harness: Harn
             loaded = _blank_after_load(pg, harness, "/workspace")
             pg.goto(harness.base + "/dashboard", wait_until="domcontentloaded", timeout=30000)
             _settle(pg)
-            blank = _blank_after_sidebar(pg, "/workspace")
+            blank = _blank_after_sidebar(pg, "/workspace", loaded, control=True)
             assert blank > loaded, f"control: the old soft navigation should leave icons blank ({blank} vs {loaded})"
         finally:
             browser.close()

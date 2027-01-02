@@ -14,12 +14,12 @@ any other picture.
 from __future__ import annotations
 
 import asyncio
-import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from kazma_core.agent.made_files import note_made
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
+from kazma_core.output_files import output_stem, write_output
 
 __all__ = ["MAX_DOWNLOAD_BYTES", "download_image"]
 
@@ -27,15 +27,13 @@ __all__ = ["MAX_DOWNLOAD_BYTES", "download_image"]
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 _TIMEOUT_S = 60.0
 _USER_AGENT = "KazmaBot/1.0 (image download)"
-_NAME_CHARS = re.compile(r"[^\w\-]+", re.UNICODE)
 
 
 def _file_stem(name: str, url: str) -> str:
     """A plain file name: the caller's, else the address's last segment."""
     stem = name.strip() or Path(unquote(urlsplit(url).path or "")).stem or "image"
     stem = Path(stem).stem if Path(stem).suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"} else stem
-    stem = _NAME_CHARS.sub("-", stem).strip("-_.")[:60]
-    return stem or "image"
+    return output_stem(stem, "image")
 
 
 def _save(data: bytes, stem: str, kind: str) -> Path:
@@ -43,16 +41,7 @@ def _save(data: bytes, stem: str, kind: str) -> Path:
     from kazma_core.workspace.binding import resolve_active_root
 
     folder = resolve_active_root() / "downloads" / "images"
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / f"{stem}.{kind}"
-    n = 2
-    while target.exists():
-        target = folder / f"{stem}-{n}.{kind}"
-        n += 1
-    partial = target.with_name(target.name + ".partial")
-    partial.write_bytes(data)
-    partial.replace(target)
-    return target
+    return write_output(folder / f"{stem}.{kind}", data)
 
 
 async def download_image(url: str, name: str = "") -> str:

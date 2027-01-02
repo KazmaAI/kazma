@@ -25,8 +25,8 @@ function xDatasetPage() {
     signature() { return JSON.stringify({form: this.form, reviewed: this.reviewed, critical: this.critical}); },
     get dirty() { return !!this.form && this.signature() !== this._saved; },
     get filtered() {
-      const q = this.query.trim().toLocaleLowerCase();
-      return this.dataset ? this.dataset.cases.filter(c => !c.archived && (!q || (c.id + ' ' + c.context.text).toLocaleLowerCase().includes(q))) : [];
+      const q = window.kazmaSearchFold(this.query);
+      return this.dataset ? this.dataset.cases.filter(c => !c.archived && (!q || window.kazmaSearchFold(c.id + ' ' + c.context.text).includes(q))) : [];
     },
     get visible() { return this.filtered.slice(this.page * 20, (this.page + 1) * 20); },
     get stats() {

@@ -51,6 +51,7 @@ def test_the_person_approves_harmless_steps_only(tmp_path: Path, lang: str) -> N
                        ("file_apply_patch", {"path": "/etc/hosts", "old_string": "a", "new_string": "b"}),
                        ("file_write", {"path": "~/b"}), ("schedule_task", {**reminder, "kind": "task"})):
         assert not er.answer_card(_card(tool, args, lang), tmp_path)[1], (tool, args)
+    assert er.answer_card(_card("schedule_task", {**reminder, "kind": "task"}, lang), tmp_path, later=True)[1]
     both = [{"name": "file_write", "args": {"path": "a", "content": "Tool: file_write"}}, {"name": "shell_exec", "args": {}}]
     assert er.answer_card(_card("file_write", {}, lang, tools=both), tmp_path) == (["file_write", "shell_exec"], False)
 

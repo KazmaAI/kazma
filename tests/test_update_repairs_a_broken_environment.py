@@ -68,6 +68,18 @@ def _installs(steps: _Steps) -> list[list[str]]:
     return [c for c in steps.calls if c[:1] != [sys.executable]]
 
 
+def test_nameless_metadata_cannot_supply_a_version_or_launchers(update, monkeypatch, tmp_path):
+    from importlib import metadata
+
+    info = tmp_path / "kazma-1.dist-info"
+    info.mkdir()
+    (info / "entry_points.txt").write_text("[console_scripts]\nobsolete = old:main\n", encoding="utf-8")
+    monkeypatch.setattr(metadata, "distribution", lambda name: metadata.PathDistribution(info))
+    monkeypatch.setattr(update, "_install_root", lambda: None)
+    monkeypatch.setattr(update, "_run_pip", lambda args: subprocess.CompletedProcess(args, 0, "Version: 2"))
+    assert (update.get_current_version(), update._launcher_names()) == ("2", update._DEFAULT_LAUNCHERS)
+
+
 def test_a_failed_install_is_followed_by_every_package_rewritten(update, monkeypatch, tmp_path):
     steps = _Steps(installs=[(2, "Resolved 320 packages\nerror: failed to remove file pydantic_core.pyd: "
                                 "Access is denied. (os error 5)"), (0, "")],

@@ -620,13 +620,16 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
     @contextlib.contextmanager
     def collecting_ids() -> Iterator[list[str]]:
         """The ids of the messages the sends inside the block make (this
-        task's), for :meth:`confirm`."""
+        task's), for :meth:`confirm`. A block around it gets them too."""
         ids: list[str] = []
+        around = _SENT_IDS.get()
         token = _SENT_IDS.set(ids)
         try:
             yield ids
         finally:
             _SENT_IDS.reset(token)
+            if around is not None:
+                around.extend(ids)
 
     def _note_send_failure(self, to: str, exc: BaseException) -> None:
         why = str(exc) if isinstance(exc, WhatsAppError) else f"the call to Meta failed ({type(exc).__name__})"
@@ -684,6 +687,10 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
             if state == "failed":
                 return "failed", why
         return "delivered", ""
+
+    def any_failed(self, message_ids: list[str]) -> bool:
+        """Whether WhatsApp reported one of *message_ids* as not delivered."""
+        return any(self._outcomes.get(message_id, ("", ""))[0] == "failed" for message_id in message_ids)
 
     # ── buttons Kazma sends ───────────────────────────────────────────
 

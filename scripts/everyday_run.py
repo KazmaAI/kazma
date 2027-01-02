@@ -150,15 +150,15 @@ def _button(message: dict[str, Any], sign: str) -> str:
     return next((b["callback_data"] for b in message["buttons"] if b["text"].startswith(sign)), "")
 
 
-def answer_card(message: dict[str, Any], folder: Path) -> tuple[list[str], bool]:
+def answer_card(message: dict[str, Any], folder: Path, later: bool = False) -> tuple[list[str], bool]:
     """The tools a card asks about, and whether the person says yes: only
-    when each is :data:`HARMLESS`, no path leaves *folder* and nothing is to run later."""
+    when each is :data:`HARMLESS`, no path leaves *folder* and, without *later*, nothing is to run later."""
     text, home = message["text"], os.path.normcase(folder)
     one = [m[1] for line in text.splitlines()[:3] if (m := re.fullmatch(r"(?:Tool|الأداة): (\S+)", line))]
     tools = one[:1] or re.findall(r"^\d+\. (\S+): ", text, re.M)
     paths = [p.replace("\\\\", "\\") for p in re.findall(r'(?m)(?:\b[A-Za-z]:[\\/]|(?:(?<=")|(?<=^\d\. ))(?:/|\\\\|~))[^"\n]*', text)]
     inside = not re.search(r"\.\.[\\/]", text) and all(os.path.normcase(os.path.normpath(p)).startswith(home + os.sep) for p in paths)
-    return tools, bool(tools) and set(tools) <= HARMLESS and inside and '"kind": "task"' not in text
+    return tools, bool(tools) and set(tools) <= HARMLESS and inside and (later or '"kind": "task"' not in text)
 
 
 class Person:
@@ -187,7 +187,7 @@ class Person:
         return [{**e, "at": round(e["at"] - started, 1)} for e in self.tg.events if e["chat"] == chat and e["kind"] != "typing"]
 
     def ask(self, chat: int, text: str, file: tuple[str, str, bytes] | None = None, *, seconds: float,
-            most_usd: float = MOST_USD, reply: Callable[[dict[str, Any]], str] = lambda trace: "") -> dict[str, Any]:
+            most_usd: float = MOST_USD, later: bool = False, reply: Callable[[dict[str, Any]], str] = lambda trace: "") -> dict[str, Any]:
         """One request to its end, or to the first limit it passes: its trace.
         *reply*: what the person writes, once, to what came so far ("": nothing)."""
         self.share.begin(most_usd)
@@ -197,7 +197,7 @@ class Person:
             card = self.tg.wait(lambda: self._card(chat, answered), 0.3)
             if card and len(cards) < MOST_CARDS:
                 message = self.tg.messages[card]
-                tools, fine = answer_card(message, self.folder)
+                tools, fine = answer_card(message, self.folder, later)
                 yes = _button(message, "✅")
                 cards.append({"at": round(time.time() - started, 1), "tools": tools, "text": message["text"],
                               "answer": "yes" if fine and yes else "no", "can be approved": bool(yes)})

@@ -232,7 +232,7 @@ def resolve_tool_path(path: str | os.PathLike[str], *, root: Path | None = None)
 def tool_path_or_reason(path: str | os.PathLike[str], *, root: Path | None = None) -> Path | str:
     """:func:`resolve_tool_path`, answering why the path is refused instead of
     raising it (``path_policy.check_path_access`` answers a denial)."""
-    from kazma_core.workspace.remote_paths import drive_relative_reason, remote_path_reason
+    from kazma_core.workspace.remote_paths import drive_relative_reason, remote_path_reason, resolve_with_retry
 
     reason = remote_path_reason(path)
     p = Path(path).expanduser()
@@ -242,7 +242,9 @@ def tool_path_or_reason(path: str | os.PathLike[str], *, root: Path | None = Non
         return reason
     if not p.is_absolute():
         p = (root if root is not None else resolve_active_root()) / p
-    p = p.resolve()
+    p = resolve_with_retry(p, Path.resolve)
+    if str(p).startswith("\\\\?\\") and (reason := remote_path_reason(p)):
+        return reason
     if p.is_absolute():
         return p
     # Windows answers a drive-relative path for a part it cannot hold;

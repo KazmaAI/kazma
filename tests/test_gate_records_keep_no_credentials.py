@@ -104,6 +104,37 @@ async def _graph_writer() -> None:
     await gate_pending_from_payload(_graph_payload())
 
 
+@pytest.mark.parametrize("surface", ["socket", "fallback", "sampling", "message", "tool"])
+async def test_browser_card_copies(surface, monkeypatch):
+    from kazma_core.mcp import spec_client
+    from kazma_core.tracing.events import EventBridge
+    from kazma_ui.gate_view import stamp_parts_for_read
+    from kazma_ui.hitl_approval import _get_pending_approvals
+    from tests.test_hitl_approval_ui import MockCheckpointer, MockGraph, MockInterrupt, MockStateSnapshot, MockTask
+
+    card = _graph_payload()
+    if surface == "socket":
+        shown = EventBridge.create_approval_event(thread_id="t1", tool_name=card["tool"], args=ARGS,
+                                                 tools=card["tools"], items=[{"arguments": ARGS}]).data
+    elif surface == "fallback":
+        monkeypatch.setenv("KAZMA_GATE_REGISTRY", "0")
+        snap = MockStateSnapshot(("worker",), [MockTask([MockInterrupt(card)])])
+        shown, = await _get_pending_approvals(MockGraph({"t1": snap}), MockCheckpointer(["t1"]))
+    elif surface == "sampling":
+        monkeypatch.setattr(spec_client, "_sampling_pending", {"t1": {"payload": card}})
+        shown, = spec_client.list_sampling_pending()
+    elif surface == "message":
+        part = {"type": "hitl", "payload": card}
+        shown = stamp_parts_for_read([part], [], authoritative=False)[0]["payload"]
+    else:
+        async def stream():
+            yield {"event": "on_tool_start", "name": card["tool"], "data": {"input": ARGS}}
+
+        shown, = [ev.data async for ev in EventBridge.process_stream(stream()) if ev.type == "tool_lifecycle"]
+    assert SECRET in json.dumps(card) and SECRET not in json.dumps(shown)
+    assert "notes/plan.md" in json.dumps(shown)
+
+
 async def _swarm_bus_writer(monkeypatch) -> None:
     from tests.test_swarm_bus_approvals import _Card, _middleware
 
@@ -204,7 +235,8 @@ def test_the_record_keeps_every_name_and_the_digest_of_the_real_call(gate_db):
     assert row is not None
     shown = row.args()
     assert set(shown) == set(ARGS)  # every name stays
-    assert shown["access_token"] == HIDDEN and shown["headers"] == HIDDEN
+    assert shown["access_token"] == HIDDEN
+    assert shown["headers"] == {"X-Api": HIDDEN}
     assert shown["path"] == "notes/plan.md"
     assert row.args_digest == arguments_digest(json.dumps(ARGS, default=str))
     payload = row.payload()

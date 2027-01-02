@@ -52,7 +52,7 @@
     <!-- The memory engine: what it holds and how its work is going -->
     <div id="v2-memory-section" class="card-nested" style="margin-bottom:16px;">
       <div class="mem-card-head" style="margin-bottom:6px;">
-        <div style="display:flex;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <h3 class="mem-card-title">{{ t('memory.page.engine_title') }}</h3>
           <span id="v2-status-badge" class="badge badge-neutral">—</span>
         </div>
@@ -88,15 +88,17 @@
       </div>
 
       <!-- After each reply: did the turn reach memory; the engine's parts -->
+      <details class="technical-reference">
+      <summary>{{ t('common.technical_reference') }}</summary>
       <div id="v2-post-turn-strip" class="card-nested mem-strip" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px;padding:10px 12px;font-size:0.8rem;">
         <span style="font-weight:600;color:var(--text-secondary);">{{ t('memory.page.after_each_reply') }}</span>
         <span id="v2-post-turn-ok" class="mem-muted">–</span>
         <span id="v2-post-turn-err" class="mem-muted">{{ t('memory.mc.last_error') }}</span>
         <span id="v2-embedder-ready" class="mem-muted">{{ t('memory.mc.embedder') }}</span>
         <span id="v2-reconsol-meta" class="mem-muted">{{ t('memory.mc.reconsol') }}</span>
-        <span id="v2-graph-backend" class="mem-muted">{{ t('memory.mc.graph') }}</span>
         <span id="v2-backends-mode" class="mem-muted">{{ t('memory.mc.backends') }}</span>
       </div>
+      </details>
 
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;">
         <div class="card-nested" style="padding:12px;{{ '' if (install_settings_here is not defined or install_settings_here()) else 'display:none;' }}">

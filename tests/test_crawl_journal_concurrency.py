@@ -64,6 +64,23 @@ def _storm(job, writers: int, each: int) -> list[str]:
     return failures
 
 
+def test_only_a_recovery_that_changes_a_job_writes(journal, monkeypatch):
+    crawl_jobs.recover()
+    conn = journal._get_conn()
+    before = conn.total_changes
+    crawl_jobs.recover()
+    assert conn.total_changes == before
+    crawl_jobs.start("docs", "https://docs.example.test/", POLICY, job_id="quiet")
+    before = conn.total_changes
+    monkeypatch.setattr(crawl_jobs, "_owner_gone", lambda row, now: True)
+    crawl_jobs.recover()
+    assert conn.total_changes > before
+    before = conn.total_changes
+    crawl_jobs.recover()
+    assert conn.total_changes == before
+    assert crawl_jobs.inspect_jobs("quiet")["status"] == "interrupted"
+
+
 def test_writers_in_one_process_never_collide(journal, monkeypatch):
     job = crawl_jobs.start("docs", "https://docs.example.test/", POLICY, job_id="storm")
     conflicts = _counting_conflicts(journal, monkeypatch)

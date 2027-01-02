@@ -277,6 +277,10 @@ class PostgresDocumentJobRepository:
                 with conn.cursor() as cur:
                     if successor_of is not None:
                         cur.execute("SELECT id FROM document_intake_mutex WHERE id = 1 FOR UPDATE")
+                        cur.execute("SELECT id FROM document_jobs WHERE tenant_id=%s AND id=%s "
+                                    "AND document_id=%s AND version_id=%s", (tenant, str(successor_of), doc_id, ver_id))
+                        if cur.fetchone() is None:
+                            raise JobNotFoundError("document job is unavailable")
                     cur.execute(
                         "SELECT * FROM document_jobs WHERE tenant_id = %s AND idempotency_key = %s",
                         (tenant, key),

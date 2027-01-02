@@ -32,12 +32,13 @@ from datetime import UTC, datetime
 from typing import Any, Callable, Iterator
 
 from kazma_core.config_store import apply_sqlite_pragmas
+from kazma_core.errors import is_disk_full
 from kazma_core.safety.card_notes import (
     CHAT_NOTES_AS_REFERENCES_KEY,
     CHAT_NOTES_AS_REFERENCES_VERSION,
     RETIRED_CHAT_NOTES_MARK,
 )
-from kazma_core.db.pg_helpers import is_space_refusal
+from kazma_core.db.pg_helpers import is_space_refusal, store_errors
 from kazma_core.spaces import threads
 from kazma_core.spaces.row_work import install_statements, statements_of
 from kazma_core.spaces.scope import OWNER_SPACE_ID, require_space_id
@@ -62,6 +63,7 @@ def _paths_data_dir():
 
 __all__ = [
     "ChatDeleted",
+    "ChatDiskFull",
     "ChatSession",
     "MAX_SESSIONS",
     "MAX_MESSAGES_PER_SESSION",
@@ -94,6 +96,10 @@ LIST_REFRESH_SECONDS = 10.0
 #: How many of the chats deleted in this process are remembered, newest last
 #: (:meth:`SessionManager.chat_deleted`).
 DELETED_CHATS_KEPT = 10_000
+
+
+class ChatDiskFull(RuntimeError):
+    """Neither store accepted this write and at least one ran out of space."""
 
 
 class ChatDeleted(KeyError):
@@ -369,7 +375,7 @@ class SessionManager:
                 )
             """)
             # ── In-place migrations for existing DBs ──
-            from kazma_core.db.sqlite_columns import add_missing_columns
+            from kazma_core.db.sqlite_columns import add_missing_columns, optional_indexes
 
             add_missing_columns(
                 self._conn,
@@ -381,6 +387,10 @@ class SessionManager:
                     ("pinned", "INTEGER DEFAULT 0"),
                 ),
             )
+            optional_indexes(self._conn, "sessions", (
+                "CREATE INDEX IF NOT EXISTS idx_sessions_thread_tenant ON sessions(thread_id, tenant_id)",
+                "CREATE INDEX IF NOT EXISTS idx_sessions_session ON sessions(session_id)",
+            ))
 
     def _session_from_row(
         self,
@@ -503,6 +513,8 @@ class SessionManager:
             self._upsert_db(session)
         except Exception as exc:
             if not self._spool_session(session, exc):
+                if is_disk_full(exc):
+                    raise ChatDiskFull from exc
                 raise
             return
         # The session just written carried any spooled rows (every load
@@ -533,12 +545,16 @@ class SessionManager:
                 cards_for_storage(dataclasses.asdict(session)),
                 error=f"{type(exc).__name__}: {exc}",
             )
-        except (sqlite3.Error, OSError, ValueError):
+        except store_errors() as spool_error:
             logger.exception(
                 "[SessionManager] spool ALSO refused session=%s; the save is lost "
                 "if this process stops before a retry succeeds",
                 session.session_id,
             )
+            if is_disk_full(spool_error):
+                raise ChatDiskFull from spool_error
+            if not isinstance(spool_error, (sqlite3.Error, OSError, ValueError)):
+                raise
             return False
         logger.error(
             "[SessionManager] primary store refused session=%s (%s: %s); kept in "
@@ -1038,7 +1054,8 @@ class SessionManager:
                     row = self._conn.execute(
                         "SELECT tenant_id, session_id, messages, created_at, total_cost, "
                         "total_tokens, thread_id, updated_at, title, archived, pinned "
-                        "FROM sessions WHERE tenant_id = ? AND thread_id = ?",
+                        # The old tenant-key scan found the first session id on a shared thread.
+                        "FROM sessions WHERE tenant_id = ? AND thread_id = ? ORDER BY +session_id LIMIT 1",
                         (tenant_id, thread_id),
                     ).fetchone()
                     if not row:
@@ -1252,7 +1269,7 @@ class SessionManager:
                 self._sessions.move_to_end(key)
 
     @contextlib.contextmanager
-    def transact(self, session_id: str) -> Iterator[ChatSession]:
+    def transact(self, session_id: str, *, sending: bool = False) -> Iterator[ChatSession]:
         """Serialize read-modify-write on *session_id* (T4).
 
         Per-session lock held while the caller mutates the ChatSession,
@@ -1275,8 +1292,17 @@ class SessionManager:
                 if self.chat_deleted(session_id):
                     raise ChatDeleted(session_id)
                 raise KeyError(f"session not found: {session_id}")
+            if sending:
+                size, title, updated = len(session.messages), session.title, session.updated_at
             yield session
-            self._put(session)
+            try:
+                self._put(session)
+            except ChatDiskFull:
+                # Undo a refused send under the same lock. Otherwise Retry saves it twice.
+                if sending:
+                    del session.messages[size:]
+                    session.title, session.updated_at = title, updated
+                raise
 
     def _mutation(self, session_id: str) -> threading.Lock:
         """The per-session mutation lock (T4)."""

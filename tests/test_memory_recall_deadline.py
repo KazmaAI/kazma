@@ -202,3 +202,99 @@ def test_the_search_tool_says_degraded_never_empty(mem):
 
     mem.mp.setattr("kazma_core.memory.recall.recall", lambda *a, **k: RecallResult([], []))
     assert "No relevant memories found." in _search("what was the zanzibar plan")
+
+
+@pytest.mark.parametrize(("question", "note"), [(QUESTION, "ran out of time"), ("أين تعمل مايا؟", "انتهت مهلة")])
+@pytest.mark.parametrize("partial", [False, True])
+def test_search_tool_names_the_timeout(mem, question, note, partial):
+    from kazma_core.memory import recall as r
+
+    def stop(name, found=None):
+        if name == "setup":
+            if partial:
+                r._SEARCH.get().partial = r.RecallResult([r.RecallHit("b", "Lisbon", 1, "belief")], [])
+            raise r._Expired
+
+    mem.mp.setattr(r, "_step", stop)
+    out = _search(question)
+    assert note in out and "keyword matches only" not in out and "recall failed" not in out
+    assert ("Lisbon" in out) == partial and ("<kazma:data" in out) == partial
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_compaction_says_when_search_was_cut(mem, partial):
+    from kazma_core.compaction import CompactionEngine
+    from kazma_core.memory import recall as r
+
+    engine = CompactionEngine()
+    hits = [{"content": "Lisbon"}] if partial else []
+    mem.mp.setattr(r, "search_with_status", lambda *a, **k: (hits, r._CUT))
+    memories = asyncio.run(engine.retrieve_memories(QUESTION))
+    mem.mp.setattr(r, "search_with_status", lambda *a, **k: (hits, None))
+    whole = asyncio.run(engine.retrieve_memories(QUESTION))
+    prompt = engine._build_compacted_system("summary", memories)
+    assert prompt.count("Memory search was incomplete") == 1
+    assert ("Lisbon" in prompt) == partial
+    assert engine._build_compacted_system("summary", whole) == engine._build_compacted_system("summary", hits)
+
+
+@pytest.mark.parametrize("step", ["_episode_dense", "_recall_beliefs", "_mark_outside"])
+def test_one_deadline_keeps_ranked_turns_while_a_read_is_still_blocked(mem, caplog, step):
+    from kazma_core.memory import recall as r
+
+    _use(mem, _Hanging(0))
+    mem.db.execute("INSERT INTO episodes (id, tenant_id, session_id, turn_number, user_text, tier, created_at) "
+                   "VALUES ('gone', 't', 'other', 1, 'Maya works here', 'forgotten', ?)", (time.time(),))
+    mem.db.commit()
+    mem.mp.setattr(r, "_recall_deadline_s", lambda: 0.5)
+    started, release, done = threading.Event(), threading.Event(), threading.Event()
+    workers = []
+
+    def held(*args, **kwargs):
+        workers.append(threading.current_thread())
+        started.set()
+        release.wait(2)
+        done.set()
+        return []
+
+    mem.mp.setattr(r, step, held)
+    try:
+        result = r.recall(QUESTION, tenant_id="t", local_only=True)
+        assert started.is_set() and not done.is_set()
+        assert [hit.id for hit in result.episodes] == ["e_maya"]
+        assert "deadline" in result.degraded and "incomplete" in r.recall_incomplete_note(result)
+        assert step in caplog.text and "ms" in caplog.text
+    finally:
+        release.set()
+        for worker in workers:
+            if worker is not threading.current_thread():
+                worker.join(3)
+        assert done.is_set()
+
+
+def test_six_overlapping_failures_open_once_and_a_failed_probe_doubles(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kazma_core.memory import embedder as e
+
+    clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+    monkeypatch.setattr(e, "time", clock)
+    now = 1000
+    model = e.OpenAICompatibleEmbedder("http://embed.invalid", "k", "m", 2)
+    gate = threading.Barrier(6, timeout=5)
+
+    def post(*args, **kwargs):
+        if now == 1000:
+            gate.wait()
+        if now < 1090:
+            raise ConnectionError("down")
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": [{"embedding": [1, 0]}]})
+
+    model._client = SimpleNamespace(post=post)
+    with ThreadPoolExecutor(6) as pool:
+        assert list(pool.map(model.encode, map(str, range(6)))) == [[]] * 6
+    assert model.breaker.state()["retry_in_s"] == 30
+    now += 30
+    assert model.encode("probe") == [] and model.breaker.state()["retry_in_s"] == 60
+    now += 60
+    assert model.encode("ready") == [1, 0] and model.breaker.state()["failures"] == 0

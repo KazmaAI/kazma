@@ -330,14 +330,19 @@ def gmail_auth_mode() -> str:
     return "none"
 
 
+def microsoft_mail_tokens() -> tuple[str, str]:
+    from kazma_skills.native.email_manager.backends.microsoft_graph import graph_token_from_env
+
+    return (graph_token_from_env() or vault_retrieve("email.microsoft.access_token"),
+            cred("EMAIL_MS_REFRESH_TOKEN", "email.microsoft.refresh_token"))
+
+
 def microsoft_auth_mode() -> str:
     """oauth | imap | pop | none."""
     auth = (cred("EMAIL_MS_AUTH", "email.microsoft.auth") or "").lower()
     if auth in ("oauth", "imap", "pop"):
         return auth
-    if cred("EMAIL_MS_ACCESS_TOKEN", "email.microsoft.access_token") or cred(
-        "EMAIL_MS_REFRESH_TOKEN", "email.microsoft.refresh_token"
-    ):
+    if any(microsoft_mail_tokens()):
         return "oauth"
     if cred("EMAIL_MS_ADDRESS", "email.microsoft.address") and cred(
         "EMAIL_MS_PASSWORD", "email.microsoft.password"

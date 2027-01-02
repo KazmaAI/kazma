@@ -61,3 +61,21 @@ def test_candidate_api_bases_honor_explicit_base_url(monkeypatch):
     bases = candidate_api_bases()
     assert bases[0] == "http://127.0.0.1:9090"
     assert "http://127.0.0.1:9191" in bases
+
+
+def test_a_failure_outside_the_graph_is_said_in_the_persons_language():
+    import asyncio
+
+    from kazma_core.agent.turn import run_agent_turn
+
+    class Broken:
+        async def ainvoke(self, *_args, **_kwargs):
+            raise TimeoutError("late")
+
+        async def aget_state(self, _config):
+            return None
+
+    for asked, word in (("لخّص لي هذا الملف", "انتهت المهلة"), ("Sum up this file", "timed out")):
+        state = {"messages": [{"role": "user", "content": asked}]}
+        result = asyncio.run(run_agent_turn(graph=Broken(), state=state, thread_id="t-lang", persist=False))
+        assert word in (result.error or ""), result.error

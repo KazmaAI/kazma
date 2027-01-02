@@ -7,6 +7,7 @@ Delivery interrupted after that commit is uncertain and is never blindly replaye
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -15,7 +16,7 @@ from urllib.parse import quote
 
 from kazma_core.observability.alert_catalog import CRAWL_LIMIT_ACTION, CRAWL_LIMIT_DETAIL, CRAWL_LIMIT_TITLE
 from kazma_core.db import availability
-from kazma_core.web_acquire.durable_state import mutate
+from kazma_core.web_acquire.durable_state import Unchanged, mutate
 from kazma_core.web_acquire.result import AcquisitionError
 from kazma_core.config_availability import _storage_failures
 
@@ -24,6 +25,8 @@ _TASK = None
 _LAUNCHED_AT = None
 _POLL_SECONDS = 15
 _job_samples = {}
+# An idle poll advances the clock only for the ledger it actually saw.
+_idle_check = None
 #: How long the monitor must have been unable to run before it pages. A
 #: database or Docker restart takes well under a minute, and the guard
 #: already pages a database that stays down (2026-10-22: a 35-second
@@ -83,12 +86,22 @@ def save_settings(value):
     return value
 
 
+def _checked_at(state):
+    saved = state.get('checked_at')
+    idle = _idle_check
+    if saved is not None and idle and idle[0] == saved:
+        return max(saved, idle[1])
+    return saved
+
+
 def _read():
     from kazma_core.config_store import get_config_store
 
     state = get_config_store().get_category('acquisition_monitor').get('acquisition.monitor', {})
     if not isinstance(state, dict):
         raise ValueError('Acquisition monitor ledger is invalid.')
+    if 'checked_at' in state:
+        state = dict(state, checked_at=_checked_at(state))
     return state
 
 
@@ -454,7 +467,7 @@ def _observe_providers(state, balances, allowance, jobs, cfg, now, event):
 
 def tick(*, now=None):
     """One bounded reconciliation; fake-clock friendly, without launching work."""
-    global _job_samples
+    global _job_samples, _idle_check
     now = time.time() if now is None else now
     cfg = settings()
     if not cfg['enabled']:
@@ -462,16 +475,18 @@ def tick(*, now=None):
     jobs, balances, allowance, left_to_agent, stored = _collect()
     emitted = []
     samples = {}
+    idle_check = None
 
     def change(state):
+        nonlocal idle_check
         emitted.clear()  # Conditional-write conflicts may replay this callback.
-        if now + 1 < state.get('checked_at', 0):
+        if now + 1 < (_checked_at(state) or 0):
             raise ValueError('Clock moved backwards; monitor deadlines are uncertain.')
+        before = copy.deepcopy(state)
         state.setdefault('started', _LAUNCHED_AT or now)
         state.setdefault('jobs', {})
         state.setdefault('events', [])
         state.setdefault('providers', {})
-        state['checked_at'] = now
 
         def event(key, condition, link, *, sources=None, result_available=False,
                   provider=None, remaining=None, observed_at=None, http_status=None,
@@ -519,8 +534,13 @@ def tick(*, now=None):
                   and r['key'] in retained]
         history = [r for r in state['events'] if r not in active and now - r['timestamp'] < 30 * 86400]
         state['events'] = sorted(history[-128:] + active, key=lambda r: r['timestamp'])
+        if state == before and state.get('checked_at') is not None:
+            idle_check = (state['checked_at'], now)
+            return Unchanged(None)
+        state['checked_at'] = now
 
     mutate('monitor', change, entries=5, bytes_limit=2 * 1024**2)
+    _idle_check = idle_check
     _job_samples = samples
     from kazma_core.observability.ops_alerts import alert
     from kazma_core.runs.spaces import kept_in_its_space

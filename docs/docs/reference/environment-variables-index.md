@@ -166,7 +166,7 @@ the undocumented count is on a ratchet that may only go down.
 | `KAZMA_MCP_SAMPLING` | `"0"` | `kazma_core.mcp.spec_client` | yes |
 | `KAZMA_MCP_SAMPLING_TIMEOUT` | `"60"` | `kazma_core.mcp.spec_client` | yes |
 | `KAZMA_MCP_SCOPE_GUARD` | `"1"` | `kazma_core.mcp.manager` | yes |
-| `KAZMA_MCP_STDIO_LIMIT` | (none) | `kazma_core.mcp.manager` | yes |
+| `KAZMA_MCP_STDIO_LIMIT` | `""` | `kazma_core.mcp.manager` | yes |
 | `KAZMA_MCP_TIMEOUT_MS` | (none) | `kazma_core.mcp.manager` | yes |
 | `KAZMA_MCP_TOOLS` | (none) | `kazma_core.mcp.server` | yes |
 | `KAZMA_MCP_TRUSTED_IN_PROD` | (none) | `kazma_core.mcp.manager` | yes |

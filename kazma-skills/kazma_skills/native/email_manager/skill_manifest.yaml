@@ -4,7 +4,7 @@ description: >
   Full email integration: list/get/send/delete/categorize/analyze, across every
   connected mailbox (the main Gmail and Microsoft accounts and any others added
   in Settings; email_accounts lists them).
-  Providers: sandbox (default without creds), Gmail IMAP/SMTP, Microsoft Graph, generic IMAP.
+  Providers: Gmail IMAP/SMTP, Microsoft Graph, generic IMAP, or practice sandbox (only when the user asks for it by name).
 author: Kazma Team
 license: MIT
 

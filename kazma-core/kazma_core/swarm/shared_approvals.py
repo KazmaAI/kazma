@@ -284,6 +284,7 @@ def open_request(
         # Without a gate record, the Swarm page has only this open row.
         row["card_notes"] = fallback_card["card_notes"]
         row["card_lang"] = fallback_card["card_lang"]
+        row["thread"] = str(fallback_card.get("thread") or "")
     created = [False]
 
     def _create(prev: Any) -> Any:
