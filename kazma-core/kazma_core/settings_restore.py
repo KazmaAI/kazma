@@ -83,7 +83,7 @@ from kazma_core.security.key_places import ENTRIES, GROUPS, entry_place, group_p
 from kazma_core.security.url_credentials import display_address, mask_url_credentials, same_address, url_has_credentials
 from kazma_core.settings_shown import plain, spelled
 from kazma_core.settings_names import FREE, READ, WHOLE, takes_free_names
-from kazma_core.settings_places import VaultUnreadable, at_its_mail_service, built_in, open_vault, own_places, remembered, shown_address, signs_in_as_this_computer
+from kazma_core.settings_places import VaultUnreadable, at_its_mail_service, built_in, open_vault, own_places, remembered, shown_address
 from kazma_core.settings_validation import OFFSITE_NEW_SERVER, SettingRejected, base_key, check_offsite_server, validate_setting
 from kazma_core.url_utils import url_is_this_pc
 
@@ -1028,19 +1028,18 @@ class _Planner:
         return held if keeps and _present(held) else value
 
     def _keys_lead_elsewhere(self, label: str, filled: dict[str, Any], now: dict[str, Any], place: str, ours: frozenset[str]) -> bool:
-        """Whether a key of the provider *filled* was typed for another address than *place*."""
+        """Whether a key that the vault holds for the provider *filled* was typed for another address than *place*, or
+        nothing shows that its own was typed for it. Only a server of this PC needs no key."""
         from kazma_core.provider_check import STORED_SECRET_FIELDS
 
-        names = [name for name in STORED_SECRET_FIELDS if is_vault_ref(filled.get(name))] or ["api_key"]
-        slots = {name: f"cfg:{self._reference(label)}.{name}" for name in names}
-        notes = [self.remembered(slot) for name, slot in slots.items()
-                 if self.remembered(slot) or self.vault_has(slot) is not False or self._holds_key(now.get(name))]
+        slot = f"cfg:{self._reference(label)}."
+        names = {"api_key", *(name for name in STORED_SECRET_FIELDS if is_vault_ref(filled.get(name)))}
+        notes = {self.remembered(slot + name) for name in names if self.vault_has(slot + name) is not False} - {""}
         if ours:  # nor does it go to the provider's own
-            return not ours.issuperset(filter(None, notes))
-        if signs_in_as_this_computer(filled, self.vault_has(f"cfg:{self._reference(label)}.api_key") is True):
-            return True
-        # Without a key only a server of this PC comes back.
-        return any(note != place for note in notes) if notes else not url_is_this_pc(filled.get("base_url"))
+            return not notes <= ours
+        keyless = self.vault_has(slot + "api_key") is False and not self._holds_key(now.get("api_key"))
+        known = self.remembered(slot + "api_key") == place or keyless and url_is_this_pc(filled.get("base_url"))
+        return not known or not notes <= {place}
 
     def _settled(self, base: str, label: str, item: dict[str, Any], now: dict[str, Any]) -> dict[str, Any] | None:
         """*now*, the entry held here, as *item* of the file is merged into it: without the keys that do not belong to

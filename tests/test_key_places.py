@@ -174,15 +174,24 @@ def test_at_a_start_a_spaces_older_keys_get_their_address_too(store, monkeypatch
     assert dict(store.vault._conn.execute("SELECT key, value FROM vault_meta WHERE key LIKE 'place:%'")) == notes
 
 
-def test_a_key_that_moves_into_the_vault_at_a_later_start_gets_its_address(store):
+def test_a_key_that_moves_into_the_vault_at_a_later_start_gets_its_address(store, monkeypatch):
     _save(store, _provider())
     store.vault._conn.execute("DELETE FROM vault_meta WHERE key LIKE 'place:%'")
-    key = store.vault._conn.execute("UPDATE secrets SET name = 'not yet' WHERE name = ?", (PROVIDER,)).rowcount
-    key_places.note_at_start(store, last=False)  # a key is still in the settings as plain text
-    assert key == 1 and store.vault.place_of(PROVIDER) == ""
+    assert store.vault._conn.execute("UPDATE secrets SET name = 'not yet' WHERE name = ?", (PROVIDER,)).rowcount == 1
+    with monkeypatch.context() as before:
+        before.setattr(store, "get_all", lambda: {"providers": {"providers.list": [_provider()]}})  # its key is plain text still
+        key_places.note_at_start(store)
     store.vault._conn.execute("UPDATE secrets SET name = ? WHERE name = 'not yet'", (PROVIDER,))
     key_places.note_at_start(store)
     assert store.vault.place_of(PROVIDER) == _place()
+
+
+def test_a_vault_that_an_earlier_kazma_went_through_is_gone_through_once_more(store):
+    store.set("tenant.space1.providers.list", [_provider()], category="providers")
+    store.vault._conn.execute("DELETE FROM vault_meta WHERE key LIKE 'place:%'")
+    store.vault._conn.execute("INSERT INTO vault_meta (key, value) VALUES ('places_noted', '2027-01-02')")
+    key_places.note_at_start(store)
+    assert store.vault.place_of("cfg:tenant.space1.providers.list.work.api_key") == _place()
 
 
 def test_it_is_a_digest_and_travels_with_the_vault(store, tmp_path):

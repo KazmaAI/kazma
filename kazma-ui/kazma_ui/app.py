@@ -2348,9 +2348,9 @@ class KazmaAppBuilder:
             def _move_plaintext_secrets() -> None:
                 mover = getattr(self.config_store, "move_plaintext_secrets", None)
                 if callable(mover):
-                    _moved, left = mover()
+                    mover()
                     from kazma_core.security.key_places import note_at_start
-                    note_at_start(self.config_store, last=not left)
+                    note_at_start(self.config_store)
 
             spawn_background(_aio.to_thread(_move_plaintext_secrets), name="plaintext-secrets")
 

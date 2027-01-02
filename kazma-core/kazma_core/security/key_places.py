@@ -205,11 +205,13 @@ def note_saved(store: Any, keys: Iterable[str] | None) -> None:
         vault.note_places(places)
 
 
-def note_at_start(store: Any, *, last: bool = True) -> None:
+def note_at_start(store: Any) -> None:
     """Once per vault: remember it for the keys that the install and its spaces already hold.
-    Again at the next start when no setting could be read, or when this isn't the *last* time: a key is not in the vault yet."""
+    One reading decides. Again at the next start when it was empty, or while a key in it is not in the vault yet."""
+    from kazma_core.config_store import vaulted_paths
     from kazma_core.security.vault import get_vault
 
     held = {name: value for rows in store.get_all().values() for name, value in rows.items()}
+    keys = _with_keys(held)
     if held and (vault := get_vault()) is not None:
-        vault.note_places(_places(store, _with_keys(held), held.get), at_start=True, last=last)
+        vault.note_places(_places(store, keys, held.get), at_start=True, last=not any(vaulted_paths(key, held[key]) for key in keys))

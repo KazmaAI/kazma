@@ -449,32 +449,36 @@ def test_the_chats_key_stays_with_the_address_it_was_typed_for(store):  # noqa: 
 
 
 AMAZON = {"name": "bedrock", "region": "eu-west-1", "aws_access_key_id": "made-up-id", "aws_secret_access_key": "made-up"}
-GOOGLE = {"name": "google", "google_mode": "vertex_ai", "project_id": "my-project-1", "location": "europe-west4", "api_key": "made-up"}
 
 
-@pytest.mark.parametrize("row", [AMAZON, GOOGLE])
-@pytest.mark.parametrize("change", [{}, {"base_url": "http://127.0.0.1:1234/v1"}, {"region": "us-east-1", "location": "us-east1"}])
-@pytest.mark.parametrize("bare", [True, False])
-def test_a_provider_that_may_sign_in_as_this_computer_is_added_by_hand(store, row, change, bare):  # noqa: F811
-    ModelRegistry(store).upsert_provider({**row, "enabled": True})
-    name, held = row["name"], _rows(store)[row["name"]]
-    assert not restore(sr.backup_text(store), store)["plan"]["refused"]  # the same one stays as it is
-    there = {key: value for key, value in {**held, **change}.items() if not bare or "key" not in key}
-    if change:
-        assert f"providers.list:{name}" in _restore(store, {"providers.list": [there]})["refused"] and _rows(store)[name] == held
-    _lose_the_settings(store)
-    plan = _restore(store, {"providers.list": [there]})
-    assert f"providers.list:{name}" in plan["refused"] and not plan["messages"] and name not in _rows(store)
-
-
+@pytest.mark.parametrize("change", [{}, {"preset": "   "}, {"region": "us-east-1"}])
 @pytest.mark.parametrize("held", [True, False])
-def test_a_google_project_comes_back_with_the_key_it_is_called_with(store, held):  # noqa: F811
-    ModelRegistry(store).upsert_provider({**GOOGLE, "google_mode": "", "enabled": True})
+def test_an_amazon_provider_is_added_by_hand(store, change, held):  # noqa: F811
+    ModelRegistry(store).upsert_provider({**AMAZON, "enabled": True})
+    row = {**_rows(store)["bedrock"], **change}
+    _lose_the_settings(store)
+    for name in () if held else ("aws_access_key_id", "aws_secret_access_key"):
+        store.vault.delete(f"cfg:providers.list.bedrock.{name}")
+    plan = _restore(store, {"providers.list": [row]})
+    assert "providers.list:bedrock" in plan["refused"] and not plan["messages"] and "bedrock" not in _rows(store)
+
+
+def test_a_provider_whose_key_is_gone_may_move_to_a_server_of_this_pc(store):  # noqa: F811
+    ModelRegistry(store).upsert_provider({"name": "work", "base_url": HERE, "api_key": "made-up", "enabled": True})
+    row = {**_rows(store)["work"], "base_url": "http://127.0.0.1:1234/v1", "api_key": ""}
+    assert "providers.list:work" in _restore(store, {"providers.list": [row]})["refused"]
+    _lose_the_settings(store)
+    store.vault.delete("cfg:providers.list.work.api_key")
+    assert not _restore(store, {"providers.list": [row]})["refused"] and _rows(store)["work"]["base_url"] == row["base_url"]
+
+
+def test_a_google_project_comes_back_when_one_of_its_keys_is_gone(store):  # noqa: F811
+    ModelRegistry(store).upsert_provider({"name": "google", "project_id": "my-project-1", "api_key": "made-up", "enabled": True})
     text = sr.backup_text(store)
     _lose_the_settings(store)
-    if not held:
-        store.vault.delete("cfg:providers.list.google.api_key")
-    assert bool(restore(text, store)["plan"]["refused"]) is not held and ("google" in _rows(store)) is held
+    store.vault.delete("cfg:providers.list.google.api_key")
+    plan = restore(text, store)["plan"]
+    assert not plan["refused"] and plan["keys_to_reenter"] and "google" in _rows(store)
 
 
 def test_undo_holds_only_the_pointer_and_a_failed_batch_keeps_no_key(store, monkeypatch):  # noqa: F811

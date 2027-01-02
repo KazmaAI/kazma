@@ -257,7 +257,7 @@ _KEY_CHECK_META = "key_check"
 _KEY_CHECK_TEXT = "kazma vault key check v1"
 #: ``vault_meta`` rows: where each key is used (``security.key_places``), and when the older keys' were written.
 _PLACE_META = "place:"
-_PLACES_NOTED_META = "places_noted"
+_PLACES_NOTED_META = "places_noted_with_spaces"  # "places_noted" stood for the install's own keys alone
 
 #: The key states in which the vault seals nothing and rewrites no copy.
 _KEY_REFUSED = frozenset({"wrong", "undecided"})

@@ -58,17 +58,6 @@ def built_in(row: Mapping[str, Any], place: str) -> bool:
     return place in own_places(row)
 
 
-def signs_in_as_this_computer(row: Mapping[str, Any], has_key: bool) -> bool:
-    """Whether the calls of a provider row may use the Amazon or Google Cloud credentials of this computer.
-    Amazon's do as soon as one of the row's own keys is missing; Google's in its cloud mode, or for a project without a key."""
-    from kazma_core.providers import capabilities
-
-    style = capabilities(str(row.get("preset") or row.get("name") or "").strip().lower()).get("api_style")
-    mode = str(row.get("google_mode") or "").strip().lower()
-    return style == "bedrock" or style == "google" and (
-        mode == "vertex_ai" or mode != "ai_studio" and bool(row.get("project_id")) and not has_key)
-
-
 def at_its_mail_service(account: Mapping[str, Any]) -> bool:
     return account.get("type") in ("gmail", "microsoft") and not any(
         value not in (None, "") for name, value in account.items() if str(name).endswith(("_host", "_port")))
