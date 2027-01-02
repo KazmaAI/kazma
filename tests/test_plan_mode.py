@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from kazma_core.agent.intent.heuristics import has_several_asks
 from kazma_core.agent.plan_mode import (
     PLAN_EXECUTE_MARKER,
     PLAN_MODE_MARKER,
@@ -17,10 +18,12 @@ from kazma_core.agent.plan_mode import (
     is_plan_mode,
     plan_mode_enabled,
 )
+from kazma_core.agent.task_check import should_request_plan
 from kazma_core.agent.turn_input import (
     AUDIT_ONLY_ALLOWLIST,
     filter_tools_for_constraints,
     is_tool_allowed_under_constraints,
+    parse_hard_constraints,
 )
 
 
@@ -36,6 +39,88 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     yield
     for name in ("on", "off", "go", "task", "turn", "kill"):
         disable_plan_mode(_tid(name))
+
+
+# Thirty missed requests and thirty controls, through the same entry points.
+_MISSED = {
+    "lock": "راجع الملف، للقراءة فقط|شوف الملف، لا تعدل شي|لا تغير اي شيء|قراءة فقط|للاطلاع فقط|"
+            "بس اقرا|بس راجع|بس شوف|لا تسوي أي تعديل|بدون تغيير|من غير أي تعديل",
+    "approve": "نفّذي الخطة|نفذ الخطه|كمّلي|نفذوا|تابعي|اعتمدي|موافقة|موافقين|يلا نفذي",
+    "off": "/plan ٠|/plan إيقاف", "on": "/plan ١", "execute": "/plan نفذ",
+    "status": "/plan الحالة", "help": "/plan مساعدة",
+    "several": "راجعي الملف وأرسليه|شوفي الملف ودزيه|راجعوا الملف وأرسلوه|شوفوا الصور ودزوها",
+}
+_CONTROLS = {
+    "lock": "Review the file, read only|لا تغير أي شيء|للمراجعة فقط|مراجعة فقط|لا تغيّر شيئاً",
+    "free": "لا تغير العنوان، عدل الباقي|لا تعدل الملف الأول وعدل الثاني|القراءة فقط لا تكفي|don't change anything outside this folder",
+    "approve": "execute the plan|نفّذ الخطة|Proceed!|سوّها|اعتمد الخطة",
+    "hold": "لا تنفذ|نفذ الخطوة الأولى فقط|كملي الشرح|أنفذ؟",
+    "off": "/plan off|/plan 0", "on": "/plan on", "execute": "/plan go", "refused": "/plan off now",
+    "several": "review the file and send it|راجع الملف وأرسله|شوف الملف ودزه",
+    "single": "وضع السوق|تاريخ ودور الكويت|شاي وسكر|read and write speed",
+}
+
+
+@pytest.mark.parametrize("decision,text", [
+    pytest.param(decision, text, id=f"{group}-{decision}-{i}")
+    for group, cases in (("missed", _MISSED), ("control", _CONTROLS))
+    for decision, phrases in cases.items() for i, text in enumerate(phrases.split("|"))
+])
+def test_turn_words(decision, text):
+    if decision in ("lock", "free"):
+        assert ("read_only" in parse_hard_constraints(text)) == (decision == "lock"), text
+    elif decision in ("approve", "hold"):
+        assert is_plan_approve_reply(text) == (decision == "approve"), text
+    elif decision in ("several", "single"):
+        assert has_several_asks(text) == should_request_plan(text) == (decision == "several"), text
+    else:
+        enable_plan_mode(_tid("turn"))
+        assert apply_plan_command(_tid("turn"), text).action == decision, text
+
+
+@pytest.mark.parametrize("text", [
+    "نفذي", "كملي", "تابعوا", "اعتمدوا الخطه", "سـوّوها", "نفّذِي!", "نفّذا الخطة", "اعتمدي خطتك",
+    "نفذها", "اعتمدها", "كملها", "سوها", "do it", "أكمليه", "تابعوها", "سويه", "نفذوها", "اعتمديها", "كمليها",
+])
+def test_whole_approval(text):
+    assert is_plan_approve_reply(text)
+
+
+@pytest.mark.parametrize("text", [
+    "لا تنفذ الخطة", "نفذي؟", "نفذ الخطة؟", "يلا نفذي بس لا تكتبي", "أوافق؟", "خطتك", "موافقة مبدئية", "«نفذي»",
+    "كمل الخطة", "تابع الخطة", "كمّلوا خطتك", "أكملي الخطّة", "تابعي الخطة", "نفذها بكرة", "كملها؟", "سو",
+])
+def test_no_approval(text):
+    assert not is_plan_approve_reply(text)
+
+
+@pytest.mark.parametrize("word,action", [
+    ("أوقف", "off"), ("طفي", "off"), ("تشغيل", "on"), ("شغّل", "on"), ("تنفيذ", "execute"),
+    ("حالة", "status"), ("۰", "off"), ("نفِّذ!", "execute"), ("إيقاف الآن", "refused"),
+    ("٠ لا", "refused"), ("نفّذ؟", "refused"), ("تنفيذ الآن", "refused"), ("أوقف؟", "refused"),
+])
+def test_arabic_command_endings(word, action):
+    tid = _tid("turn")
+    enable_plan_mode(tid)
+    assert apply_plan_command(tid, "/plan " + word).action == action
+    assert is_plan_mode(tid) == (action not in ("off", "execute"))
+
+
+@pytest.mark.parametrize("task", ["تشغيل الاختبارات كل ليلة", "٠.٩ تحديث", "نفذها بكرة", "حالة المشروع", "مساعدة الفريق"])
+def test_arabic_task_is_preserved(task):
+    assert apply_plan_command(_tid("task"), "/plan " + task).rewrite_user_text == task
+
+
+def test_arabic_on_digit_does_not_change_task_spelling():
+    assert apply_plan_command(_tid("task"), "/plan ١ راجع الخُطّة").rewrite_user_text == "راجع الخُطّة"
+
+
+@pytest.mark.parametrize("text", [
+    "راجعي الصور وأرسليها", "شوفوا الصور وطرشوها", "راجعن الملفات واحفظنها", "راجعي الملف وانسخيه",
+    "افتحوا الملف واحذفوه", "راجعا الملف وأرسلاه", "راجعي الملف وأرسليه لأحمد",
+])
+def test_attached_object_after_an_order(text):
+    assert has_several_asks(text) and should_request_plan(text)
 
 
 class TestCommands:

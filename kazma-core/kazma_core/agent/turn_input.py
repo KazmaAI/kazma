@@ -804,13 +804,25 @@ _AUDIT_ONLY_RE = re.compile(
     r"no\s+code\s+changes?|without\s+changing\s+code|"
     r"don'?t\s+(edit|modify|write|regenerate)|"
     r"do\s+not\s+(edit|modify|write|regenerate)|"
-    r"no\s+writes?|inspect\s+only|diagnose\s+only|"
-    # Arabic for "review only, don't change anything". The thing-scoped
-    # exemption (a change that names what is outside) is the same as English.
-    r"مراجعة\s+فقط|للمراجعة\s+فقط|"
-    r"لا\s+تغيّ?ر\s+أي\s+شيء|لا\s+تغير\s+أي\s+شيء|"
-    r"لا\s+تغيّ?ر\s+شيئاً?|لا\s+تغير\s+شيئاً?"
+    r"no\s+writes?|inspect\s+only|diagnose\s+only"
     r")\b"
+)
+# Folded as in intent detection (شيئا → شييا). A qualifier narrows the prohibition.
+_WITHOUT = r"(?:من دون|بدون|دون|من غير)"
+_REFUSE = rf"(?:لا|(?:ما ?|لا |م)(?:ابي|ابغ[اي]|اريد)(?:ك[من]?|ج)?(?: ان)?|{_WITHOUT} ما)"
+_AR_AUDIT_ONLY_RE = re.compile(
+    r"\bو?(?:(?P<only>بس (?:اقر[ايو]|راجع|شوف)(?:ي|وا?|ا|ن)?(?:ه|ها|هم|هما|هن)?)|"
+    rf"(?:(?P<told>{_REFUSE} ت(?:غير|عدل|كتب|حذف|لمس|مسح)(?:ي|ين|وا?|ون|ا|ن)?"
+    # A lone Latin initial after "anything" leaves it global. After "the file" it names the file.
+    r"(?:ها?|هم|(?: (?:علي|في)ها?)? (?:اي ملف(?:ات)?|(?:اي )?شي(?:ء|يا|ءا)?(?: [a-z]$)?|الملف(?:ات)?|الكود))?"
+    rf"|{_REFUSE} تسو(?:ي|ين|وا?|ون|يا|ن)? (?:اي )?(?:تعديل|تغيير)(?:ات)?)"
+    rf"|(?:وضع )?(?:لل|ال)?(?:قراءه|مراجعه|اطلاع) فقط|{_WITHOUT} (?:اي )?(?:تعديل|تغيير)(?:ات)?)"
+    r"(?=(?: (?:(?:في |ب)ال(?:ملف(?:ات)?|مشروع|كود|مجلد)|فيها?|الان|الحين|اليوم))?"
+    r"(?:$| ?[،,.:؛;!?؟…]| (?:و|(?:ثم|بعدين|لو سمحت(?:ي|وا?)?|من فضلكم?|رجاءا?|فضلا|بس)\b))))\b"
+)
+_AUDIT_EXAMPLE = re.compile(
+    r"\b(?:(?:(?:ترجم|اشرح)(?:ي|وا)?|translate|explain)(?: (?:لي|التالي|this))? ?[:：]"
+    r"|مثال|مثلا|(?:ال)?(?:عباره|جمله)|معني|example|phrase)[ :：]*$"
 )
 _NO_SEND_RE = re.compile(
     r"\b(?:"
@@ -999,7 +1011,7 @@ _OUTSIDE_SCOPE = re.compile(r"(?:(?:files?|code|anything)\s+)?(?:outside|beyond)
 _MOUNT_DESCRIPTION = re.compile(r"(?:mount|volume|filesystem)\b", re.I)
 
 
-def _has_global_audit_instruction(text: str) -> bool:
+def _has_global_audit_instruction(text: str, full_message: str | None = None) -> bool:
     """Keep global refusals, without widening a workspace boundary into one.
 
     Mount descriptions are execution facts, not a request to audit only.
@@ -1011,7 +1023,7 @@ def _has_global_audit_instruction(text: str) -> bool:
         start = end
         while start < len(text) and text[start].isspace():
             start += 1
-        if re.search(r"(?:write|edit|modify|regenerate|change|changing|تغي|تغير)", phrase):
+        if re.search(r"(?:write|edit|modify|regenerate|change|changing)", phrase):
             if start > end and _OUTSIDE_SCOPE.match(text, start):
                 continue
         if re.fullmatch(r"read[\s-]?only", phrase):
@@ -1021,6 +1033,19 @@ def _has_global_audit_instruction(text: str) -> bool:
             if start > end and _MOUNT_DESCRIPTION.match(text, start):
                 continue
         return True
+    message = text if full_message is None else full_message
+    if message.isascii():
+        return False
+    from kazma_core.agent.intent.heuristics import order_kind, unquoted_request
+
+    words = unquoted_request(message, newline="؛")
+    for match in _AR_AUDIT_ONLY_RE.finditer(words):
+        if _AUDIT_EXAMPLE.search(words[max(0, match.start() - 80):match.start()]):
+            continue
+        asked = order_kind(_AR_AUDIT_ONLY_RE.sub(" ", words))
+        # "A file, read only" describes the file, unless the person asks for a reading or says just that.
+        alone = words[:match.start()].rstrip()[-1:] in ("", *"،,.:؛;!?؟…")
+        return asked != "does" and bool(match["only"] or match["told"] or asked or alone)
     return False
 
 # MCP tools that write/exec — blocked under audit_only.
@@ -1097,7 +1122,7 @@ def parse_hard_constraints(text: str, *, full_message: str | None = None) -> lis
     if not t:
         return []
     found: list[str] = []
-    if _has_global_audit_instruction(t):
+    if _has_global_audit_instruction(t, full_message):
         found.extend(["audit_only", "read_only", "no_code_change", "no_writes"])
     # A long draft can end with a no-send instruction beyond the goal preview.
     if limit := _send_limit(t if full_message is None else full_message):
