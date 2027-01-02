@@ -47,23 +47,45 @@ async def test_exact_text_and_optional_types(local, monkeypatch):
         await local.execute("probe", dict(n="-3", x="3", flag=word, mixed="5", other="YES"))
     assert seen == [(-3, 3.0, value, "5", True) for value in (True, False) for _ in range(4)]
     assert type(seen[0][1]) is float
-    await local.execute("probe", dict(n="٣", x="2.5", flag="maybe", mixed="3", other="2"))
-    assert seen[-1] == (3, 2.5, "maybe", "3", "2")
+    await local.execute("probe", dict(n="٣", x="2.5", flag="", mixed="3", other=""))
+    assert seen[-1] == (3, 2.5, "", "3", "")
 
 
 async def test_invalid_text_is_unchanged(local, monkeypatch):
     monkeypatch.setattr("kazma_core.swarm.safety.get_safety", lambda: SimpleNamespace(enabled=False))
     seen = []
 
-    def probe(n, x, flag):
-        seen.append((n, x, flag))
+    def probe(n, x):
+        seen.append((n, x))
         return "ok"
 
-    probe.__annotations__ = dict(n=int, x=float, flag=bool)
+    probe.__annotations__ = dict(n=int, x=float)
     local.register_function("probe", probe)
     for text in ("nan", "-Inf", "1_000", "1e999", "maybe", "3x", ""):
-        await local.execute("probe", dict(n=text, x=text, flag=text))
-        assert seen[-1] == (text, text, text)
+        await local.execute("probe", dict(n=text, x=text))
+        assert seen[-1] == (text, text)
+
+
+@pytest.mark.parametrize("word", ["maybe", "لا", "نعم", "yes, permanently", "2"])
+async def test_a_switch_takes_only_yes_or_no(local, monkeypatch, word):
+    """Any other word is a true value in Python: no card asks about it, and nothing runs."""
+    ran, cards = [], []
+    bus = SimpleNamespace(enabled=True, is_danger_tool=lambda _: True, check=AsyncMock(return_value=True))
+    monkeypatch.setattr("kazma_core.swarm.safety.get_safety", lambda: bus)
+    monkeypatch.setattr("langgraph.types.interrupt", lambda card: cards.append(card) or {"approved": True})
+
+    @local.register()
+    async def memory_admin(confirm: bool, wipe: bool | None = None):
+        ran.append(confirm)
+        return "ok"
+
+    call = {"id": "one", "name": "memory_admin", "arguments": {"confirm": "yes", "wipe": word}}
+    out = await tool_worker_node({"messages": [], "tool_calls_pending": [call]}, tracer=Mock(),
+                                 tool_executor=UnifiedToolExecutor(local=local), hitl_config={"enabled": True})
+    assert (ran, cards) == ([], []), out
+    assert "wipe" in str(out["messages"]) and "true or false" in str(out["messages"])
+    result = await local.execute("memory_admin", {"confirm": "no", "wipe": word})
+    assert result["refused"] and not ran
 
 
 @pytest.mark.parametrize("stale", [False, True])

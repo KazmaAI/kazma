@@ -1069,8 +1069,9 @@ class LocalToolRegistry:
         return self._tools.get(name)
 
     def cannot_start(self, name: str, arguments: Any) -> str | None:
-        """Why a call of *name* cannot start (it is switched off, or an argument it needs is missing), or
-        None. Asked before any card; *arguments* None: a hook still has its say about them."""
+        """Why a call of *name* cannot start (it is switched off, an argument it needs is missing, or a yes/no
+        value is another word, which Python would read as yes), or None. Asked before any card;
+        *arguments* None: a hook still has its say about them."""
         from kazma_core.skills.switches import switched_off_reason
 
         tool = self.get_tool(name)
@@ -1084,7 +1085,11 @@ class LocalToolRegistry:
         missing = [p.name for p in params if p.default is p.empty and p.name not in given
                    and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
         if not missing:
-            return None
+            typed = tool.typed_arguments(given) if tool else {}
+            unclear = [k for k, v in typed.items()
+                       if tool.scalar_types.get(k) is bool and isinstance(v, str) and v.strip()]
+            return (f"Error: Tool '{name}' takes only true or false for {', '.join(unclear)}. "
+                    "Re-issue the tool call with one of them.") if unclear else None
         return (f"Error: Tool '{name}' was called with missing required argument(s): {', '.join(missing)}. "
                 f"Expected parameters: {json.dumps(tool.input_schema or {}, ensure_ascii=False)[:800]}. "
                 "Re-issue the tool call with ALL required arguments as valid JSON.")
