@@ -338,8 +338,8 @@ class DualWriteMirror:
         eid = row["id"]
         now = row["created_at"]
         meta = row["meta"]
-        from kazma_core.memory.local_model import running_local_model
-        local_model = meta.pop("local_model", None) or running_local_model(meta.get("turn_uid") or "") or None
+        from kazma_core.memory.local_model import UPGRADE_MARK, needs_local, running_local_model, strongest
+        local_model = strongest(meta.pop("local_model", None), running_local_model(meta.get("turn_uid") or "")) or None
         effective_tier = row["tier"]
         effective_importance = row["importance"]
         try:
@@ -389,12 +389,13 @@ class DualWriteMirror:
                         row["turn_number"], session_id)
                     return "failed", None
                 eid = row["id"] = found
-                if _held and not local_model:
-                    local_model = self._primary.execute(
+                if _held and not needs_local(local_model):
+                    held_model = self._primary.execute(
                         "SELECT local_model FROM episodes WHERE id=? AND COALESCE(NULLIF(tenant_id,''),?)=?",
                         (eid, OWNER_SPACE_ID, tenant_id)).fetchone()[0]
+                    local_model = strongest(held_model, local_model) or None
                 self._primary.execute(
-                    """
+                    f"""
                     INSERT OR IGNORE INTO episodes (
                         id, tenant_id, session_id, turn_number,
                         user_text, assistant_text, summary_text,
@@ -402,7 +403,7 @@ class DualWriteMirror:
                         embedding_model_version, local_model
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET local_model=excluded.local_model
-                    WHERE episodes.local_model IS NULL AND excluded.local_model IS NOT NULL
+                    WHERE {UPGRADE_MARK}
                       AND episodes.tenant_id=excluded.tenant_id AND episodes.tier!='forgotten'
                     """,
                     (

@@ -17,16 +17,37 @@ from kazma_core.runtime.live_llm import url_is_local
 logger = logging.getLogger(__name__)
 
 WAIT_REASON = "a local model"
+SHARED = "shared"  # Cloud saw the memory with permission. Other chats still need their own permission.
 
 #: The route of the turn whose tools run now (:func:`turn_route`).
 _ROUTE: ContextVar[dict[str, str] | None] = ContextVar("kazma_memory_route", default=None)
 _FACT_MODEL: ContextVar[str | None] = ContextVar("kazma_fact_model", default=None)
+PENDING_ROUTE: ContextVar[dict | None] = ContextVar("pending_memory_route", default=None)
 LOCAL_MARK = "CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.local_model') END"
+UPGRADE_MARK = (f"COALESCE(episodes.local_model, '') IN ('', '{SHARED}') AND excluded.local_model != '' "
+                f"AND (COALESCE(episodes.local_model, '') = '' OR excluded.local_model != '{SHARED}')")
+
+
+def needs_local(mark: Any) -> bool:
+    return bool(mark) and mark != SHARED
+
+
+def strongest(*marks: str | None) -> str:
+    """A local source constrains the entire result, even alongside a permitted cloud copy."""
+    return next((m for m in marks if needs_local(m)), SHARED if SHARED in marks else "")
+
+
+def mark_used(route: dict, used: bool) -> dict:
+    if used and route.get("local_model") == "":
+        route["local_model"] = SHARED
+        if (pending := PENDING_ROUTE.get()) is not None:
+            pending.update(route)
+    return route
 
 
 def bind_route(state: dict) -> Token[dict[str, str] | None]:
     """The tools about to run belong to *state*'s turn: what they store is marked as its row will be."""
-    return _ROUTE.set(turn_route(state))
+    return _ROUTE.set(mark_used(turn_route(state), state.get("local_memory_used", False)))
 
 
 def reset_route(token: Token[dict[str, str] | None]) -> None:
@@ -34,7 +55,7 @@ def reset_route(token: Token[dict[str, str] | None]) -> None:
 
 
 def running_local_model(uid: str) -> str:
-    """The local model of the running turn *uid*, "" for a turn that a cloud model saw or that runs no tool now."""
+    """The mark for a tool write belonging to the running turn *uid*."""
     route = _ROUTE.get() or {}
     return str(route.get("local_model") or "") if uid and route.get("uid") == uid else ""
 
@@ -45,7 +66,7 @@ class WaitForLocal(Exception):
 
 def may_embed(local_model: Any, embedder: Any = ...) -> bool:
     """Check the actual encoder before its cache or request sees a memory."""
-    if not local_model:
+    if not needs_local(local_model):
         return True
     from kazma_core.memory import embedder as enc
 
@@ -66,25 +87,26 @@ def embedding_filter(kind: str, emb: Any = None) -> str:
     if may_embed(True, emb):
         return ""
     if kind == "episodes":
-        return " AND COALESCE(local_model, '') = ''"
-    unmarked = f" AND COALESCE({LOCAL_MARK}, '') = ''"
+        return f" AND COALESCE(local_model, '') IN ('', '{SHARED}')"
+    unmarked = f" AND COALESCE({LOCAL_MARK}, '') IN ('', '{SHARED}')"
     if kind != "beliefs":
         return unmarked
-    return unmarked + ordinary_source("beliefs")
+    return unmarked + ordinary_source("beliefs", embedding=True)
 
 
-def ordinary_source(table: str) -> str:
+def ordinary_source(table: str, *, embedding: bool = False) -> str:
     """Even before a row had its own mark, its source turn can have one."""
     from kazma_core.memory.forget import _EPISODE_TURN_UID
 
     # Both lookups are indexed ("+": SQLite would take the tenant-only prefix).
     uid = (_EPISODE_TURN_UID.replace("metadata_json", "beliefs.metadata_json")
            if table == "beliefs" else "+memory_changes.source_turn_uid")
+    restricted = f"e.local_model NOT IN ('', '{SHARED}')" if embedding else "e.local_model!=''"
     return (
         f" AND CASE WHEN {uid} != '' THEN NOT EXISTS (SELECT 1 FROM main.episodes e "
-        f"WHERE e.tenant_id={table}.tenant_id AND {_EPISODE_TURN_UID}={uid} AND e.local_model!='') "
+        f"WHERE e.tenant_id={table}.tenant_id AND {_EPISODE_TURN_UID}={uid} AND {restricted}) "
         f"ELSE NOT EXISTS (SELECT 1 FROM main.episodes e WHERE e.session_id={table}.source_session "
-        f"AND e.turn_number={table}.source_turn AND +e.tenant_id={table}.tenant_id AND e.local_model!='') END")
+        f"AND e.turn_number={table}.source_turn AND +e.tenant_id={table}.tenant_id AND {restricted}) END")
 
 
 def fact_model(conn: Any, tenant: str, session: str | None, turn: int | None, uid: str) -> str:
@@ -100,7 +122,8 @@ def fact_model(conn: Any, tenant: str, session: str | None, turn: int | None, ui
         clause, params = f"tenant_id=? AND {_EPISODE_TURN_UID}=?", (tenant, uid)
     else:
         clause, params = "+tenant_id=? AND session_id=? AND turn_number=?", (tenant, session, turn)
-    row = conn.execute(f"SELECT local_model FROM episodes WHERE {clause} AND local_model!='' LIMIT 1", params).fetchone()
+    row = conn.execute(f"SELECT local_model FROM episodes WHERE {clause} AND local_model!='' "
+                       f"ORDER BY local_model='{SHARED}' LIMIT 1", params).fetchone()
     return row[0] if row else ""
 
 
@@ -148,6 +171,7 @@ def begin_turn(state: dict) -> None:
     from kazma_core.models.selection import resolve_supervisor_route
     from kazma_core.runtime.live_llm import turn_registry_client
 
+    state["local_memory_used"] = False
     try:
         chosen, _, _ = resolve_supervisor_route(extract_latest_user_text(state["messages"], image_marker=False))
         client, _, model = turn_registry_client(state=state, model=chosen)
@@ -159,7 +183,7 @@ def begin_turn(state: dict) -> None:
 
 def saw_turn(route: dict, client: Any, model: str = "") -> None:
     # An empty reference stays empty through later calls and approval resumes.
-    if route.get("local_model") != "":
+    if route.get("local_model") not in ("", SHARED):
         route["local_model"] = _local_ref(client, model)
 
 
@@ -168,7 +192,7 @@ def _memory_client(local_model: str, ordinary: Any = None, failed: Any = None) -
     from kazma_core.model_registry import get_model_registry
     from kazma_core.spaces.person_models import model_for_work
 
-    if not local_model:
+    if not needs_local(local_model):
         return ordinary() if ordinary else get_model_registry().get_client()
     for ref in ([local_model, None] if failed is None else [None]):
         try:
@@ -209,10 +233,10 @@ async def read_turn(local_model: str, send: Any, ordinary: Any = None) -> Any:
         try:
             return await send(client)
         except (LLMError, OSError, RuntimeError) as exc:
-            if not local_model:
+            if not needs_local(local_model):
                 raise
             refusal = refusal if _not_there(exc) else exc
         finally:
-            if local_model:  # built for this call alone; it would keep its connection open
+            if needs_local(local_model):  # built for this call alone; it would keep its connection open
                 await get_model_registry().release_client(client)
     raise refusal or WaitForLocal(WAIT_REASON)

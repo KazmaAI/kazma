@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.config_store import get_config_store
-from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, read_turn
+from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, needs_local, read_turn
 from kazma_core.memory.local_sharing import sharing_closed
 from kazma_core.observability.llm_ledger import ledgered_chat
 
@@ -1701,7 +1701,7 @@ def learn_from_finished_turn(values: dict[str, Any] | None, *, thread_id: str = 
          if m.get("role") == "assistant" and message_text(m.get("content")).strip()),
         "",
     )
-    if post.get("previous_local") and not post.get("local_model"):
+    if post.get("previous_local") and not needs_local(post.get("local_model")):
         previous = ""
     key = (session, turn, question[:512])
     with _learned_lock:

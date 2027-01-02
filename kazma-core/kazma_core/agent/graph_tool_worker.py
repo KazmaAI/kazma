@@ -1231,7 +1231,7 @@ async def tool_worker_node(
 
     _answered_token = bind_answered_model(state.get("last_model"))
     # A fact that a tool stores carries the turn's local model: the turn's own row comes later, or never.
-    from kazma_core.memory.local_model import bind_route, reset_route
+    from kazma_core.memory.local_model import bind_route, mark_used, reset_route, turn_route
 
     _route_token = bind_route(state)
     # The running turn, for save_proposal's stamp and the outbound resolver:
@@ -1332,7 +1332,9 @@ async def tool_worker_node(
         # to_thread copies -- the way a sync node's interrupt runs in a
         # worker thread -- and its GraphInterrupt propagates through the await.
         _asked = [0]  # the interrupts this run made before the approval card
-        memory_patch, omissions = await prepare_tools(state, pending, tool_executor, allow_interrupt, _asked, sharing)
+        memory_patch, omissions = {}, {}
+        if state.get("local_memory_mode") == "closed":
+            memory_patch, omissions = await prepare_tools(state, pending, tool_executor, allow_interrupt, _asked, sharing)
         choice_words: list[str] = []
         # Five approved cards without a result: a question, no further card (agent.approval_stop).
         _no_more_cards = bool(state.get("cards_without_result")) and await asyncio.to_thread(
@@ -2322,6 +2324,15 @@ async def tool_worker_node(
                 raw_ids = approval.get("approved_ids")
                 if isinstance(raw_ids, list):
                     approved_ids = {str(x) for x in raw_ids}
+
+        # Compare already permitted reads only after approvals, so replay cannot compare them twice.
+        if state.get("local_memory_mode") == "open":
+            running = safe_tools + [tc for tc in danger_tools if approved and (
+                approved_ids is None or str(tc["id"]) in approved_ids)]
+            memory_patch, _ = await prepare_tools(state, running, tool_executor, allow_interrupt, _asked, sharing)
+        if memory_patch.get("local_memory_used"):
+            memory_patch["memory_route"] = mark_used(turn_route(state), True)
+            sharing.callback(reset_route, bind_route({**state, **memory_patch}))
 
         # ── Execute safe tools in parallel ────────────────────────────
         _show_refused_steps(state, list(constraint_blocked_results) + list(semantic_blocked))

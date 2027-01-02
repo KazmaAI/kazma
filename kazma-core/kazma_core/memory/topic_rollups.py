@@ -56,6 +56,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from kazma_core.memory.limits import ROLLUP_PART_CHARS
+from kazma_core.memory.local_model import SHARED, needs_local, strongest
 from kazma_core.observability.log_words import error_for_log
 
 logger = logging.getLogger(__name__)
@@ -653,10 +654,11 @@ def _read_parts(conn: sqlite3.Connection, rollup_id: str, tenant_id: str) -> lis
     return conn.execute(
         "SELECT id, status, title, summary_text, period_key, period_start, period_end, updated_at, "
         # Older summaries have no mark. Also catch sources marked after the week was written.
-        "COALESCE(NULLIF(json_extract(metadata_json, '$.local_model'), ''), "
+        f"COALESCE(NULLIF(NULLIF(json_extract(metadata_json, '$.local_model'), ''), '{SHARED}'), "
         "(SELECT e.local_model FROM memory_summary_sources src JOIN episodes e ON e.id=src.episode_id "
         "WHERE src.summary_id=s.id AND e.tenant_id=s.tenant_id AND e.local_model != '' "
-        "ORDER BY e.created_at, e.id LIMIT 1)) AS local_model FROM memory_summaries s "
+        f"ORDER BY e.local_model='{SHARED}', e.created_at, e.id LIMIT 1), "
+        "json_extract(metadata_json, '$.local_model')) AS local_model FROM memory_summaries s "
         f"WHERE id IN ({','.join('?' for _ in ids)}) AND +tenant_id = ? ORDER BY period_start, id",
         (*ids, tenant_id)).fetchall()
 
@@ -762,8 +764,8 @@ async def rebuild_rollup(conn: sqlite3.Connection, row: sqlite3.Row, *, chat: An
     if len(live) < MIN_PARTS:
         await asyncio.to_thread(_retire, conn, str(row["id"]), tenant)
         return True
-    mark = next((p["local_model"] for p in live if p["local_model"]), "")
-    if not mark and chat is None:
+    mark = strongest(*(p["local_model"] for p in live))
+    if not needs_local(mark) and chat is None:
         chat, model = await asyncio.to_thread(_default_chat)
     try:
         # The prompt names months in the operator's zone, a settings read:

@@ -26,7 +26,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kazma_core.background import spawn_background
-from kazma_core.memory.local_model import WaitForLocal
+from kazma_core.memory.local_model import WaitForLocal, needs_local
 from kazma_core.memory.task_queue import failed_because
 from kazma_core.observability import program_watch
 from kazma_core.spaces.scope import space_of_record
@@ -438,7 +438,7 @@ def _turn_context(primary: sqlite3.Connection, row: sqlite3.Row) -> dict[str, An
             "ORDER BY turn_number DESC, created_at DESC LIMIT 1",
             (space, row["session_id"], int(row["turn_number"])),
         ).fetchone()
-    if before and before[3] and not row["local_model"]:
+    if before and before[3] and not needs_local(row["local_model"]):
         before = None  # An ordinary pass must not carry a local turn as context.
     previous = (before[0] or "", before[1] or "") if before else None
     from kazma_core.memory.outside_source import episode_sources

@@ -482,11 +482,15 @@ def checkpoint_message_versions(
 
 def checkpoint_models(thread_id: str) -> dict[str, str]:
     """The local model of each turn, by turn id, also of a turn that was cut off. "": a cloud model saw it."""
+    from kazma_core.memory.local_model import SHARED
+
     models: dict[str, str] = {}
     for route in _checkpoint_versions(thread_id, "memory_route", b"local_model", True):
         if isinstance(route, dict) and "local_model" in route:
             uid, model = route.get("uid"), route["local_model"]
-            models[uid] = models.get(uid, model) and model
+            # Versions of one turn, not separate sources. Cloud use sticks across retries.
+            old = models.get(uid, model)
+            models[uid] = SHARED if SHARED in (old, model) else old and model
     return models
 
 
