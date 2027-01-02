@@ -285,14 +285,16 @@ class DocumentAuditStore:
         if not self._pg:
             if not isinstance(repository, DocumentRepository):
                 raise TypeError("repository must be a DocumentRepository or Postgres backend")
-            self._conn = repository._conn  # noqa: SLF001 - shared connection by design
             lock = self._lock
             assert lock is not None
             with lock:
                 self._conn.executescript(_SCHEMA)
         else:
-            self._conn = None
             self._ensure_pg_guard()
+
+    @property
+    def _conn(self) -> Any:
+        return self._repo._conn  # shared by design, never kept: a refused rollback opens another
 
     @install_statements("the document audit's guard, one for every space")
     def _ensure_pg_guard(self) -> None:

@@ -114,6 +114,13 @@ def test_audit_immutable_sanitized_and_tenant_isolated(tmp_path):
             repo._conn.execute("DELETE FROM document_audit_events")
 
 
+def test_jobs_and_audit_follow_the_stores_new_connection(tmp_path):
+    _cfg, repo, jobs, _storage, audit = _store(tmp_path)
+    repo._conn.close()
+    repo._open_connection()  # what the store does when SQLite refuses a rollback
+    assert jobs.queue_stats() and audit.prune_older_than(cutoff_iso="2020-01-01", max_rows=1, dry_run=False) == 0
+
+
 def test_audit_retention_prune_and_pagination(tmp_path):
     _cfg, _repo, _jobs, _storage, audit = _store(tmp_path)
     for i in range(5):
