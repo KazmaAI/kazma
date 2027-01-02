@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
+import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from kazma_core.tools import code_exec
@@ -400,6 +404,128 @@ async def test_docker_stdin_avoids_private_temp_mount(
     else:
         assert "sandbox: docker" in result and "Exit code: 0" in result and "مرحبا" in result
         assert stopped == []  # the control: a run that ends stops nothing
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("reply", [
+    BrokenPipeError("private"), FileNotFoundError("private"), NotImplementedError(),
+    RuntimeError("daemon unavailable"), (b"", b"docker: error waiting for container: connection refused"),
+    (b"", b"\xff"), (b"", b""), (b"partial", b"docker: error waiting for container: EOF"),
+    (b"", b"docker: Error response from daemon: connection reset after start"),
+])
+async def test_docker_once_after_submission(monkeypatch, sync, reply):
+    from kazma_core.agent.effect_journal import tool_safe_reason
+
+    monkeypatch.setenv("KAZMA_CODE_EXEC_DOCKER", "auto")
+    monkeypatch.setattr(code_exec, "_docker_command", _cli_route)
+    monkeypatch.setattr(code_exec, "_kill_jail", Mock())
+    host = AsyncMock(return_value="repeated")
+    monkeypatch.setattr(code_exec, "_run_on_host", host)
+    proc = Mock(returncode=125, wait=Mock() if sync else AsyncMock())
+    proc.communicate = (Mock if sync else AsyncMock)(side_effect=[reply])
+    launch = AsyncMock(side_effect=NotImplementedError if sync else None, return_value=proc)
+    second = Mock(return_value=proc, side_effect=None if sync else AssertionError)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(subprocess, "Popen", second)
+    result = await python_exec("print(1)")
+    assert launch.await_count == 1 and second.call_count == int(sync)
+    host.assert_not_called()
+    assert result.startswith("Error:") and "may have run in Docker" in result and "قد يكون" in result
+    assert "E2B" not in result and "private" not in result and tool_safe_reason({"content": result})
+
+
+@pytest.mark.parametrize("sync", [False, True])
+async def test_a_script_that_takes_too_long_is_stopped_and_says_so(monkeypatch, sync):
+    monkeypatch.setenv("KAZMA_CODE_EXEC_DOCKER", "auto")
+    monkeypatch.setattr(code_exec, "_docker_command", _cli_route)
+    monkeypatch.setattr(code_exec, "_kill_jail", kill := Mock())
+    monkeypatch.setattr(code_exec, "_run_on_host", host := AsyncMock())
+    proc = Mock(wait=Mock() if sync else AsyncMock())
+    proc.communicate = (Mock if sync else AsyncMock)(
+        side_effect=subprocess.TimeoutExpired("docker", 1) if sync else TimeoutError())
+    monkeypatch.setattr(asyncio, "create_subprocess_exec",
+                        AsyncMock(side_effect=NotImplementedError if sync else None, return_value=proc))
+    monkeypatch.setattr(subprocess, "Popen", Mock(return_value=proc))
+    assert "timed out after 7s" in await python_exec("while True: pass", timeout=7)
+    kill.assert_called_once()
+    host.assert_not_called()
+
+
+@pytest.mark.parametrize("status,error,began", [
+    # As Docker 29 says them: the engine is away (Windows, Linux), no right to ask it, no image and no network.
+    (1, b"failed to connect to the docker API at npipe:////./pipe/docker_engine; check if the path is correct and if "
+        b"the daemon is running: open //./pipe/docker_engine: The system cannot find the file specified.", False),
+    (1, b"failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct", False),
+    (1, b'error during connect: Get "http://127.0.0.1:1/_ping": dial tcp 127.0.0.1:1: connection refused', False),
+    (126, b"docker: permission denied while trying to connect to the docker API at unix:///var/run/docker.sock", False),
+    (125, b"Unable to find image 'python:3.12-slim' locally\ndocker: Error response from daemon: Get "
+          b'"https://registry-1.docker.io/v2/": dial tcp: lookup registry-1.docker.io: no such host', False),
+    (127, b'docker: Error response from daemon: failed to create task for container: exec: "python": executable file '
+          b"not found in $PATH\n\nRun 'docker run --help' for more information", False),
+    (125, b"Unable to find image 'a' locally\nStatus: Downloaded newer image for a\ndocker: error waiting for "
+          b"container: EOF", True),
+    (125, b'docker: error during connect: Post "http://x/v1/containers/abc/start": EOF', True),
+])
+def test_what_docker_says_before_the_code_can_start(status, error, began):
+    with pytest.raises(OSError if began else code_exec._DockerNotStarted):
+        code_exec._docker_result(status, b"", error)
+
+
+@pytest.mark.parametrize("error", [
+    b"docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock.",
+    b'docker: failed to connect to the docker API at tcp://localhost:2375: dial tcp: connect: connection refused',
+    b"Unable to find image 'missing' locally\ndocker: Error response from daemon: pull access denied for missing",
+    b"docker: Error response from daemon: failed to create task for container",
+])
+async def test_docker_once_before_start(monkeypatch, error):
+    monkeypatch.setenv("KAZMA_CODE_EXEC_DOCKER", "auto")
+    monkeypatch.setattr(code_exec, "_docker_command", _cli_route)
+    note = await asyncio.to_thread(code_exec.jail_note_for_tool, "python_exec")
+    assert "Docker" in note and "HOST" in note
+    host = AsyncMock(return_value="local")
+    monkeypatch.setattr(code_exec, "_run_on_host", host)
+    proc = Mock(returncode=125, communicate=AsyncMock(return_value=(b"", error)))
+    spawn = AsyncMock(return_value=proc)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    assert "local-fallback" in await python_exec("raise SystemExit(125)")
+    assert "لم يبدأ" in code_exec.localize_jail_note(note, "ar")
+    # Run the generated bootstrap with a harmless exit and reproduce a diagnostic on its stderr.
+    ran = await asyncio.to_thread(subprocess.run, [sys.executable, "-I", "-"], capture_output=True,
+                                  input=proc.communicate.call_args.kwargs["input"], timeout=30)
+    assert ran.returncode == 125 and ran.stderr == code_exec._DOCKER_STARTED
+    proc.communicate.return_value = b"", ran.stderr + error
+    result = await python_exec("raise SystemExit(125)")
+    assert "Exit code: 125" in result and error.decode() in result and code_exec._DOCKER_STARTED.decode() not in result
+    spawn.side_effect = FileNotFoundError()
+    assert "local-fallback" in await python_exec("print(1)")
+    monkeypatch.setattr(code_exec, "_docker_command", lambda args: None)
+    assert "local-fallback" in await python_exec("print(1)")
+    monkeypatch.setenv("KAZMA_CODE_EXEC_DOCKER", "force")
+    assert "HOST" not in await asyncio.to_thread(code_exec.jail_note_for_tool, "python_exec")
+    assert "Docker jail" in await python_exec("print(1)")
+    assert host.await_count == 3
+
+
+async def test_docker_once_recheck(monkeypatch):
+    now, probes = 0, []
+    loop_thread = threading.get_ident()
+
+    def route(args):
+        assert threading.get_ident() != loop_thread
+        probes.append(args[0])
+        return _cli_route(args) if now >= 60 else None
+
+    monkeypatch.setenv("KAZMA_CODE_EXEC_DOCKER", "auto")
+    monkeypatch.setattr(code_exec, "monotonic", lambda: now, raising=False)
+    monkeypatch.setattr(code_exec, "_docker_command", route)
+    monkeypatch.setattr(code_exec, "_run_on_host", AsyncMock(return_value="local"))
+    monkeypatch.setattr(code_exec, "_run_docker_jail", AsyncMock(return_value="docker"))
+    assert "HOST" in await asyncio.to_thread(code_exec.jail_note_for_tool, "python_exec")
+    now = 59
+    assert await python_exec("pass") == "local"
+    now = 60
+    assert await asyncio.gather(*(python_exec("pass") for _ in range(4))) == ["docker"] * 4
+    assert probes == ["version", "version"]
 
 
 class TestCodeExecWindowsPortability:

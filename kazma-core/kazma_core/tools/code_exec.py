@@ -34,7 +34,9 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import kazma_core.tools.file_write as _fw
@@ -289,6 +291,8 @@ def sandbox_refusal(code: str, *, network: bool | None = None,
 
 # Cached docker availability probe
 _docker_available: bool | None = None
+_docker_retry_at = 0.0
+_docker_probe_lock = threading.Lock()
 
 
 def _docker_command(args: list[str], env: dict[str, str] | None = None):
@@ -338,12 +342,13 @@ def _kill_jail(name: str) -> None:
 
 
 def docker_available() -> bool:
-    """True if a Docker engine can be reached (does not pull images)."""
-    global _docker_available
-    if _docker_available is not None:
+    """Resolve the CLI route off-loop. Share one lookup and retry misses after a minute."""
+    global _docker_available, _docker_retry_at
+    with _docker_probe_lock:
+        if _docker_available is None or (not _docker_available and monotonic() >= _docker_retry_at):
+            _docker_available = _docker_command(["version"]) is not None
+            _docker_retry_at = monotonic() + 60
         return _docker_available
-    _docker_available = _docker_command(["version"]) is not None
-    return _docker_available
 
 
 def _production_or_multi_user_read() -> bool:
@@ -463,10 +468,14 @@ _PROBE_NOTE = {
     "en": "BLOCKED: Kazma could not read the E2B settings. Check them and try again.",
     "ar": "توقّف التنفيذ لأن كاظمه لم تستطع قراءة إعدادات E2B. تحقّق منها وحاول مجدداً.",
 }
+_AUTO_NOTE = {
+    "en": "After approval, Kazma tries Docker (no network). It uses the HOST only if the code could not start in Docker.",
+    "ar": "بعد الموافقة تحاول كاظمه تشغيل الكود في Docker بلا شبكة. لا يُشغّل على هذا الجهاز إلا إذا تأكدت أن التنفيذ لم يبدأ.",
+}
 
 
 def localize_jail_note(note: str, lang: str) -> str:
-    for words in (_CLOUD_NOTE, _PROBE_NOTE):
+    for words in (_CLOUD_NOTE, _PROBE_NOTE, _AUTO_NOTE):
         if note == words["en"]:
             return words.get(lang, note)
     if lang == "ar" and note == "This runs in Docker after Approve (no network).":
@@ -500,7 +509,7 @@ def jail_note_for_tool(tool: str) -> str:
             return _CLOUD_NOTE["en"]
         if use_docker_jail():
             if not local_exec_forbidden():
-                return "This attempts Docker after Approve (no network); HOST fallback is permitted if Docker fails."
+                return _AUTO_NOTE["en"]
             from kazma_core.spaces.member_code import code_rule
 
             if code_rule().network:
@@ -537,7 +546,8 @@ def use_docker_jail() -> bool:
 def reset_docker_probe() -> None:
     """Clear cached docker availability (tests)."""
     global _docker_available
-    _docker_available = None
+    with _docker_probe_lock:
+        _docker_available = None
 
 
 def _sandbox_argv(code_file: Path) -> list[str]:
@@ -928,6 +938,45 @@ def _workspace_mounts(ws: Path) -> list[str]:
     return args
 
 
+class _DockerNotStarted(Exception):
+    """Only a definite refusal before the snippet can run."""
+
+
+# Flush before any snippet stderr: even an exit 125 with identical diagnostic
+# text can be the program's own result. Strip only our first marker.
+_DOCKER_STARTED = b"kazma-python-started\n"
+_DOCKER_BOOT = f"__import__('sys').stderr.buffer.write({_DOCKER_STARTED!r}); __import__('sys').stderr.flush()"
+
+
+#: How Docker says that it did not begin: no engine, no right to ask it, no image, no container.
+_DOCKER_REFUSALS = (
+    "cannot connect to the docker daemon", "failed to connect to the docker api at ", "connection refused",
+    "permission denied while trying to connect", "got permission denied while trying to connect",
+    "pull access denied", "manifest unknown", "no such image", "failed to resolve reference",
+    "failed to create task for container", "failed to create container", "invalid mount config for type",
+)
+
+
+def _docker_result(status: int | None, stdout: bytes, stderr: bytes) -> str:
+    if status is None or not 0 <= status <= 255:
+        raise OSError("Docker client stopped without an exit status")
+    if _DOCKER_STARTED in stderr:
+        stderr = stderr.replace(_DOCKER_STARTED, b"", 1)
+    elif status:
+        message = stderr.decode(errors="replace").strip().lower()
+        pulled = "downloaded newer image" in message
+        if message.startswith("unable to find image ") and not (pulled or stdout):
+            raise _DockerNotStarted("Docker image unavailable")
+        reason = message.removeprefix("docker: ").removeprefix("error response from daemon: ")
+        if not stdout and (reason.startswith(_DOCKER_REFUSALS) or (
+                reason.startswith("error during connect: ") and ("/_ping" in reason or "/containers/create" in reason))):
+            raise _DockerNotStarted("Docker did not take the code")
+        if status != 125 and not message.startswith("docker:"):
+            return _format_output(status, stdout, stderr)
+        raise OSError("Docker run failed without a confirmed result")
+    return _format_output(status, stdout, stderr)
+
+
 async def _run_docker_jail(code_file: Path, tmp_dir: str, timeout: int, *, network: bool = False) -> str:
     """Pipe the sandbox runner into a disposable Docker container (network
     none; the ``kazma-egress`` network when *network*: a person the admin
@@ -941,8 +990,8 @@ async def _run_docker_jail(code_file: Path, tmp_dir: str, timeout: int, *, netwo
     """
     # Off the loop: the first lookup of a process applies the engine choice
     # (a settings read).
-    if await asyncio.to_thread(_docker_command, ["version"]) is None:
-        raise RuntimeError("docker CLI not found")
+    if network and await asyncio.to_thread(_docker_command, ["version"]) is None:
+        raise _DockerNotStarted("docker CLI not found")
 
     image = (os.environ.get("KAZMA_CODE_EXEC_IMAGE") or DEFAULT_DOCKER_IMAGE).strip()
     joined = "none"
@@ -963,6 +1012,9 @@ async def _run_docker_jail(code_file: Path, tmp_dir: str, timeout: int, *, netwo
                 "run `kazma setup engine`")
         joined = EGRESS_NETWORK
     script = await asyncio.to_thread(code_file.read_bytes)
+    # Only the automatic runner writes the start marker.
+    marked = script.startswith(_DOCKER_BOOT.encode())
+    format_result = _docker_result if marked else _format_output
     # Mount only the workspace read-only; send source through stdin. No network.
     # --rm cleans up; --user avoids root when possible (numeric nobody).
     # `--mount`, not `-v`. The colon-delimited `-v src:dst:mode` form cannot
@@ -976,7 +1028,7 @@ async def _run_docker_jail(code_file: Path, tmp_dir: str, timeout: int, *, netwo
     mount_args: list[str] = []
     try:
         ws = await asyncio.to_thread(_fw._get_workspace)
-        if ws and ws.exists():
+        if ws and await asyncio.to_thread(ws.exists):
             mount_args = await asyncio.to_thread(_workspace_mounts, ws)
     except Exception as exc:
         # Fail closed: a workspace whose Kazma files cannot be hidden, or
@@ -1017,7 +1069,7 @@ async def _run_docker_jail(code_file: Path, tmp_dir: str, timeout: int, *, netwo
     ]
     docker = await asyncio.to_thread(_docker_command, run_args)
     if docker is None:
-        raise RuntimeError("docker CLI not found")
+        raise _DockerNotStarted("docker CLI not found")
     cmd = docker.argv
 
     logger.info("[code_exec] Docker jail: image=%s timeout=%s network=%s", image, timeout, joined)
@@ -1030,6 +1082,34 @@ async def _run_docker_jail(code_file: Path, tmp_dir: str, timeout: int, *, netwo
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+    except (FileNotFoundError, ConnectionRefusedError) as exc:
+        raise _DockerNotStarted("Docker command unavailable") from exc
+    except NotImplementedError:
+        # Selector loop: only a failure to spawn permits a second launcher.
+        import subprocess
+
+        def _run_docker_sync() -> str:
+            try:
+                p = subprocess.Popen(
+                    cmd, env=docker.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                )
+            except (FileNotFoundError, ConnectionRefusedError) as exc:
+                raise _DockerNotStarted("Docker command unavailable") from exc
+            try:
+                out, err = p.communicate(input=script, timeout=timeout + 15)
+            except subprocess.TimeoutExpired:
+                _kill_jail(jail)
+                p.kill()
+                p.wait()
+                return f"[Exit code: 124 — docker timed out after {timeout}s]"
+            return f"{label}\n{format_result(p.returncode, out, err)}"
+
+        proc = None
+
+    # A transport or cleanup error must never look like the jail's daemon refusal.
+    try:
+        if proc is None:
+            return await asyncio.to_thread(_run_docker_sync)
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(input=script), timeout=timeout + 15)
         except TimeoutError:
@@ -1037,28 +1117,9 @@ async def _run_docker_jail(code_file: Path, tmp_dir: str, timeout: int, *, netwo
             proc.kill()
             await proc.wait()
             return f"[Exit code: 124 — docker timed out after {timeout}s]"
-
-        # Prefix so operators know isolation mode was used
-        body = _format_output(proc.returncode or 0, stdout, stderr)
-        return f"{label}\n{body}"
-    except NotImplementedError:
-        import subprocess
-
-        def _run_docker_sync() -> str:
-            p = subprocess.Popen(
-                cmd, env=docker.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-            )
-            try:
-                out, err = p.communicate(input=script, timeout=timeout + 15)
-                body_str = _format_output(p.returncode or 0, out, err)
-                return f"{label}\n{body_str}"
-            except subprocess.TimeoutExpired:
-                _kill_jail(jail)
-                p.kill()
-                p.wait()
-                return f"[Exit code: 124 — docker timed out after {timeout}s]"
-
-        return await asyncio.to_thread(_run_docker_sync)
+        return f"{label}\n{format_result(proc.returncode, stdout, stderr)}"
+    except RuntimeError as exc:
+        raise OSError("Docker communication failed") from exc
 
 
 #: The tool's description, built from this module's limits so the two cannot
@@ -1113,10 +1174,14 @@ _CLOUD_STOP = (
     "تعذّر تشغيل الكود في بيئة E2B السحابية. لم يُشغّل شيء مباشرة على هذا الجهاز. "
     "حاول مجدداً أو شغّل Docker أو أزل مفتاح E2B للسماح بالتشغيل المحلي إذا سمحت إعداداتك."
 )
-_DOCKER_UNCERTAIN = (
+_CLOUD_DOCKER_UNCERTAIN = (
     "The E2B cloud sandbox couldn't run the code. Nothing ran directly on this computer. "
     "The code may have run in Docker. Check before you try again.\n"
     "تعذّر تشغيل الكود في بيئة E2B السحابية. لم يُشغّل شيء مباشرة على هذا الجهاز. "
+    "قد يكون الكود نُفّذ في Docker. تحقّق قبل إعادة المحاولة."
+)
+_DOCKER_UNCERTAIN = (
+    "The code may have run in Docker. Check before you try again.\n"
     "قد يكون الكود نُفّذ في Docker. تحقّق قبل إعادة المحاولة."
 )
 
@@ -1223,20 +1288,23 @@ async def python_exec(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
         # Docker too, where it is belt-and-braces).
         # Built for the container; a fall-back to the host builds its own,
         # with the host's list and the install guard.
-        await asyncio.to_thread(code_file.write_text,
-                                _build_sandbox_script(code, network=network, container=True),
-                                encoding="utf-8")
         no_local = cloud or await asyncio.to_thread(local_exec_forbidden)
+        runner = _build_sandbox_script(code, network=network, container=True, guard="" if no_local else _DOCKER_BOOT)
+        await asyncio.to_thread(code_file.write_text, runner, encoding="utf-8")
 
         if cloud or await asyncio.to_thread(use_docker_jail):
             try:
                 result = await _run_docker_jail(code_file, tmp_dir, timeout, network=network)
             except Exception as exc:
                 if cloud:
-                    return _sandbox_unknown(_DOCKER_UNCERTAIN, exc)
+                    return _sandbox_unknown(_CLOUD_DOCKER_UNCERTAIN, exc)
                 if no_local:
                     logger.error("[code_exec] Docker jail required but failed: %s", exc)
                     return f"[Exit code: 1]\nDocker jail failed: {exc}"
+                # Preserve the jail's exact legacy refusal. Never match a substring in tool output.
+                refused = type(exc) is RuntimeError and exc.args == ("daemon unavailable",)
+                if not (refused or isinstance(exc, _DockerNotStarted)):
+                    return _sandbox_unknown(_DOCKER_UNCERTAIN, exc)
                 logger.warning(
                     "[code_exec] Docker jail unavailable (%s) — local fallback", exc
                 )
