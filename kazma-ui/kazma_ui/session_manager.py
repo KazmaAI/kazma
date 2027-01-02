@@ -625,6 +625,13 @@ class SessionManager:
                 finally:
                     self._conn.execute("PRAGMA busy_timeout=1000")
 
+    def _write_spooled(self, tenant_id: str, session_id: str) -> bool:
+        session = self._load_one_from_primary(tenant_id, session_id, strict=True)
+        session = session or self._spooled_only(tenant_id, session_id)
+        if session is not None:
+            self._upsert_db(session)
+        return session is not None
+
     def _drain_spool(self) -> None:
         """Retry durable snapshots under the store lock. Never replace a turn's live object."""
         spool = self._spool
@@ -636,14 +643,14 @@ class SessionManager:
                     if (tenant_id, session_id) in self._deleted or tenant_id in self._erased:
                         self._spool_discard(tenant_id, session_id)
                         continue
-                    with self._conn or contextlib.nullcontext():
-                        if self._conn is not None:
+                    if self._conn is None:
+                        written = self._write_spooled(tenant_id, session_id)
+                    else:
+                        with self._conn:
                             self._conn.execute("BEGIN IMMEDIATE")
-                        session = self._load_one_from_primary(tenant_id, session_id, strict=True)
-                        session = session or self._spooled_only(tenant_id, session_id)
-                        if session is None:
-                            continue
-                        self._upsert_db(session)
+                            written = self._write_spooled(tenant_id, session_id)
+                    if not written:
+                        continue
             except Exception as exc:
                 logger.warning(
                     "[SessionManager] spooled session %s:%s still refused (%s: %s); "
