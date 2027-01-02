@@ -24,6 +24,7 @@ from kazma_core.agent.task_ledger import (
     format_ledger_block,
     get_ledger_store,
 )
+from kazma_core.documents.arabic import FILE_WORD_CHARS
 from kazma_core.turn_notes import note_kind
 
 logger = logging.getLogger(__name__)
@@ -209,7 +210,7 @@ def keep_proofs(
 
 _LEADING_NAME = re.compile(r"[a-z_][a-z0-9_]*")
 #: One run of a name's characters, with a known ending if it has one.
-_NAME_RUN = re.compile(r"[\w\-/\\]++(\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b)?")
+_NAME_RUN = re.compile(rf"[{FILE_WORD_CHARS}\-/\\]++(\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b)?")
 
 
 def _file_names(text: str) -> list[str]:

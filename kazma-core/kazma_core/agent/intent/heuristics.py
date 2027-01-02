@@ -11,7 +11,7 @@ from kazma_core.agent.intent.types import (
     ActKind,
     IntentAct,
 )
-from kazma_core.documents.arabic import fold_for_search
+from kazma_core.documents.arabic import FILE_WORD_CHARS, fold_for_search
 from kazma_core.memory.query_terms import closed_word, closed_words_apart
 
 __all__ = ["detect_acts", "has_several_asks"]
@@ -274,16 +274,36 @@ _DOCUMENT_MIME_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SEND_AR = "ارسل دز طرش ابعت ابعث"
+_CHANNELS = {
+    channel: target
+    for target, spellings in {
+        "telegram": "تيليجرام تليجرام تلجرام تيليغرام تليغرام تلغرام تيليقرام تليقرام تلقرام",
+        "discord": "ديسكورد دسكورد ديسكرد دسكرد",
+        "slack": "سلاك",
+        "whatsapp": "واتساب واتس وتساب",
+        "email": "ايميل بريد بريدي ايميلي e-mail",
+    }.items()
+    for channel in (target, *spellings.split())
+}
+# _requests has already excluded quotations and refusals and split off joined objects.
 _SEND_TO_RE = re.compile(
-    r"\b(?:send|deliver|share|share\s+it)\s+(?:it\s+)?(?:to|on|via|through)\s+"
-    r"(?:my\s+|the\s+|our\s+|your\s+)?(telegram|discord|slack|whatsapp|email)",
-    re.IGNORECASE,
+    r"(?:(?:send|deliver|share|share it) (?:it )?(?:to|on|via|through) (?:my |the |our |your )?"
+    rf"|(?:{'|'.join(_SEND_AR.split())}) (?:ه |ها |هم )?(?:الي|علي|ل|عبر|في) )"
+    rf"({'|'.join(map(re.escape, _CHANNELS))})\b"
 )
+
+
+def _delivery(clauses: list[str]) -> str:
+    for clause in clauses:
+        if match := _SEND_TO_RE.match(closed_words_apart(clause, _CHANNELS)):
+            return _CHANNELS[match[1]]
+    return ""
 
 # A quotation asks for nothing. A quoted file name keeps its ending.
 _QUOTED = re.compile(
     r"```.*?```|~~~.*?~~~|`[^`]*`|\"[^\"]*\"|“[^“”]*”|«[^«»]*»|‘[^‘’]*’(?!\w)|(?<!\w)'[^']*'(?!\w)", re.DOTALL)
-_QUOTED_FILE = re.compile(r".[\w .()/-]+(\.(?:pdf|docx|xlsx|pptx|py|sh)).", re.IGNORECASE)
+_QUOTED_FILE = re.compile(rf".[{FILE_WORD_CHARS} .()/-]+(\.(?:pdf|docx|xlsx|pptx|py|sh)).", re.IGNORECASE)
 
 # A verb asks wherever it stands in its sentence, unless the words in front of
 # it question, refuse, report or tell. Those words are a closed class in both
@@ -304,7 +324,7 @@ _EN_VERBS = frozenset(
 )
 #: As often a noun or a past tense: "the run", "a backup copy", "my wife set".
 _EN_ALSO_TOLD = frozenset("run copy move chart draft export archive research survey index set put use look swarm".split())
-_AR_VERBS = f"{_GENERATE.partition(' prepare ')[2]} امسح احذف انقل انسخ ارشف ارسم اعرض احفظ خل عط اعط ارسل دز طرش استخدم استعن استعمل اطلق ابحث شوف ذكرني نبهني فكرني".split()
+_AR_VERBS = f"{_GENERATE.partition(' prepare ')[2]} امسح احذف انقل انسخ ارشف ارسم اعرض احفظ خل عط اعط {_SEND_AR} استخدم استعن استعمل اطلق ابحث شوف ذكرني نبهني فكرني".split()
 #: Written like "he did it": "شغل" is "run it" and "he ran it".
 _AR_ALSO_TOLD = frozenset(
     "شغل نفذ نظم رتب غير ارشف حلل قارن اعد حول صدر تابع جهز حضر سوي طلع حط فعل وزع كلف اضبط ضع جدول دور دز طرش".split()
@@ -549,10 +569,12 @@ def _format_of(token: str) -> str:
 _CONVERSION_FORMAT = re.compile(_FORMAT_TOKENS.pattern + r"|\bword\b")
 _FORMAT_WORDS = frozenset((*_FORMAT_MAP, "word", "بيدياف"))
 _FILE_ENDING = re.compile(r"\.(?:pdf|docx|xlsx|pptx)\b")
-_NAME_RUN = re.compile(rf"(?:(?<![\w.-])_ (?={_FILE_ENDING.pattern}))?[\w.-]++")
+_NAME_CHAR = rf"[{FILE_WORD_CHARS}.-]"
+_NAME_RUN = re.compile(rf"(?:(?<!{_NAME_CHAR})_ (?={_FILE_ENDING.pattern}))?{_NAME_CHAR}++")
 # "Convert the PDF to summary.docx": this name says what is wanted.
 _OUTPUT_NAME = re.compile(
-    r"^((?:convert|turn|export|save|write|حول|صدر|احفظ|اكتب) .*\b(?:to|into|as|الي)) (?:[\w.-]+|_ )\.(pdf|docx|xlsx|pptx)\b")
+    r"^((?:convert|turn|export|save|write|حول|صدر|احفظ|اكتب) .*\b(?:to|into|as|الي)) "
+    rf"(?:{_NAME_CHAR}+|_ )\.(pdf|docx|xlsx|pptx)\b")
 _TOWARD = (
     r"(?:to|into|(?<!well )as|in|الي|ل|ك|بصيغه|علي شكل|(?<!من )(?<!مثل )(?<!نفس )نسخه) "
     r"(?:(?:an?|(?<=to )the) (?:\w+ ){0,2}|(?:ملف|مستند|وثيقه|عرض|تقرير|جدول|شيت) )?")
@@ -735,7 +757,7 @@ def detect_acts(
         # No format, no document: "write the file" may mean code or notes, which the model writes as asked.
         if effective_fmt:
             slots: dict[str, Any] = {"format": effective_fmt}
-            deliver = next((m[1] for m in map(_SEND_TO_RE.match, clauses) if m), "")
+            deliver = _delivery(clauses)
             if deliver:
                 slots["deliver_to"] = deliver
             # Inline content: no attachment but user provided content in the message
