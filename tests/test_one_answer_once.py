@@ -161,3 +161,29 @@ async def test_telegram(runtime):
                                   context_metadata={"chat_id": "check"}))
     sent = " ".join(" ".join(c.args[0].text.split()) for c in manager.send.call_args_list)
     assert sent.count("Draft ready. Shall I save it?") == sent.lower().count("ready") == 1
+
+
+@pytest.mark.parametrize("second", ["", "1-"])
+@pytest.mark.parametrize("arabic", [True, False])
+def test_an_empty_check_shows_nothing_internal(web, arabic, second):
+    first = "العدد سبعة." if arabic else "The total is seven."
+    *_, tokens, parts, saved = web("جهز التقرير" if arabic else "Prepare the report", _plan("Save report.md", "write"),
+                                   first, answer=second)
+    for text in (tokens, parts, saved):
+        assert "[KAZMA" not in text and text.count(first) == 1, text
+    assert ("توقّفت المهمة" if arabic else "Task stopped") in saved
+
+
+@pytest.mark.parametrize("waits,replies", [
+    (True, "Shall I write it now?|Which city do you mean? Once you tell me, I'll go on.|Should I write it? 😊|Tell me the folder."),
+    (True, "PDF or Word? I'd recommend PDF.|Shall I save it? Let me know if you need anything else.|Please send me the file."),
+    (True, "أكتب الملف الآن؟|أي مدينة تقصد؟ أنصح بالأولى.|خبرني أي مجلد أستخدم.|أخبريني باسم الملف.|تبيه PDF؟ خبرني إذا احتجت المزيد."),
+    (False, "What is two plus two? It is four.|What was the total?\nSeven, so the note is saved.|Let me know if you need more."),
+    (False, "Is there anything else I can do?|Hope this helps.|The button says 'ready?'|It prints `ok?`|See https://kazma.ai/path?"),
+    (False, "كم المجموع؟ سبعة.|خبرني إذا احتجت المزيد.|هل تحتاج إلى شيء آخر؟|شي ثاني؟|كتب في الرسالة «متى تصل؟»|تم."),
+])
+def test_only_an_open_question_waits(waits, replies):
+    from kazma_core.agent import task_check as check
+
+    for reply in replies.split("|"):
+        assert check._needs_answer("The draft is ready. " + reply) is waits, reply
