@@ -1261,12 +1261,22 @@ class KazmaAppBuilder:
                     import time as _time
 
                     from kazma_core.db import availability
+                    from kazma_ui import history_import_api
 
                     while True:
+                        # At boot and each minute, even without another upload.
+                        try:
+                            await asyncio.to_thread(history_import_api._sweep, _time.time())
+                        except (OSError, RuntimeError):
+                            logger.warning("[app] history upload cleanup failed", exc_info=True)
                         # The stamp lives in the settings store: while the
                         # database is away it can only fail.
-                        if await availability.wait_while_away():
-                            return
+                        try:
+                            async with asyncio.timeout(60):
+                                if await availability.wait_while_away():
+                                    return
+                        except TimeoutError:
+                            continue  # local files still expire during an outage
                         try:
                             from kazma_core.config_store import get_config_store
 

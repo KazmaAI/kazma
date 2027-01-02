@@ -16,9 +16,11 @@ import os
 import re
 import sqlite3
 import time
+from contextlib import nullcontext
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,6 +28,7 @@ from kazma_core.documents.audit import DocumentAuditStore
 from kazma_core.documents.backup import perform_document_backup, verify_document_backup
 from kazma_core.documents.capacity import CapacityError, DocumentCapacityGuard
 from kazma_core.documents.config import get_document_config
+from kazma_core.documents.ingestion import DocumentIngestionService
 from kazma_core.documents.jobs import DocumentJobRepository
 from kazma_core.documents.repository import DocumentRepository
 from kazma_core.documents.retention import DocumentGarbageCollector
@@ -60,11 +63,11 @@ def _store(tmp_path: Path, **cfg_overrides):
     return cfg, repo, jobs, storage, audit
 
 
-def _make_referenced_blob(repo, storage, *, tenant="t1", data=b"referenced"):
+def _make_referenced_blob(repo, storage, *, tenant="t1", data=b"referenced", doc=None):
     sha = hashlib.sha256(data).hexdigest()
     storage.for_space(tenant).put_stream(io.BytesIO(data), kind="quarantine", max_bytes=1_000_000)
     storage.for_space(tenant).put_stream(io.BytesIO(data), kind="originals", max_bytes=1_000_000)
-    doc = repo.create_document(tenant_id=tenant, owner_id="o", title="Doc")
+    doc = doc or repo.create_document(tenant_id=tenant, owner_id="o", title="Doc")
     blob = repo.register_blob(
         tenant_id=tenant, sha256=sha, byte_size=len(data), storage_kind="quarantine"
     )
@@ -109,6 +112,13 @@ def test_audit_immutable_sanitized_and_tenant_isolated(tmp_path):
     with pytest.raises(sqlite3.IntegrityError):
         with repo._lock:
             repo._conn.execute("DELETE FROM document_audit_events")
+
+
+def test_jobs_and_audit_follow_the_stores_new_connection(tmp_path):
+    _cfg, repo, jobs, _storage, audit = _store(tmp_path)
+    repo._conn.close()
+    repo._open_connection()  # what the store does when SQLite refuses a rollback
+    assert jobs.queue_stats() and audit.prune_older_than(cutoff_iso="2020-01-01", max_rows=1, dry_run=False) == 0
 
 
 def test_audit_retention_prune_and_pagination(tmp_path):
@@ -206,18 +216,22 @@ def test_capacity_snapshot_degraded_reasons(tmp_path):
 # ── Garbage collection ───────────────────────────────────────────────────
 
 
-def test_gc_reference_safe_and_dry_run(tmp_path):
+def test_gc_reference_safe_and_dry_run(tmp_path, monkeypatch):
     cfg, repo, _jobs, storage, audit = _store(
         tmp_path, gc_grace_seconds=0, retention_quarantine_days=0
     )
     _doc, _ver, ref_sha = _make_referenced_blob(repo, storage)
+    monkeypatch.setattr("kazma_core.documents.audit._now", lambda: "2000-01-01T00:00:00+00:00")
+    audit.record(tenant_id="t1", event_type="access", action="old")
     orphan = b"orphan no ref"
     orphan_sha = hashlib.sha256(orphan).hexdigest()
     storage.for_space("t1").put_stream(io.BytesIO(orphan), kind="originals", max_bytes=1_000_000)
     gc = DocumentGarbageCollector(repository=repo, storage=storage, audit=audit, config=cfg)
     time.sleep(0.02)
 
-    dry = gc.collect(dry_run=True)
+    service = SimpleNamespace(gc=gc, audit=audit, _policy=gc._policy)
+    dry = SimpleNamespace(**DocumentIngestionService.run_maintenance(service, dry_run=True))
+    assert audit.count(tenant_id="system") == 0
     assert dry.deleted_blobs >= 1  # would delete the orphan
     assert storage.for_space("t1").verify_blob(kind="originals", sha256=orphan_sha)  # dry-run touched nothing
 
@@ -225,6 +239,7 @@ def test_gc_reference_safe_and_dry_run(tmp_path):
     assert storage.for_space("t1").verify_blob(kind="originals", sha256=ref_sha)  # referenced survives
     assert not storage.for_space("t1").blob_path(kind="originals", sha256=orphan_sha).is_file()  # orphan gone
     assert real.deleted_blobs >= 1 and not real.errors
+    assert dry.pruned_audit == real.pruned_audit == 1
 
 
 def test_gc_grace_period_protects_recent_files(tmp_path):
@@ -438,7 +453,7 @@ class _FakeCursor:
 
     @staticmethod
     def _translate(sql: str) -> str:
-        sql = sql.replace("%s", "?")
+        sql = sql.replace("%s", "?").replace("::timestamptz", "")
         sql = re.sub(r"\bFOR UPDATE (OF \w+ )?SKIP LOCKED\b", "", sql)
         sql = re.sub(r"\bFOR UPDATE\b", "", sql)
         sql = sql.replace("BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
@@ -582,6 +597,84 @@ def _pg_repo():
     pool = _FakePool()
     repo = PostgresDocumentJobRepository(pool, jitter=lambda _b: 0)
     return repo, pool
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "mixed", "postgres", "reverse"])
+@pytest.mark.parametrize("case", ["rejected", "dead_letter", "replaced", "good", "cancelled", "no_jobs"])
+def test_retention_expires_only_finished_documents(tmp_path, monkeypatch, backend, case):
+    from kazma_core.documents.admission import IntakeAdmissionStore
+    from kazma_core.documents.jobs import JobNotFoundError, retry_key
+    from kazma_core.documents.repository_pg import PostgresDocumentRepository
+    cfg, repo, jobs, storage, _ = _store(tmp_path, gc_grace_seconds=0)
+    db = queue = repo._conn
+    IntakeAdmissionStore(jobs)
+    now, removed = datetime.now(UTC), set()
+    tombs = {"deleted", "held", "restored", "young"} | ({"running"} if case != "no_jobs" else set())
+    states = {"replaced": "rejected ready", "good": "ready dead_letter rejected", "cancelled": "cancelled ready",
+              "no_jobs": "ready ready", "recent": "rejected cancelled ready", "running": "parsing"}
+    for name in [*sorted(tombs), "recent", case]:
+        doc = None
+        for i, state in enumerate(states.get(name, "ready" if name in tombs else name).split()):
+            doc, ver, sha = _make_referenced_blob(repo, storage, tenant=name, data=f"{name}-{i}".encode(), doc=doc)
+            job = jobs.enqueue(tenant_id=name, workspace_id="w", document_id=doc.id, version_id=ver.id, idempotency_key=sha)
+            old = (now - timedelta(days=6 if name == "recent" else 400)).isoformat()
+            queue.execute("UPDATE document_jobs SET state=?,updated_at=? WHERE id=?", (state, old, job.id))
+            if name == case and i == (1 if case == "good" else 0):
+                target, source = job, sha
+                repo.create_artifact(tenant_id=name, document_id=doc.id, version_id=ver.id, actor_id="o",
+                                     blob_id=ver.source_blob_id, artifact_type="text")
+                db.execute("""INSERT INTO document_chunks VALUES ('c',?,'lib',?,?,'',?,0,'',1,1,'[]','[]','[]','{}','{}',
+                              'failed',0,'','','',0)""", (name, doc.id, ver.id, sha))
+                if case in {"replaced", "good", "cancelled"}:
+                    removed.update((ver.id, ver.source_blob_id, job.id))
+        if name in tombs:
+            repo.tombstone_document(tenant_id=name, document_id=doc.id, actor_id="o", reason="private")
+            when = (now - timedelta(days=29 if name == "young" else 31)).isoformat()
+            db.execute("UPDATE documents SET deleted_at=? WHERE id=?", (None if name == "restored" else when, doc.id))
+            db.execute("UPDATE document_tombstones SET deleted_at=? WHERE tenant_id=?", (when, name))
+    db.execute("""UPDATE documents SET metadata_json='{"legal_hold":true}' WHERE tenant_id='held'""")
+    remote_jobs, pool = _pg_repo()
+    db.backup(pool._conn)
+    if backend in {"mixed", "postgres"}:
+        jobs, queue = remote_jobs, pool._conn
+        queue.execute("DROP TRIGGER document_job_events_no_delete")
+    if backend in {"postgres", "reverse"}:
+        db = pool._conn
+        repo = PostgresDocumentRepository(pool, tenant_quota_bytes=10_000_000, ensure_schema=False)
+    gc = DocumentGarbageCollector(repository=repo, jobs=jobs, storage=storage, config=cfg)
+    tables = [(db, "documents document_acl document_tombstones document_versions document_artifacts document_chunks document_blobs")]
+    for conn in ({db, queue} if case == "no_jobs" else {db} - {queue}):
+        conn.executescript("DROP TABLE document_job_events; DROP TABLE document_jobs;")
+    if case != "no_jobs":
+        tables.append((queue, "document_jobs document_job_events"))
+
+    def rows():
+        return [(t, tuple(dict(r).values())) for c, names in tables for t in names.split() for r in c.execute(f"SELECT * FROM {t}")]
+    before = rows()
+    pool.sql_log.clear()
+    with sqlite3.connect(cfg.storage_root / "documents.db") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        preview = gc.collect(dry_run=True)
+        assert not preview.errors and rows() == before and preview.deleted_documents == 1
+        assert not any("FOR UPDATE" in q or "advisory" in q for q in pool.sql_log)
+    if backend in {"mixed", "reverse"} and case == "cancelled":
+        with monkeypatch.context() as patch:
+            def stop(conn):
+                conn.rollback() if backend == "mixed" else conn._conn.commit()
+                raise RuntimeError("stop after catalog commit")
+            patch.setattr(_FakeConn, "commit", stop)
+            assert gc.collect().errors and rows() != before
+    actual = gc.collect()
+    assert not actual.errors and rows() == [(t, r) for t, r in before if "deleted" not in r and not removed.intersection(r)]
+    assert preview.deleted_jobs == actual.deleted_jobs == (case != "no_jobs") + bool(removed)
+    assert preview.deleted_blob_rows == actual.deleted_blob_rows == 1 + bool(removed)
+    assert preview.deleted_blobs == actual.deleted_blobs == 2 * preview.deleted_blob_rows
+    assert bool(list(cfg.storage_root.rglob(source))) == (not removed)
+    assert not gc.collect().deleted_jobs
+    if case != "no_jobs":
+        with pytest.raises(JobNotFoundError) if removed else nullcontext():
+            assert jobs.enqueue(tenant_id=case, workspace_id="w", document_id=doc.id, version_id=target.version_id,
+                                idempotency_key=retry_key(target.id), successor_of=target.id).version_id == target.version_id
 
 
 def _ids():
