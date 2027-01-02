@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -381,7 +382,30 @@ def test_health_counts_minute(mem, monkeypatch, counter):
     assert poll["queue"]["oldest_pending_s"] == 59 and poll["recent_audits"] == 0
     now += 1
     assert build_v2_health()["recent_audits"] == 1
-    assert bool(mem.db.execute("SELECT * FROM memory_change_seq").fetchall()) == counter
+    # An older store gets its schema, the counter too, at the first check.
+    assert mem.db.execute("SELECT seq FROM memory_change_seq WHERE name = 'rows'").fetchall()
+
+
+def test_health_counts_of_one_space_never_wait_for_another(mem, monkeypatch):
+    from kazma_core.memory import graph_hygiene
+
+    began, go, real = threading.Event(), threading.Event(), graph_hygiene.graph_hygiene_report
+
+    def slow(conn, *, tenant_id=None):
+        if tenant_id == "a":
+            began.set()
+            assert go.wait(60)
+        return real(conn, tenant_id=tenant_id)
+
+    monkeypatch.setattr(graph_hygiene, "graph_hygiene_report", slow)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(build_v2_health, "a")
+        try:
+            assert began.wait(60)
+            assert pool.submit(build_v2_health, "b").result(20)["db_available"]
+        finally:
+            go.set()
+        assert first.result(60)["db_available"]
 
 
 def test_health_counts_commits_and_scope(mem):

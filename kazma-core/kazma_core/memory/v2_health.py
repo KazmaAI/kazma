@@ -61,8 +61,18 @@ def count_current_facts(tenant_id: str | None = None) -> int | None:
         conn.close()
 
 
-_COUNT_LOCK = threading.Lock()
-_COUNTS: dict[tuple, tuple[int | None, float, dict]] = {}
+class _Kept:
+    """One view's counts: the change counter they were read at, and until when."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()  # one reader counts, the same view's others wait for it
+        self.seq: int | None = None
+        self.until = 0.0
+        self.counts: dict[str, Any] | None = None
+
+
+_COUNTS_LOCK = threading.Lock()  # for the table below only, never held while counting
+_COUNTS: dict[tuple, _Kept] = {}
 
 
 def _lifecycle_signals(out: dict[str, Any], *, install_details: bool) -> None:
@@ -425,31 +435,30 @@ def build_v2_health(
         path = Path(primary_memory_db())
         if not path.is_file():
             return _finish_health(out, install_details)
+        st = path.stat()  # before it is opened: a replaced file never gets the old one's counts
         primary_conn = sqlite3.connect(path, check_same_thread=False)
         primary_conn.row_factory = sqlite3.Row
-        st = path.stat()
         key = (path, st.st_dev, st.st_ino, getattr(st, "st_birthtime_ns", None), tparams, install_details,
                embedder.get_embedding_model_name(), embedder.get_embedding_dim())
-        with _COUNT_LOCK:
-            seq = sweep_cursors._seq(primary_conn)
-            previous = _COUNTS.get(key)
+        with _COUNTS_LOCK:
+            kept = _COUNTS.setdefault(key, _Kept())
+            if len(_COUNTS) > 32:
+                del _COUNTS[next(iter(_COUNTS))]
+        with kept.lock:
             now = time.monotonic()
-            counts = previous[2] if previous and previous[0] == seq and now < previous[1] else None
-            # An older store without the counter expires by time alone.
-            if counts is None and (seq is not None or not primary_conn.execute("PRAGMA table_info(episodes)").fetchone()):
+            counts = kept.counts if now < kept.until and kept.seq == sweep_cursors._seq(primary_conn) else None
+            if counts is None:
                 ensure_primary_schema(primary_conn)
-                seq = sweep_cursors._seq(primary_conn)
             out["db_available"] = True
             if install_details and Path(memory_ops_db()).is_file():
                 ops_conn = sqlite3.connect(memory_ops_db(), check_same_thread=False)
                 ensure_ops_schema(ops_conn)
             if counts is None:
-                # Keep the sequence from BEFORE the reads so a racing commit invalidates them.
+                # The counter from BEFORE the reads, so a commit in between counts again.
+                seq = sweep_cursors._seq(primary_conn)
                 counts = count_rows(primary_conn, ops_conn)
                 if not count_failed:
-                    if len(_COUNTS) >= 32 and key not in _COUNTS:
-                        del _COUNTS[next(iter(_COUNTS))]
-                    _COUNTS[key] = seq, now + 60, counts
+                    kept.seq, kept.until, kept.counts = seq, now + 60, counts
         out.update(counts)
         out["graph"].update(out.pop("hygiene", {}))
         out["graph"]["copy"] = graph_sync.graph_copy_status(primary_conn)
