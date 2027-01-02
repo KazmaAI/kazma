@@ -255,6 +255,15 @@ def _add_line(messages: list[dict[str, Any]], line: str) -> None:
         messages.append({"role": "assistant", "content": line})
 
 
+def _say_local_omitted(state: SupervisorState, messages: list[dict[str, Any]]) -> None:
+    """Nobody could answer the question about local memories: the answer says what it left out."""
+    from kazma_core.safety.card_notes import LOCAL_WORDS, card_language
+
+    if state.get("local_memory_notice"):
+        words = LOCAL_WORDS["chat.local_omitted"]
+        _add_line(messages, words.get(card_language(str(messages[-1].get("content"))), words["en"]))
+
+
 async def _say_task(led: Any, messages: list[dict[str, Any]], user_txt: str) -> None:
     """The stopped summary in place of the model's claim, or the unpriced
     note after a done task's answer.
@@ -654,12 +663,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
             await asyncio.to_thread(judge_used, recall_turn_key(state.get("thread_id"), messages),
                                     answer=_answer, question=extract_latest_user_text(messages))
 
-    if state.get("local_memory_notice"):
-        from kazma_core.safety.card_notes import LOCAL_WORDS, card_language
-
-        words = LOCAL_WORDS["chat.local_omitted"]
-        _add_line(messages, words.get(card_language(str(messages[-1].get("content"))), words["en"]))
-
+    _say_local_omitted(state, messages)
     # Post-turn memory: mark this turn as finished so the turn's closer
     # (kazma_ui.turn_runtime.close_turn, which every transport runs) hands
     # it to memory AFTER the graph is terminal -- memory writes never run
