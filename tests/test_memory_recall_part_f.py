@@ -145,6 +145,27 @@ def test_at_first_shows_the_earlier_value_before_the_current_one(memory):
     assert "[May 2026 to Oct 2026] user lives in Paris" in block, block
 
 
+@pytest.mark.parametrize("cut", ["_bump_access", "_date_hits", "_mark_outside", "complete"])
+def test_cut_never_presents_the_earlier_home_as_current(memory, monkeypatch, cut):
+    step = recall_mod._step
+
+    def stop(name, found=None):
+        step(name, found)
+        if name == cut and (name != "_date_hits" or found is None):
+            raise recall_mod._Expired
+
+    monkeypatch.setattr(recall_mod, "_step", stop)
+    result = _recall(memory[0], "Where did I live at first?")
+    assert "ran out of time" in recall_incomplete_note(result)
+    if cut in ("_bump_access", "_date_hits"):
+        assert _facts(result) == ["London"]
+    else:
+        assert _facts(result) == ["Paris", "London"]
+        assert "[May 2026 to Oct 2026] user lives in Paris" in format_recall_block(result)
+        assert result.episodes and all(bool(h.metadata.get("outside")) == (cut != "complete")
+                                       for h in result.episodes)
+
+
 def test_without_reading_the_time_at_first_shows_today_only(memory, monkeypatch):
     """Negative control."""
     conn, _refs = memory
@@ -464,8 +485,6 @@ _DECLARED_CALLERS = {
 #: Callers of ``recall.search`` (``[]`` on any failure): Kazma's own context,
 #: never a person's view of their memory, each with why.
 _DECLARED_SEARCH = {
-    "kazma-core/kazma_core/compaction.py::_search":
-        "past memories added to a compacted context: best-effort, the turn's own recall says when it was not whole",
     "kazma-core/kazma_core/skills/self_improvement.py::_analyze_success":
         "the refiner's past patterns: a lesson is written without them",
     "kazma-core/kazma_core/skills/self_improvement.py::_analyze_failure":
@@ -521,7 +540,7 @@ def _reads_status(fn: ast.AST) -> bool:
 def _recall_callers(tree: ast.Module, rel: str) -> tuple[list[str], list[str]]:
     """``(callers that do not read the status, functions importing search)``."""
     # A name is bound where it is imported: the module, the function, or a
-    # function around it (``retrieve_memories`` imports ``search`` and its
+    # function around it (``retrieve_memories`` imports ``search_with_status`` and its
     # nested ``_search`` calls it). A local variable named ``search`` is not.
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     owns = dict(_innermost_functions(tree))

@@ -371,6 +371,8 @@ def _step(name: str, found: RecallResult | None = None) -> None:
         # Publish only completed, filtered lanes. Later reads can mutate the
         # hits. Until provenance has been checked assume outside sources.
         def outside(hits: list[RecallHit]) -> list[RecallHit]:
+            if name == "complete":
+                return hits  # Provenance checked and no further writes.
             return [replace(h, metadata={**h.metadata, "outside": True}) for h in hits]
 
         search.partial = replace(found, episodes=outside(found.episodes), summaries=outside(found.summaries),
@@ -406,6 +408,9 @@ def _bounded_recall(call: Callable[[], RecallResult], borrowed: bool) -> RecallR
                        (time.monotonic() - search.since) * 1000)
         state = backup if search.partial is None and backup.partial is not None else search
         result = state.partial or RecallResult([], [])
+        # A superseded value without its display date would read as current.
+        result.beliefs = [h for h in result.beliefs
+                          if h.metadata.get("valid_until") is None or h.metadata.get("until")]
         if state.label:
             state.label(result)
         result.degraded = _CUT
@@ -558,9 +563,10 @@ def recall(
         _keep_sides(result, query, conn=conn, tenant_id=tenant_id, names=memo["names"])
         _step("_date_hits")
         _date_hits(result, conn=conn, tenant_id=tenant_id, now=now, ask=ask)
+        _step("_date_hits", result)
         _step("_mark_outside")
         _mark_outside(result, conn=conn, tenant_id=tenant_id)
-    _step("complete")
+    _step("complete", result)
     return result
 
 
@@ -2357,7 +2363,10 @@ def search_with_status(
         source_layer = f"v2:{h.kind}:{h.source}" if h.source else f"v2:{h.kind}"
         # Where it came from, before the text: compaction and the Soul's
         # lessons read this (memory.outside_source's one tag decision).
-        shown = tagged(shown_text(h), kind=h.kind, method=(h.metadata or {}).get("extraction_method"),
+        text = shown_text(h)
+        if result.degraded == _CUT and h.metadata.get("until"):
+            text = _dated_line(h, text)
+        shown = tagged(text, kind=h.kind, method=(h.metadata or {}).get("extraction_method"),
                        outside=bool((h.metadata or {}).get("outside")))
         out.append({
             "id": h.id,
@@ -2381,7 +2390,7 @@ def search(
     """V2-native search returning ``list[dict]`` — the shape callers of the
     legacy ``adapter.search()`` consume.
 
-    This is the single read contract for swarm/compaction/self-improvement
+    This is the single read contract for swarm/self-improvement
     callers after the V1→V2 migration. Returns dicts with keys
     ``id, content, text, score, source_layer, metadata`` (the same keys
     ``UnifiedMemoryAdapter.search`` documented and

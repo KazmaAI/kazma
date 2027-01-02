@@ -204,6 +204,40 @@ def test_the_search_tool_says_degraded_never_empty(mem):
     assert "No relevant memories found." in _search("what was the zanzibar plan")
 
 
+@pytest.mark.parametrize(("question", "note"), [(QUESTION, "ran out of time"), ("أين تعمل مايا؟", "انتهت مهلة")])
+@pytest.mark.parametrize("partial", [False, True])
+def test_search_tool_names_the_timeout(mem, question, note, partial):
+    from kazma_core.memory import recall as r
+
+    def stop(name, found=None):
+        if name == "setup":
+            if partial:
+                r._SEARCH.get().partial = r.RecallResult([r.RecallHit("b", "Lisbon", 1, "belief")], [])
+            raise r._Expired
+
+    mem.mp.setattr(r, "_step", stop)
+    out = _search(question)
+    assert note in out and "keyword matches only" not in out and "recall failed" not in out
+    assert ("Lisbon" in out) == partial and ("<kazma:data" in out) == partial
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_compaction_says_when_search_was_cut(mem, partial):
+    from kazma_core.compaction import CompactionEngine
+    from kazma_core.memory import recall as r
+
+    engine = CompactionEngine()
+    hits = [{"content": "Lisbon"}] if partial else []
+    mem.mp.setattr(r, "search_with_status", lambda *a, **k: (hits, r._CUT))
+    memories = asyncio.run(engine.retrieve_memories(QUESTION))
+    mem.mp.setattr(r, "search_with_status", lambda *a, **k: (hits, None))
+    whole = asyncio.run(engine.retrieve_memories(QUESTION))
+    prompt = engine._build_compacted_system("summary", memories)
+    assert prompt.count("Memory search was incomplete") == 1
+    assert ("Lisbon" in prompt) == partial
+    assert engine._build_compacted_system("summary", whole) == engine._build_compacted_system("summary", hits)
+
+
 @pytest.mark.parametrize("step", ["_episode_dense", "_recall_beliefs", "_mark_outside"])
 def test_one_deadline_keeps_ranked_turns_while_a_read_is_still_blocked(mem, caplog, step):
     from kazma_core.memory import recall as r
