@@ -74,6 +74,17 @@ def test_step_budgets(tmp_path):
         assert [r.iteration for r in steps.list_for_thread("chat")] == [2, 3]
 
 
+def test_of_equal_steps_the_last_written_stays(tmp_path):
+    with closing(SnapshotStore(tmp_path / "steps.db")) as steps:
+        for i in range(6):  # the ids run against the order of writing
+            steps.save(SnapshotRecord(thread_id="chat", iteration=i, state_json="{}", seq=1 + i // 4, id=str(9 - i)))
+        assert steps.evict_beyond("chat", 3) == 3
+        assert [r.iteration for r in steps.list_for_thread("chat")] == [3, 4, 5]
+        steps.enforce_bounds(SnapshotRecord(thread_id="other", iteration=6, state_json="{}"), insert=True, max_per_turn=9,
+                             max_snapshots=9, max_thread_bytes=99, max_global_snapshots=2, max_total_bytes=99)
+        assert [r.iteration for name in ("chat", "other") for r in steps.list_for_thread(name)] == [5, 6]
+
+
 def test_denied_indexes_leave_stores_usable(tmp_path, monkeypatch, caplog):
     connect = sqlite3.connect
 
