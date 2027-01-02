@@ -98,6 +98,8 @@ DECLARED = {
         "a note of --check, sends nothing",
     ("kazma-core/kazma_core/spaces/chat_links.py", "_was_the_owner"):
         "the sender rule of before, for the switch; sends nothing",
+    ("kazma-core/kazma_core/settings_restore.py", "_new_computer"):
+        "only whether this install has an owner yet, yes or no; sends nothing",
     ("kazma-gateway/kazma_gateway/allowlists.py", "*"):
         "the allowlists themselves, before Spaces",
     ("kazma-ui/kazma_ui/providers.py", "*"): "Settings shows the setting",
