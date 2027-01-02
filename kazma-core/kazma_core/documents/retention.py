@@ -44,8 +44,10 @@ import logging
 import os
 import re
 import shutil
-from dataclasses import dataclass, field
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +109,8 @@ class GcReport:
     finished_at: str = ""
     deleted_blobs: int = 0
     deleted_manifests: int = 0
+    deleted_documents: int = 0
+    deleted_jobs: int = 0
     deleted_blob_rows: int = 0
     deleted_staging: int = 0
     pruned_audit: int = 0
@@ -118,22 +122,7 @@ class GcReport:
     by_kind: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "dry_run": self.dry_run,
-            "started_at": self.started_at,
-            "finished_at": self.finished_at,
-            "deleted_blobs": self.deleted_blobs,
-            "deleted_manifests": self.deleted_manifests,
-            "deleted_blob_rows": self.deleted_blob_rows,
-            "deleted_staging": self.deleted_staging,
-            "pruned_audit": self.pruned_audit,
-            "reclaimed_bytes": self.reclaimed_bytes,
-            "budget": self.budget,
-            "budget_exhausted": self.budget_exhausted,
-            "refused_symlinks": self.refused_symlinks,
-            "errors": self.errors,
-            "by_kind": self.by_kind,
-        }
+        return asdict(self)
 
 
 class DocumentGarbageCollector:
@@ -173,14 +162,15 @@ class DocumentGarbageCollector:
             budget=int(cfg.gc_max_deletions_per_run),
         )
         try:
-            marks = self._mark(cfg, now)
+            marks = self._mark(cfg, now, dry_run=True) if dry_run else self._mark(cfg, now)
+            report.deleted_documents, report.deleted_jobs = marks["expired"]
         except Exception as exc:  # noqa: BLE001 - report, don't fabricate success
             report.errors.append(f"mark_failed:{type(exc).__name__}")
             report.finished_at = datetime.now(UTC).isoformat()
             logger.warning("[documents.retention] mark phase failed", exc_info=True)
             return report
 
-        budget = int(cfg.gc_max_deletions_per_run)
+        budget = report.budget - marks["units"]
         grace = timedelta(seconds=int(cfg.gc_grace_seconds))
         quarantine_window = timedelta(days=int(cfg.retention_quarantine_days))
 
@@ -219,14 +209,12 @@ class DocumentGarbageCollector:
             )
 
         # Prune orphan blob rows (metadata only; physical files handled above).
-        if budget > 0 and not dry_run:
+        if budget > 0:
             try:
                 budget = self._prune_blob_rows(marks=marks, now=now, grace=grace, budget=budget, report=report)
             except Exception as exc:  # noqa: BLE001
                 report.errors.append(f"blob_rows:{type(exc).__name__}")
-        elif budget > 0 and dry_run:
-            report.deleted_blob_rows = self._count_orphan_blob_rows(marks=marks, now=now, grace=grace)
-        if budget > 0 and not dry_run:
+        if budget > 0:
             try:
                 budget = self._sweep_idle_catalog(cfg, now=now, grace=grace, budget=budget, report=report)
             except Exception as exc:  # noqa: BLE001 - report, don't fabricate success
@@ -237,12 +225,8 @@ class DocumentGarbageCollector:
         if self._audit is not None and int(cfg.retention_audit_days) > 0:
             cutoff = (now - timedelta(days=int(cfg.retention_audit_days))).isoformat()
             try:
-                if dry_run:
-                    report.pruned_audit = 0
-                else:
-                    report.pruned_audit = self._audit.prune_older_than(
-                        cutoff_iso=cutoff, max_rows=int(cfg.gc_max_deletions_per_run)
-                    )
+                report.pruned_audit = self._audit.prune_older_than(
+                    cutoff_iso=cutoff, max_rows=report.budget, dry_run=dry_run)
             except Exception as exc:  # noqa: BLE001
                 report.errors.append(f"audit_prune:{type(exc).__name__}")
 
@@ -251,117 +235,136 @@ class DocumentGarbageCollector:
 
     # ── Mark phase ───────────────────────────────────────────────────────
 
-    def _mark(self, cfg: DocumentConfig, now: datetime) -> dict[str, Any]:
-        """Compute the authoritative live reference sets from the DB."""
-        tombstone_cutoff = (now - timedelta(days=int(cfg.retention_tombstone_days))).isoformat()
-        rejected_cutoff = (now - timedelta(days=int(cfg.retention_rejected_days))).isoformat()
-        dead_cutoff = (now - timedelta(days=int(cfg.retention_dead_letter_days))).isoformat()
-        if hasattr(self._repo, "gc_mark"):
-            return self._repo.gc_mark(
-                tombstone_cutoff=tombstone_cutoff,
-                rejected_cutoff=rejected_cutoff,
-                dead_cutoff=dead_cutoff,
-            )
+    def _mark(self, cfg: DocumentConfig, now: datetime, *, dry_run: bool = False) -> dict[str, Any]:
+        from .backup_pg import backup_pins
 
-        conn = self._repo._conn  # noqa: SLF001 - shared read connection
-        lock = self._repo._lock  # noqa: SLF001
-        with lock:
-            has_jobs = (
-                conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_jobs'"
-                ).fetchone()
-                is not None
-            )
-            if has_jobs:
-                keep_source = {
-                    row["source_sha256"]
-                    for row in conn.execute(
-                        """
-                        SELECT DISTINCT v.source_sha256 AS source_sha256
-                        FROM document_versions v
-                        JOIN documents d
-                          ON d.id = v.document_id AND d.tenant_id = v.tenant_id
-                        WHERE (d.deleted_at IS NULL OR d.deleted_at >= ?)
-                          AND NOT (
-                            v.id <> COALESCE(d.current_version_id, '')
-                            AND EXISTS (
-                              SELECT 1 FROM document_jobs j
-                              WHERE j.tenant_id = v.tenant_id AND j.version_id = v.id
-                            )
-                            AND NOT EXISTS (
-                              SELECT 1 FROM document_jobs j
-                              WHERE j.tenant_id = v.tenant_id AND j.version_id = v.id
-                                AND (
-                                  j.state NOT IN ('rejected', 'dead_letter', 'cancelled')
-                                  OR (j.state = 'rejected' AND j.updated_at >= ?)
-                                  OR (j.state = 'dead_letter' AND j.updated_at >= ?)
-                                )
-                            )
-                          )
-                        """,
-                        (tombstone_cutoff, rejected_cutoff, dead_cutoff),
-                    ).fetchall()
-                }
-            else:
-                # No durable-job table (metadata-only store) — keep every
-                # source referenced by a non-expired-tombstone version.
-                keep_source = {
-                    row["source_sha256"]
-                    for row in conn.execute(
-                        """
-                        SELECT DISTINCT v.source_sha256 AS source_sha256
-                        FROM document_versions v
-                        JOIN documents d
-                          ON d.id = v.document_id AND d.tenant_id = v.tenant_id
-                        WHERE (d.deleted_at IS NULL OR d.deleted_at >= ?)
-                        """,
-                        (tombstone_cutoff,),
-                    ).fetchall()
-                }
-            keep_artifacts = {
-                row["sha256"]
-                for row in conn.execute(
-                    """
-                    SELECT DISTINCT b.sha256 AS sha256
-                    FROM document_artifacts a
-                    JOIN document_blobs b
-                      ON b.id = a.blob_id AND b.tenant_id = a.tenant_id
-                    JOIN documents d
-                      ON d.id = a.document_id AND d.tenant_id = a.tenant_id
-                    WHERE (d.deleted_at IS NULL OR d.deleted_at >= ?)
-                    """,
-                    (tombstone_cutoff,),
-                ).fetchall()
-            }
-            keep_versions = {
-                (row["document_id"], row["id"])
-                for row in conn.execute(
-                    """
-                    SELECT v.id AS id, v.document_id AS document_id
-                    FROM document_versions v
-                    JOIN documents d
-                      ON d.id = v.document_id AND d.tenant_id = v.tenant_id
-                    WHERE (d.deleted_at IS NULL OR d.deleted_at >= ?)
-                    """,
-                    (tombstone_cutoff,),
-                ).fetchall()
-            }
-            referenced_blob_ids = {
-                row["blob_id"]
-                for row in conn.execute(
-                    """
-                    SELECT source_blob_id AS blob_id FROM document_versions
-                    UNION
-                    SELECT blob_id AS blob_id FROM document_artifacts
-                    """
-                ).fetchall()
-            }
-        return {
-            "keep_source": keep_source,
-            "keep_artifacts": keep_artifacts,
-            "keep_versions": keep_versions,
-            "referenced_blob_ids": referenced_blob_ids,
-        }
+        expired = {} if backup_pins(self._root) else self._expire(cfg, now, dry_run)
+        marks = self._repo.gc_mark(expired if dry_run else set())
+        return dict(marks, units=len(expired), expired=(sum(v is None for _, _, v in expired), sum(expired.values())))
+
+    def _expire(self, cfg, now, dry_run):
+        """Commit the catalog first. A stop leaves jobs, never a jobless failed version."""
+        postgres = self._repo.backend_name == "postgres"
+        pool = self._repo._pool if postgres else getattr(self._jobs, "_pool", None)
+        sqlite = getattr(self._jobs, "_repository", None) if postgres else self._repo
+        with ExitStack() as stack, ExitStack() as local_tx:
+            conn = stack.enter_context(pool.connection()) if pool else None
+            remote = stack.enter_context(conn.cursor()) if conn else None
+
+            def run(cur, sql, args=()):
+                cur.execute(sql.replace("?", "%s") if cur is remote else sql, args)
+                return cur
+
+            def present(cur, name):
+                if cur is remote:
+                    return run(cur, 'SELECT to_regclass(?) IS NOT NULL AS "exists"', (name,)).fetchone()["exists"]
+                return run(cur, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+
+            if remote and not dry_run and present(remote, "document_intake_mutex"):
+                run(remote, "SELECT id FROM document_intake_mutex WHERE id=1 FOR UPDATE")
+            if sqlite:
+                local_tx.enter_context(sqlite._lock if dry_run else sqlite._write_transaction())
+            local = sqlite._conn.cursor() if sqlite else None
+            catalog = remote if postgres else local
+            queues = [c for c in (local, remote) if c and present(c, "document_jobs")]
+            reservations = [c for c in (local, remote) if c and present(c, "document_intake_reservations")]
+            candidates = {(r["tenant_id"], r["id"]) for r in run(catalog,
+                "SELECT tenant_id,id FROM documents WHERE deleted_at < ?",
+                ((now - timedelta(days=cfg.retention_tombstone_days)).isoformat(),)).fetchall()}
+            current = {(r["tenant_id"], r["document_id"], r["id"]): r["current_version_id"] for r in run(catalog,
+                """SELECT v.tenant_id,v.document_id,v.id,d.current_version_id FROM document_versions v
+                   JOIN documents d ON d.tenant_id=v.tenant_id AND d.id=v.document_id""").fetchall()}
+            for cur in queues:
+                for r in run(cur, "SELECT tenant_id,document_id,version_id,state FROM document_jobs").fetchall():
+                    key = r["tenant_id"], r["document_id"], r["version_id"]
+                    if key not in current or (current[key] != key[2] and r["state"] != "ready"):
+                        candidates.add(key[:2])
+            plan = (item for key in sorted(candidates) for item in self._units(
+                run, catalog, queues, reservations, key, cfg, now, postgres and not dry_run))
+            gone = dict(islice(plan, cfg.gc_max_deletions_per_run))
+            if dry_run or not gone:
+                return gone
+            guard = local and run(local, "SELECT sql FROM sqlite_master WHERE name='document_job_events_no_delete'").fetchone()
+            if guard:
+                local.execute("DROP TRIGGER document_job_events_no_delete")
+            for tenant, document, version in gone:
+                self._remove(run, catalog, queues, reservations, (tenant, document), version)
+            if guard:
+                local.execute(guard["sql"])
+            if not postgres:
+                local_tx.close()
+            if conn:
+                conn.commit()
+        return gone
+
+    @staticmethod
+    def _units(run, catalog, queues, reservations, key, cfg, now, lock):
+        from .admission import FENCED_RETENTION_SECONDS
+        from .jobs import _TERMINAL_STATE_VALUES
+        from .repository import _decode_json
+        from .repository_pg import _lock_document_index
+
+        if lock:
+            _lock_document_index(catalog, *key)
+        doc = run(catalog, """SELECT deleted_at,metadata_json,current_version_id FROM documents
+            WHERE tenant_id=? AND id=?""" + (" FOR UPDATE" if lock else ""), key).fetchone()
+        where = " WHERE tenant_id=? AND document_id=?"
+        tomb = run(catalog, "SELECT deleted_at FROM document_tombstones" + where, key).fetchone()
+        flags = _decode_json(doc["metadata_json"]) if doc else {}
+        if any(value for name, value in flags.items() if name in {"hold", "hold_until"} or name.endswith("_hold")):
+            return
+        jobs = [r for cur in queues for r in run(cur,
+                "SELECT version_id,state,updated_at FROM document_jobs" + where, key).fetchall()]
+        for cur in reservations:
+            linked = " OR job_id IN (SELECT id FROM document_jobs" + where + ")" if cur in queues else ""
+            if run(cur, "SELECT 1 FROM document_intake_reservations WHERE tenant_id=? AND (document_id=?" + linked +
+                   ") AND (active<>0 OR created_epoch>=? OR fenced_epoch>=?)",
+                   (*key * (2 if linked else 1), now.timestamp()-60, now.timestamp()-FENCED_RETENTION_SECONDS)).fetchone():
+                return
+        if doc and doc["deleted_at"] is not None:
+            cutoff = now - timedelta(days=cfg.retention_tombstone_days)
+            if not tomb or any(datetime.fromisoformat(str(r["deleted_at"])) >= cutoff for r in (doc, tomb)):
+                return
+            if all(j["state"] in _TERMINAL_STATE_VALUES for j in jobs) and not run(catalog,
+                    "SELECT 1 FROM document_chunks" + where + " AND (active OR index_status <> 'tombstoned')", key).fetchone():
+                yield (*key, None), len(jobs)
+            return
+        if tomb:
+            return
+        cutoffs = {"rejected": now - timedelta(days=cfg.retention_rejected_days),
+                   "dead_letter": now - timedelta(days=cfg.retention_dead_letter_days)}
+        groups = {}
+        for job in jobs:
+            groups.setdefault(job["version_id"], []).append(job)
+        for version, group in sorted(groups.items()):
+            if not all(j["state"] in _TERMINAL_STATE_VALUES for j in group):
+                continue
+            exists = run(catalog, "SELECT 1 FROM document_versions" + where + " AND id=?", (*key, version)).fetchone()
+            if not exists or (doc and version != doc["current_version_id"] and all(
+                    j["state"] == "cancelled" or (j["state"] in cutoffs and
+                    datetime.fromisoformat(str(j["updated_at"])) < cutoffs[j["state"]]) for j in group)):
+                yield (*key, version), len(group)
+
+    @staticmethod
+    def _remove(run, catalog, queues, reservations, key, version):
+        where = " WHERE tenant_id=? AND document_id=?"
+        scope = where + (" AND version_id=?" if version is not None else "")
+        args = (*key, version) if version is not None else key
+        linked = " WHERE tenant_id=? AND job_id IN (SELECT id FROM document_jobs" + scope + ")"
+        for cur in queues:
+            if cur in reservations:
+                run(cur, "DELETE FROM document_intake_reservations" + linked, (key[0], *args))
+            run(cur, "DELETE FROM document_job_events" + linked, (key[0], *args))
+            run(cur, "DELETE FROM document_jobs" + scope, args)
+        for cur in reservations:
+            run(cur, "DELETE FROM document_intake_reservations" + scope, args)
+        for table in ("document_chunks", "document_artifacts"):
+            run(catalog, f"DELETE FROM {table}" + scope, args)
+        run(catalog, "DELETE FROM document_versions" + where + (" AND id=?" if version is not None else ""), args)
+        if version is None:
+            for table in ("document_acl", "document_tombstones"):
+                run(catalog, f"DELETE FROM {table}" + where, key)
+            run(catalog, "DELETE FROM documents WHERE tenant_id=? AND id=?", key)
 
     # ── Sweep helpers ────────────────────────────────────────────────────
 
@@ -459,7 +462,7 @@ class DocumentGarbageCollector:
                     # Redundant untrusted copy after successful promotion.
                     deletable = True
 
-            if not deletable:
+            if not deletable or self._pinned(path.relative_to(self._root).as_posix()):
                 continue
             if not dry_run and self._is_live_reference(folder, kind=kind, sha=sha):
                 # Close the mark/sweep TOCTOU window: ingestion may have
@@ -487,8 +490,6 @@ class DocumentGarbageCollector:
         """Recheck authoritative references immediately before unlink: a live
         row of one of the folder's tenants (any tenant's when the mark could
         not say whose)."""
-        if self._pinned(_in_folder(folder.rel, f"{kind}/sha256/{sha[:2]}/{sha[2:4]}/{sha}")):
-            return True
         if hasattr(self._repo, "gc_is_live_reference"):
             if folder.tenants is None:
                 return bool(self._repo.gc_is_live_reference(kind=kind, sha=sha))
@@ -584,7 +585,7 @@ class DocumentGarbageCollector:
                         folder, doc_id, staged, owners or {}, report,
                         manifest=base / doc_id / f"{staged[0]}.json"):
                     continue
-                if not dry_run and self._pinned(_in_folder(folder.rel, f"manifests/{doc_id}/{entry.name}")):
+                if self._pinned(_in_folder(folder.rel, f"manifests/{doc_id}/{entry.name}")):
                     continue
                 if self._delete_file(path, report, dry_run):
                     report.deleted_manifests += 1
@@ -863,66 +864,30 @@ class DocumentGarbageCollector:
         from .repository_pg import PostgresDocumentRepository
 
         idle = DocumentGarbageCollector(
-            repository=PostgresDocumentRepository(pool, tenant_quota_bytes=int(cfg.quota_tenant_bytes)),
+            repository=PostgresDocumentRepository(pool, tenant_quota_bytes=cfg.quota_tenant_bytes, ensure_schema=not report.dry_run),
             storage=self._storage,
             policy=self._policy,
         )
         before = report.deleted_blob_rows
-        budget = idle._prune_blob_rows(marks=idle._mark(cfg, now), now=now, grace=grace,
+        budget = idle._prune_blob_rows(marks=idle._repo.gc_mark(), now=now, grace=grace,
                                        budget=budget, report=report)
-        if report.deleted_blob_rows > before:
+        if not report.dry_run and report.deleted_blob_rows > before:
             logger.info("[documents.retention] removed %d orphan blob row(s) from the idle Postgres catalog",
                         report.deleted_blob_rows - before)
         return budget
-
-    def _count_orphan_blob_rows(
-        self, *, marks: dict[str, Any], now: datetime, grace: timedelta
-    ) -> int:
-        cutoff = (now - grace).isoformat()
-        referenced = marks["referenced_blob_ids"]
-        if hasattr(self._repo, "gc_old_unreferenced_blob_ids"):
-            return len(
-                self._repo.gc_old_unreferenced_blob_ids(
-                    cutoff_iso=cutoff, referenced=referenced, limit=10_000
-                )
-            )
-        conn = self._repo._conn  # noqa: SLF001
-        lock = self._repo._lock  # noqa: SLF001
-        with lock:
-            rows = conn.execute(
-                "SELECT id FROM document_blobs WHERE created_at < ?", (cutoff,)
-            ).fetchall()
-        return sum(1 for r in rows if r["id"] not in referenced)
 
     def _prune_blob_rows(
         self, *, marks: dict[str, Any], now: datetime, grace: timedelta, budget: int, report: GcReport
     ) -> int:
         cutoff = (now - grace).isoformat()
         referenced = marks["referenced_blob_ids"]
-        if hasattr(self._repo, "gc_old_unreferenced_blob_ids") and hasattr(
-            self._repo, "gc_delete_blob_ids"
-        ):
+        if budget > 0:
             to_delete = self._repo.gc_old_unreferenced_blob_ids(
                 cutoff_iso=cutoff, referenced=referenced, limit=budget
             )
-            n = int(self._repo.gc_delete_blob_ids(to_delete))
+            n = len(to_delete) if report.dry_run else self._repo.gc_delete_blob_ids(to_delete)
             report.deleted_blob_rows += n
             return max(0, budget - n)
-        conn = self._repo._conn  # noqa: SLF001
-        lock = self._repo._lock  # noqa: SLF001
-        with lock:
-            rows = conn.execute(
-                "SELECT id FROM document_blobs WHERE created_at < ? ORDER BY created_at ASC",
-                (cutoff,),
-            ).fetchall()
-            to_delete = [r["id"] for r in rows if r["id"] not in referenced][:budget]
-            for blob_id in to_delete:
-                try:
-                    conn.execute("DELETE FROM document_blobs WHERE id = ?", (blob_id,))
-                    report.deleted_blob_rows += 1
-                    budget -= 1
-                except Exception:  # noqa: BLE001
-                    report.errors.append("blob_row_delete")
         return budget
 
 

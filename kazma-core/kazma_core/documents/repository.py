@@ -45,6 +45,7 @@ __all__ = [
     "TombstoneRecord",
     "VersionRecord",
     "gc_marks_from_rows",
+    "gc_references",
 ]
 
 #: How long a statement waits for another connection's write lock.
@@ -111,6 +112,20 @@ def gc_marks_from_rows(
         "keep_versions_by_tenant": by_version,
         "referenced_blob_ids": blob_ids,
     }
+
+
+def gc_references(cur: Any, excluding: Collection[tuple[str, str, str | None]]) -> tuple:
+    def kept(sql):
+        cur.execute(sql)
+        return [r for r in cur.fetchall() if (r["tenant_id"], r["document_id"], None) not in excluding
+                and (r["tenant_id"], r["document_id"], r["id"]) not in excluding]
+
+    versions = kept("SELECT tenant_id,document_id,id,source_sha256 AS sha,source_blob_id AS blob FROM document_versions")
+    artifacts = kept("""SELECT a.tenant_id,a.document_id,a.version_id AS id,b.sha256 AS sha,a.blob_id AS blob
+                        FROM document_artifacts a JOIN document_blobs b ON b.id=a.blob_id AND b.tenant_id=a.tenant_id""")
+    return ([(r["tenant_id"], r["sha"]) for r in versions], [(r["tenant_id"], r["sha"]) for r in artifacts],
+            [(r["tenant_id"], r["document_id"], r["id"]) for r in versions],
+            {r["blob"] for r in versions} | {r["blob"] for r in artifacts})
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -1929,105 +1944,9 @@ class DocumentRepository:
         if granted not in allowed:
             raise DocumentAccessError("actor does not have the required document permission")
 
-    def gc_mark(
-        self,
-        *,
-        tombstone_cutoff: str,
-        rejected_cutoff: str,
-        dead_cutoff: str,
-    ) -> dict[str, Any]:
-        """Authoritative live reference sets for garbage collection, for the
-        install and per tenant (``gc_marks_from_rows``)."""
+    def gc_mark(self, excluding: Collection[tuple[str, str, str | None]] = frozenset()) -> dict[str, Any]:
         with self._lock:
-            has_jobs = (
-                self._conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_jobs'"
-                ).fetchone()
-                is not None
-            )
-            if has_jobs:
-                sources = [
-                    (row["tenant_id"], row["source_sha256"])
-                    for row in self._conn.execute(
-                        """
-                        SELECT DISTINCT v.tenant_id AS tenant_id, v.source_sha256 AS source_sha256
-                        FROM document_versions v
-                        JOIN documents d
-                          ON d.id = v.document_id AND d.tenant_id = v.tenant_id
-                        WHERE (d.deleted_at IS NULL OR d.deleted_at >= ?)
-                          AND NOT (
-                            v.id <> COALESCE(d.current_version_id, '')
-                            AND EXISTS (
-                              SELECT 1 FROM document_jobs j
-                              WHERE j.tenant_id = v.tenant_id AND j.version_id = v.id
-                            )
-                            AND NOT EXISTS (
-                              SELECT 1 FROM document_jobs j
-                              WHERE j.tenant_id = v.tenant_id AND j.version_id = v.id
-                                AND (
-                                  j.state NOT IN ('rejected', 'dead_letter', 'cancelled')
-                                  OR (j.state = 'rejected' AND j.updated_at >= ?)
-                                  OR (j.state = 'dead_letter' AND j.updated_at >= ?)
-                                )
-                            )
-                          )
-                        """,
-                        (tombstone_cutoff, rejected_cutoff, dead_cutoff),
-                    ).fetchall()
-                ]
-            else:
-                sources = [
-                    (row["tenant_id"], row["source_sha256"])
-                    for row in self._conn.execute(
-                        """
-                        SELECT DISTINCT v.tenant_id AS tenant_id, v.source_sha256 AS source_sha256
-                        FROM document_versions v
-                        JOIN documents d
-                          ON d.id = v.document_id AND d.tenant_id = v.tenant_id
-                        WHERE (d.deleted_at IS NULL OR d.deleted_at >= ?)
-                        """,
-                        (tombstone_cutoff,),
-                    ).fetchall()
-                ]
-            artifacts = [
-                (row["tenant_id"], row["sha256"])
-                for row in self._conn.execute(
-                    """
-                    SELECT DISTINCT a.tenant_id AS tenant_id, b.sha256 AS sha256
-                    FROM document_artifacts a
-                    JOIN document_blobs b
-                      ON b.id = a.blob_id AND b.tenant_id = a.tenant_id
-                    JOIN documents d
-                      ON d.id = a.document_id AND d.tenant_id = a.tenant_id
-                    WHERE (d.deleted_at IS NULL OR d.deleted_at >= ?)
-                    """,
-                    (tombstone_cutoff,),
-                ).fetchall()
-            ]
-            versions = [
-                (row["tenant_id"], row["document_id"], row["id"])
-                for row in self._conn.execute(
-                    """
-                    SELECT v.tenant_id AS tenant_id, v.id AS id, v.document_id AS document_id
-                    FROM document_versions v
-                    JOIN documents d
-                      ON d.id = v.document_id AND d.tenant_id = v.tenant_id
-                    WHERE (d.deleted_at IS NULL OR d.deleted_at >= ?)
-                    """,
-                    (tombstone_cutoff,),
-                ).fetchall()
-            ]
-            referenced_blob_ids = {
-                row["blob_id"]
-                for row in self._conn.execute(
-                    """
-                    SELECT source_blob_id AS blob_id FROM document_versions
-                    UNION
-                    SELECT blob_id AS blob_id FROM document_artifacts
-                    """
-                ).fetchall()
-            }
-        return gc_marks_from_rows(sources, artifacts, versions, referenced_blob_ids)
+            return gc_marks_from_rows(*gc_references(self._conn.cursor(), excluding))
 
     def gc_is_live_reference(
         self, *, kind: str, sha: str, tenant_ids: Iterable[str] | None = None,

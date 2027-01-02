@@ -528,7 +528,7 @@ class DocumentAuditStore:
             ).fetchone()
         return int(row["c"])
 
-    def prune_older_than(self, *, cutoff_iso: str, max_rows: int) -> int:
+    def prune_older_than(self, *, cutoff_iso: str, max_rows: int, dry_run: bool = False) -> int:
         """Delete whole aged-out audit rows in one bounded batch.
 
         This is the ONLY path allowed to delete audit rows: it flips the
@@ -538,12 +538,16 @@ class DocumentAuditStore:
         """
         limit = max(1, int(max_rows))
         deleted = 0
+        count = "SELECT COUNT(*) AS n FROM document_audit_events WHERE created_at < "
         if self._pg:
             pool = getattr(self._repo, "_pool", None)
             if pool is None:
                 raise RuntimeError("Document audit backend is unavailable")
             with pool.connection() as conn:
                 with conn.cursor() as cur:
+                    if dry_run:
+                        cur.execute(count + "%s", (cutoff_iso,))
+                        return min(limit, cur.fetchone()["n"])
                     # The guard trigger lets a delete through only while this
                     # transaction says it is the prune.
                     cur.execute("SET LOCAL kazma.document_audit_prune = 'on'")
@@ -564,6 +568,8 @@ class DocumentAuditStore:
             return deleted
         with self._lock:
             try:
+                if dry_run:
+                    return min(limit, self._conn.execute(count + "?", (cutoff_iso,)).fetchone()["n"])
                 self._conn.execute("BEGIN IMMEDIATE")
                 self._conn.execute(
                     "UPDATE document_audit_gc_control SET allow = 1 WHERE id = 1"

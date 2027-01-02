@@ -919,6 +919,10 @@ class DocumentJobRepository:
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
+                if successor_of is not None:
+                    prior = self._select_locked(tenant, successor_of)
+                    if not prior or (prior["document_id"], prior["version_id"]) != (doc_id, ver_id):
+                        raise JobNotFoundError("document job is unavailable")
                 existing = self._conn.execute(
                     """
                     SELECT * FROM document_jobs
