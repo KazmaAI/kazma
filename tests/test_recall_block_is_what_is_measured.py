@@ -174,6 +174,10 @@ def _name(node: ast.AST) -> str | None:
     return getattr(node, "id", None) or getattr(node, "attr", None)
 
 
+#: What runs a function in a thread: asyncio's own, and the turn's memory reader.
+THREAD_DOORS = ("to_thread", "memory_read")
+
+
 def _calls(path: Path) -> list[tuple[list[ast.expr], list[ast.keyword]]]:
     """Each call of format_recall_block, direct or through ``to_thread``: its
     arguments and keywords."""
@@ -183,13 +187,14 @@ def _calls(path: Path) -> list[tuple[list[ast.expr], list[ast.keyword]]]:
             continue
         if _name(n.func) == "format_recall_block":
             out.append((list(n.args), list(n.keywords)))
-        elif _name(n.func) == "to_thread" and n.args and _name(n.args[0]) == "format_recall_block":
+        elif _name(n.func) in THREAD_DOORS and n.args and _name(n.args[0]) == "format_recall_block":
             out.append((list(n.args[1:]), list(n.keywords)))
     return out
 
 
 #: The supervisor and the measures: the block from the result alone.
-ONE_WAY = ("kazma-core/kazma_core/agent/graph_supervisor.py", "scripts/longmemeval_bench.py",
+ONE_WAY = ("kazma-core/kazma_core/agent/graph_supervisor.py", "kazma-core/kazma_core/agent/local_memory_consent.py",
+           "scripts/longmemeval_bench.py",
            "scripts/memory_product_measures.py")
 #: Varies the block's budget on purpose: that is what it measures.
 BUDGET_VARIANTS = {"scripts/recall_block_bounds.py": {"max_tokens"}}
@@ -209,7 +214,8 @@ def test_every_block_measure_and_the_supervisor_build_it_one_way():
         assert all(_plain(c, allowed) for c in _calls(REPO / rel)), rel
     # Negative control: a measure that passes an option is found.
     for planted in ("format_recall_block(result, explain=False)",
-                    "asyncio.to_thread(format_recall_block, result, explain=True)"):
+                    "asyncio.to_thread(format_recall_block, result, explain=True)",
+                    "memory_read(format_recall_block, result, explain=True)"):
         node = ast.parse(planted).body[0].value
-        args = node.args[1:] if _name(node.func) == "to_thread" else node.args
+        args = node.args[1:] if _name(node.func) in THREAD_DOORS else node.args
         assert not _plain((list(args), list(node.keywords)), set()), planted

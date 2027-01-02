@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from pathlib import Path
 
@@ -43,6 +42,7 @@ MIN_DIMENSION = 64
 DEFAULT_WIDTH = 1024
 DEFAULT_HEIGHT = 1024
 from kazma_core.agent.made_files import note_made
+from kazma_core.output_files import output_stem, write_output
 from kazma_core.paths import data_dir as _data_dir
 
 #: Resolved via paths so KAZMA_DATA_DIR is honoured.
@@ -51,16 +51,7 @@ IMAGE_DIR = _data_dir() / "images"
 
 def _slugify(text: str, max_len: int = 60) -> str:
     """Create a filesystem-safe slug from prompt text."""
-    slug = text.lower().strip()
-    # Keep only alphanumeric, spaces, hyphens
-    slug = re.sub(r"[^a-z0-9\s-]", "", slug)
-    # Collapse whitespace and hyphens
-    slug = re.sub(r"[\s-]+", "-", slug)
-    # Strip leading/trailing hyphens
-    slug = slug.strip("-")
-    if not slug:
-        slug = "image"
-    return slug[:max_len]
+    return output_stem(text.lower(), "image", max_len)
 
 
 def _validate_dimensions(width: int, height: int) -> str | None:
@@ -265,7 +256,7 @@ async def generate_image(
     filepath = image_dir / filename
 
     try:
-        await asyncio.to_thread(filepath.write_bytes, image_bytes)  # off the loop (FA-139)
+        filepath = await asyncio.to_thread(write_output, filepath, image_bytes)
     except OSError as exc:
         return f"Error: Could not save image to {filepath} — {exc}"
 

@@ -304,6 +304,26 @@ def test_a_mirror_that_is_down_keeps_the_queue(world, monkeypatch):
     assert sb.sync_state_mirror(conn)["episodes_pushed"] == 1 and "e1" in mirror.episodes
 
 
+@pytest.mark.parametrize("configured", [False, True])
+def test_empty_outbox_never_opens_a_write_transaction(world, monkeypatch, configured):
+    conn, _mirror = world
+    if not configured:
+        monkeypatch.setattr(sb, "get_state_backend", lambda: sb._NullStateBackend())
+        monkeypatch.setattr(sb, "mirrors_to_postgres", lambda cfg=None: False)
+    _episode(conn, "e1", "one")
+    conn.commit()
+    before = conn.total_changes
+    sb.sync_state_mirror(conn, full=False)
+    assert conn.total_changes > before and not _outbox(conn)
+    before = conn.total_changes
+    statements = []
+    conn.set_trace_callback(statements.append)
+    sb.sync_state_mirror(conn, full=False)
+    assert conn.total_changes == before
+    # An empty DELETE takes the write lock but changes zero rows.
+    assert not any(sql.startswith(("BEGIN", "DELETE")) for sql in statements), statements
+
+
 def test_an_install_with_no_mirror_keeps_no_queue(world, monkeypatch):
     conn, _mirror = world
     _episode(conn, "e1", "one")

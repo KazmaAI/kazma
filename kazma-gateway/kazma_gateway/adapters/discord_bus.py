@@ -23,6 +23,7 @@ from kazma_core.swarm.bus import (
 )
 from kazma_gateway.adapters.discord_send import sanitize_outbound
 from kazma_gateway.adapters.whole_card import block_end, whole_card
+from kazma_gateway.approval_words import worker_card_words
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
 from kazma_gateway.adapters.discord_send import escape_markup
@@ -235,19 +236,21 @@ class DiscordBusAdapter(BusAdapter):
         """
         if timeout is None:
             timeout = _APPROVAL_TIMEOUT
+        words = worker_card_words(approval, timeout)
         text = (
-            "⚠️ **APPROVAL REQUIRED**\n"
-            f"**Worker:** {escape_markup(approval.worker_name)}\n"
-            f"**Task:** {escape_markup(approval.task_description[:300])}\n"
+            f"**{escape_markup(words['heading'])}**\n"
+            f"**{escape_markup(words['worker'])}:** {escape_markup(approval.worker_name)}\n"
+            f"**{escape_markup(words['task'])}** {escape_markup(approval.task_description[:300])}\n"
         )
         if approval.web_link:
             # Before the arguments block: the 2,000-character cut never reaches it.
             link = approval.web_link
-            text += f"**Full call:** <{link}>\n" if link.startswith("http") else f"**Full call:** `{link}`\n"
+            target = f"<{link}>" if link.startswith("http") else f"`{link}`"
+            text += f"**{escape_markup(words['call'])}:** {target}\n"
         call, end = fence_safe(approval.proposed_output or ""), ""
         if call:
             text, end = f"{text}```\n", "\n```\n"
-        foot = f"{end}\n_(times out in {int(timeout)}s; the tool does not run unless approved)_"
+        foot = f"{end}\n_({escape_markup(words['timeout'])})_"
 
         # Discord components v2: a row with two buttons.
         components = [
@@ -257,13 +260,13 @@ class DiscordBusAdapter(BusAdapter):
                     {
                         "type": 2,  # BUTTON
                         "style": 3,  # SUCCESS (green)
-                        "label": "Approve",
+                        "label": words["approve_label"],
                         "custom_id": f"swarm_approve_{approval.task_id}",
                     },
                     {
                         "type": 2,  # BUTTON
                         "style": 4,  # DANGER (red)
-                        "label": "Reject",
+                        "label": words["deny_label"],
                         "custom_id": f"swarm_reject_{approval.task_id}",
                     },
                 ],

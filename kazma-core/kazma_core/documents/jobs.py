@@ -852,7 +852,6 @@ class DocumentJobRepository:
         if retry_max_seconds < retry_base_seconds:
             raise ValueError("retry_max_seconds must be at least retry_base_seconds")
         self._repository = repository
-        self._conn = repository._conn
         self._lock = repository._lock
         self._clock = clock
         self._jitter = jitter or _default_jitter
@@ -871,6 +870,10 @@ class DocumentJobRepository:
                 (UNRESOLVED_COLUMN, "TEXT NOT NULL DEFAULT ''"),
             ])
             _ensure_triggers(self._conn)
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        return self._repository._conn  # never kept: a refused rollback opens another
 
     def enqueue(
         self,
@@ -919,6 +922,10 @@ class DocumentJobRepository:
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
+                if successor_of is not None:
+                    prior = self._select_locked(tenant, successor_of)
+                    if not prior or (prior["document_id"], prior["version_id"]) != (doc_id, ver_id):
+                        raise JobNotFoundError("document job is unavailable")
                 existing = self._conn.execute(
                     """
                     SELECT * FROM document_jobs

@@ -59,7 +59,7 @@ def test_an_older_kazma_yaml_is_ignored(tmp_path):
     _gone(config)
 
 
-def test_a_settings_backup_with_them_still_restores():
+def test_a_settings_backup_with_them_still_restores_the_rest():
     from kazma_core.settings_restore import restore
 
     text = (
@@ -68,8 +68,8 @@ def test_a_settings_backup_with_them_still_restores():
         "  documents.retention.rejected_days: 4\n"
     )
     result = restore(text, get_config_store())
-    assert result["plan"]["refused"] == {}
-    assert get_config_store().get("documents.retention.original_days") == 9
+    assert set(result["plan"]["refused"]) == {"documents.retention.original_days", "documents.retention.artifact_days"}
+    assert get_config_store().get("documents.retention.original_days") is None
     assert get_document_config().retention_rejected_days == 4
     _gone(get_document_config())
 

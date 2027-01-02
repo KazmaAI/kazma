@@ -412,6 +412,7 @@ def create_research_router() -> APIRouter:
     @router.get("/api/research/sessions")
     def list_research_sessions(
         limit: int = 50, archived: bool = False, kind: str | None = None, cursor: str = "",
+        cards: bool = False,
     ) -> JSONResponse:
         """List durable deep-research sessions (newest first), a page at a time.
 
@@ -420,7 +421,7 @@ def create_research_router() -> APIRouter:
         research runs, ``kind=search`` the chat's web searches; none, both.
         ``count`` is this page's, ``total`` the whole filtered history's;
         pass ``next_cursor`` back as *cursor* for the older sessions (``""``
-        after the last page).
+        after the last page). With cards=true only the list fields are read.
         """
         from kazma_core.tools.research_session import SESSION_KINDS, page_sessions
 
@@ -430,11 +431,11 @@ def create_research_router() -> APIRouter:
             )
         try:
             sessions, next_cursor, total = page_sessions(limit=limit, archived=archived, kind=kind,
-                                                         cursor=cursor)
+                                                         cursor=cursor, cards=cards)
             return JSONResponse(
                 {
                     "ok": True,
-                    "sessions": [s.to_dict() for s in sessions],
+                    "sessions": [s.to_dict(cards=cards) for s in sessions],
                     "count": len(sessions),
                     "total": total,
                     "next_cursor": next_cursor,

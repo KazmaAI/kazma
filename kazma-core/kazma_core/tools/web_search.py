@@ -51,16 +51,13 @@ def _friendly_error(exc: Exception) -> str:
         return f"Error: policy_error — {exc}"
     if isinstance(exc, AcquisitionError):
         return f"Error: {exc.code} — {exc}"
-    if isinstance(exc, ConnectionError):
-        return (
-            "Error: Could not connect to any search service. "
-            "Check internet connectivity, or set ``KAZMA_SEARXNG_URL`` to a local SearXNG."
-        )
     if isinstance(exc, TimeoutError):
-        return "Error: Search request timed out. Please try again or rephrase the query."
+        return ("Error: Search request timed out. Try again later.\n"
+                "انتهت مهلة البحث. حاول مجددًا لاحقًا.")
     if isinstance(exc, OSError):
         logger.debug("[web_search] Network error: %s", exc, exc_info=True)
-        return "Error: Network error during search. Check connection or try ``read_url`` on a known URL."
+        return ("Error: Could not connect to the search service. Check the connection and try again later.\n"
+                "تعذّر الاتصال بخدمة البحث. تحقّق من الاتصال وحاول مجددًا لاحقًا.")
     logger.debug("[web_search] Search failed: %s", exc, exc_info=True)
     return f"Error: Search failed ({type(exc).__name__}). Try rephrasing or use ``read_url``."
 
@@ -421,23 +418,34 @@ def _run_search(query: str, max_results: int) -> tuple[list[dict[str, str]], lis
     return [], attempts, ""
 
 
+_UNAVAILABLE = (
+    "Error: Could not reach any search service. Check the connection and try again later.\n"
+    "تعذّر الاتصال بأي خدمة بحث. تحقّق من الاتصال وحاول مجددًا لاحقًا."
+)
+
+
 def _format_empty(query: str, attempts: list[str]) -> str:
     tried = ", ".join(attempts) if attempts else "(none)"
     said = [note.partition(":")[2] for note in attempts]
+    answered = any(what.startswith(("empty", "unrelated")) for what in said)
+    details = f"\n\n**Backends tried:** {tried}"
     if any(what.startswith("cooldown") for what in said):
-        others = any(what.startswith(("empty", "unrelated")) for what in said)
-        return (f"Error: A search service asked for a pause{' and the others found nothing' if others else ''}.\n\n"
-                f"**Backends tried:** {tried}\n\nSearch again after the pause. Until then use ``read_url`` on a known URL."
-                f"{' Rephrase the question to ask the other services again.' if others else ''}")
+        message = (
+            "Error: A search service asked for a pause. Search again after the pause or use ``read_url`` on a known URL.\n"
+            "طلبت إحدى خدمات البحث الانتظار. أعد البحث بعد انتهاء المهلة أو استخدم ``read_url`` مع رابط تعرفه."
+        )
+        if answered:
+            message += ("\nOther services that answered found nothing relevant. Rephrase to try those services again.\n"
+                        "لم تجد الخدمات التي أجابت نتائج ذات صلة. جرّب صياغة أخرى للبحث فيها.")
+        return message + details
+    if not answered:
+        return _UNAVAILABLE + details
     return (
-        f"No web results for: {query!r}\n\n"
-        f"**Backends tried:** {tried}\n\n"
-        "This is often **rate-limiting or soft bot-detection** on hot brand "
-        "keywords (not necessarily a Kazma bug). Try:\n"
-        "1. Rephrase (e.g. add a year or product name: `OpenAI API documentation`).\n"
-        "2. Use ``read_url`` on a known URL (docs site, Wikipedia).\n"
-        "3. Run a local SearXNG and set ``KAZMA_SEARXNG_URL`` for more reliable search.\n"
-    )
+        f"No web results for: {query!r}\n"
+        "Rephrase the question or use ``read_url`` on a known URL. For local search, set ``KAZMA_SEARXNG_URL``.\n"
+        "لا توجد نتائج ذات صلة بهذا البحث. جرّب صياغة أخرى أو استخدم ``read_url`` مع رابط تعرفه. "
+        "للبحث المحلي، اضبط ``KAZMA_SEARXNG_URL``."
+    ) + details
 
 
 def _format_results(
@@ -496,9 +504,8 @@ async def web_search(query: str, max_results: int = 8) -> str:
 
     if not results:
         logger.warning(
-            "[web_search] All backends empty for %r attempts=%s", words_for_log(q), attempts
+            "[web_search] No usable results for %r attempts=%s", words_for_log(q), attempts
         )
-        # Actionable empty-result guidance (rephrase / read_url / local SearXNG).
         return _format_empty(q, attempts)
     res_text = _format_results(q, results, backend=backend, attempts=attempts)
     try:

@@ -79,7 +79,7 @@ class TestLLMRetry:
         from kazma_core.retry import friendly_llm_error
 
         error_msg = friendly_llm_error(last_exc)
-        assert "lost the connection" in error_msg.lower()
+        assert "refused the connection" in error_msg.lower()
 
     @pytest.mark.asyncio
     async def test_llm_no_retry_on_4xx(self) -> None:
@@ -173,18 +173,16 @@ class TestFriendlyErrors:
     """Tests for friendly error messages after retry exhaustion."""
 
     def test_friendly_llm_error_connection(self) -> None:
-        """ConnectionError maps to 'model service unavailable'."""
         from kazma_core.retry import friendly_llm_error
 
         msg = friendly_llm_error(ConnectionError("refused"))
-        assert "lost the connection" in msg.lower()
+        assert "refused the connection" in msg.lower()
 
     def test_friendly_llm_error_timeout(self) -> None:
-        """TimeoutError maps to 'model service unavailable'."""
         from kazma_core.retry import friendly_llm_error
 
         msg = friendly_llm_error(TimeoutError("timed out"))
-        assert "lost the connection" in msg.lower()
+        assert "timed out" in msg.lower() and "lost the connection" not in msg.lower()
 
     def test_friendly_llm_error_unauthorized_401(self) -> None:
         """401 errors map to credential guidance."""

@@ -40,6 +40,8 @@ still_wanted: ContextVar[Callable[[], bool] | None] = ContextVar("kazma_file_wri
 _MAX_BYTES = 8 * 1024 * 1024
 approved_write: ContextVar[tuple[str, str] | None] = ContextVar("approved_write", default=None)
 editor_receipt: ContextVar[dict[str, str] | None] = ContextVar("editor_receipt", default=None)
+new_document: ContextVar[str | None] = ContextVar("new_document", default=None)
+NAME_TAKEN = "Error: Document name already in use."
 
 
 def file_mark(path: str) -> str | None:
@@ -166,6 +168,18 @@ async def file_write(path: str, content: str, *, encoding: str = "utf-8") -> str
         if (wanted := still_wanted.get()) and not wanted():
             raise RefusedBeforeEffect(f"Error: {path} changed while this waited, so it was not written.")
         p.parent.mkdir(parents=True, exist_ok=True)
+        if new_document.get() == path:
+            try:
+                p.open("x").close()  # the name is ours from here on
+            except FileExistsError as exc:
+                raise RefusedBeforeEffect(NAME_TAKEN) from exc
+            try:
+                write_new_text(p, content, encoding)
+            except OSError:
+                p.unlink(missing_ok=True)
+                raise
+            note_made(p, "written")
+            return
         # TOCTOU guard part 1 (audit L-33): ``p`` was already ``resolve()``d
         # above, so any symlink present NOW was swapped in after the access
         # check — writing would follow it outside the vetted target.
