@@ -43,6 +43,7 @@ _MAX_SYNTHESIS_STEPS = 2
 #: a bare "done" is still refused.
 _MIN_SYNTHESIS_CHARS = 60
 _MAX_NO_PROGRESS = 3
+_KEPT_READ_ONLY = "read-only lock kept by user"
 
 _YES_RE = re.compile(
     r"^(?:yes|y|yeah|yep|keep(?: it)?(?: read[ -]?only)?|read[ -]?only|stay read[ -]?only|"
@@ -320,6 +321,15 @@ def _call_named(
     return min(found)[1] if found else ""
 
 
+def _promote_next(ledger: TaskLedger, state: dict[str, Any]) -> None:
+    if any(s.status == "running" for s in ledger.steps):
+        return
+    if nxt := next((s for s in ledger.steps if s.status == "pending"), None):
+        nxt.status = "running"
+        nxt.opened_at_iter = int(state.get("iteration", 0) or 0)
+        ledger.declare_next(nxt.title)
+
+
 def _verify_pending_claims(
     ledger: TaskLedger,
     state: dict[str, Any],
@@ -329,7 +339,6 @@ def _verify_pending_claims(
     Returns ``(any_accepted, refusal_notes)``.
     """
     tool_results = _collect_tool_results(state)
-    current_iter = int(state.get("iteration", 0) or 0)
     used_call_ids = {
         str(s.evidence.get("call_id"))
         for s in ledger.steps
@@ -400,15 +409,21 @@ def _verify_pending_claims(
             refusals.append(f"Step {step.id} refused: missing tool call_id.")
             continue
 
-        def _proves(call_id: str, _step: LedgerStep = step) -> str:
-            """Why the call cannot prove the step, "" when it can (``step_proof``)."""
-            from kazma_core.agent.step_proof import call_arguments, refusal
+        def _proves(call_id: str, _step: LedgerStep = step) -> tuple[str, str]:
+            """Return the refusal and candidate kind without changing the step during lookup."""
+            from kazma_core.agent.outside_request import words
+            from kazma_core.agent.step_proof import _named_by_title, call_arguments, refusal
+            from kazma_core.safety.side_effects import get_effect_profile, is_plain_read
 
             name = str((tool_results.get(call_id) or {}).get("name") or "")
-            return refusal(_step, name, call_arguments(state.get("messages"), call_id))
+            if _step.kind in ("write", "external") and _read_only(state, ledger) and is_plain_read(name):
+                named = {w for w in words(_step.title.lower()) if get_effect_profile(w).registered}
+                if named == {name} and not any(_named_by_title(_step.title).values()):
+                    _step = LedgerStep(_step.title, kind="read")
+            return refusal(_step, name, call_arguments(state.get("messages"), call_id)), _step.kind
 
         if cid not in tool_results:
-            cid = _call_named(cid, tool_results, used_call_ids, fits=lambda c: not _proves(c)) or cid
+            cid = _call_named(cid, tool_results, used_call_ids, fits=lambda c: not _proves(c)[0]) or cid
         if cid in used_call_ids:
             refusals.append(f"Step {step.id} refused: call_id '{cid}' was already used by another step.")
             continue
@@ -423,7 +438,7 @@ def _verify_pending_claims(
         if tr_iter is None:
             refusals.append(f"Step {step.id} refused: call_id '{cid}' is missing iteration metadata.")
             continue
-        why = _proves(cid)
+        why, kind = _proves(cid)
         if why:
             refusals.append(f"Step {step.id} refused: call_id '{cid}': {why}")
             continue
@@ -435,6 +450,7 @@ def _verify_pending_claims(
 
         tool_name = str(tr.get("name") or "tool")
         # Spec 4.3: never store raw tool output as evidence summary.
+        step.kind = kind
         step.status = "done"
         step.evidence = {
             "call_id": cid,
@@ -444,13 +460,8 @@ def _verify_pending_claims(
         used_call_ids.add(cid)
         any_accepted = True
 
-    if any_accepted and not any(s.status == "running" for s in ledger.steps):
-        for nxt in ledger.steps:
-            if nxt.status == "pending":
-                nxt.status = "running"
-                nxt.opened_at_iter = current_iter
-                ledger.declare_next(nxt.title)
-                break
+    if any_accepted:
+        _promote_next(ledger, state)
 
     return any_accepted, refusals
 
@@ -498,11 +509,7 @@ def _block_declined_steps(ledger: TaskLedger, state: dict[str, Any]) -> bool:
         step.evidence = {"declined_call": cid, "tool": tool}
         accounted.add(cid)
         blocked = True
-        nxt = next((s for s in ledger.steps if s.status == "pending"), None)
-        if nxt is not None:
-            nxt.status = "running"
-            nxt.opened_at_iter = int(state.get("iteration", 0) or 0)
-            ledger.declare_next(nxt.title)
+        _promote_next(ledger, state)
     if blocked:
         ledger.touch()
     return blocked
@@ -581,23 +588,32 @@ def _accrue_active_time(
     ledger.spend["running_since"] = 0.0 if freeze else t
 
 
-def _read_only_question_due(state: dict[str, Any], ledger: TaskLedger) -> bool:
-    """True when TASK_CHECK should ask about write steps under a read-only lock.
-
-    The Read-only switch sets ``read_only_pinned`` and does not ask.
-    """
-    constraints = ledger.constraints or {}
-    read_only = bool(
-        constraints.get("read_only")
+def _read_only(state: dict[str, Any], ledger: TaskLedger) -> bool:
+    return bool(
+        (ledger.constraints or {}).get("read_only")
         or state.get("read_only")
         or "read_only" in (state.get("hard_constraints") or [])
     )
-    if not read_only or constraints.get("asked") or state.get("read_only_pinned"):
+
+
+def _read_only_question_due(state: dict[str, Any], ledger: TaskLedger) -> bool:
+    """The Read-only switch sets ``read_only_pinned`` and does not ask."""
+    if not _read_only(state, ledger) or (ledger.constraints or {}).get("asked") or state.get("read_only_pinned"):
         return False
     return any(
         s.kind in ("write", "external") and s.status not in ("done", "blocked")
         for s in ledger.steps
     )
+
+
+def _settle_pinned_step(ledger: TaskLedger, step: LedgerStep | None, state: SupervisorState) -> bool:
+    if not state.get("read_only_pinned") or step is None or step.status != "running":
+        return False
+    if step.kind not in ("write", "external"):
+        return False
+    ledger.settle_step(step, _KEPT_READ_ONLY)
+    _promote_next(ledger, state)
+    return True
 
 
 def apply_read_only_answer(ledger: TaskLedger, user_text: str, *, caller: str | None = None) -> str:
@@ -622,7 +638,7 @@ def apply_read_only_answer(ledger: TaskLedger, user_text: str, *, caller: str | 
         ledger.constraints["asked"] = True
         for step in ledger.steps:
             if step.kind in ("write", "external") and step.status in ("pending", "running"):
-                ledger.settle_step(step, "read-only lock kept by user")
+                ledger.settle_step(step, _KEPT_READ_ONLY)
         ledger.waiting_on = {}
         ledger.task_state = "running"
         ledger.spend["running_since"] = time.time()
@@ -897,6 +913,8 @@ async def _check_live_task(
 
     # Verify any pending completion claims. Off the loop: a command's proof
     # may read the workspace's repository config (step_proof).
+    # Only settle the step the answer was for, never one promoted by verification.
+    answering = ledger.continuation_step()
     any_accepted, refusal_notes = await asyncio.to_thread(_verify_pending_claims, ledger, state)
     if exit_cause == "model_done":
         _accepted, _notes = await asyncio.to_thread(_close_summary_with_answer, ledger, state, assistant_text)
@@ -910,6 +928,11 @@ async def _check_live_task(
 
     # A call the person declined blocks the step it was for.
     _block_declined_steps(ledger, state)
+    if exit_cause == "model_done" and assistant_text and _settle_pinned_step(ledger, answering, state):
+        any_accepted = True
+        # The same answer may be the summary that comes next.
+        _accepted, _notes = await asyncio.to_thread(_close_summary_with_answer, ledger, state, assistant_text)
+        refusal_notes = [*refusal_notes, *_notes]
 
     # Active time accounting: accumulate only while running; freeze while waiting.
     _accrue_active_time(ledger)
@@ -1003,12 +1026,7 @@ async def _check_live_task(
     # Read-only conflict question (Spec section 4.2 & 13).
     # The switch pins the lock and does not ask.
     constraints = ledger.constraints or {}
-    read_only = bool(
-        constraints.get("read_only")
-        or state.get("read_only")
-        or "read_only" in (state.get("hard_constraints") or [])
-    )
-    if state.get("read_only_pinned") and read_only and not constraints.get("asked"):
+    if state.get("read_only_pinned") and _read_only(state, ledger) and not constraints.get("asked"):
         ledger.constraints["read_only"] = True
         ledger.constraints["asked"] = True
     elif _read_only_question_due(state, ledger):
@@ -1022,12 +1040,15 @@ async def _check_live_task(
             ledger.touch()
             if not await _save_ledger(ledger):
                 return _gone_meanwhile(ledger)
+            from kazma_core.agent.graph_respond import _add_line
             from kazma_core.agent.plan_card import notify_plan
 
             notify_plan(ledger.thread_id)
-            q_text = _read_only_question(user_text, write_steps)
+            # The question is part of the answer on every transport. A failure
+            # notice would replace the answer when the session is saved.
+            _add_line(messages, _read_only_question(user_text, write_steps))
             return {
-                "messages": messages + [{"role": "assistant", "content": q_text, "task_notice": True}],
+                "messages": messages,
                 "next_node": NodeName.RESPOND,
                 "task_check_nudge": False,
             }

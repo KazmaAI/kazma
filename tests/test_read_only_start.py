@@ -37,6 +37,20 @@ def settings(tmp_path):
     store.close()
 
 
+def test_only_a_changed_copy_is_replaced(settings, tmp_path):
+    import os
+
+    path = tmp_path / "settings_snapshot.yaml"
+    size = write_snapshot(settings, path)
+    os.utime(path, (1000000000, 1000000000))
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    assert write_snapshot(settings, path) == size
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    settings.set("agent.language", "en", category="agent")
+    assert write_snapshot(settings, path) > 0
+    assert load_snapshot(path).get("agent.language") == "en"
+
+
 def test_the_copy_holds_the_settings_and_refuses_every_write(settings, tmp_path):
     path = tmp_path / "settings_snapshot.yaml"
     assert write_snapshot(settings, path) > 0
