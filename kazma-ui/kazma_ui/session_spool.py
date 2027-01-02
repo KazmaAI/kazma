@@ -209,13 +209,14 @@ def merge_spooled(primary: dict[str, Any] | None, spooled: dict[str, Any]) -> di
 
     The spool holds this process's last intent for the session, so it wins
     outright unless the primary row was written AFTER it (another writer
-    got through in the meantime). Then the messages are unioned, so neither
+    got through in the meantime), or after the time up to which an
+    ``unread`` chat knows it. Then the messages are unioned, so neither
     side's rows are dropped.
     """
     if not primary:
         return dict(spooled)
     p_at = str(primary.get("updated_at") or "")
-    s_at = str(spooled.get("updated_at") or "")
+    s_at = str(spooled.get("unread") or spooled.get("updated_at") or "")
     if not p_at or p_at <= s_at:
         return dict(spooled)
     merged = dict(primary)
