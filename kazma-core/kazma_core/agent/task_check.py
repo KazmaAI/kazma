@@ -1149,7 +1149,8 @@ async def _progress(ledger: TaskLedger, state: SupervisorState, messages: list[d
         answer = messages[-1]["content"]
     kept = answer or checked
     # Told to go on, the model did nothing and its answer ends with a question: it is the person's to answer.
-    asked = checked and not any_accepted and cause == "model_done" and not state.get("scheduled_occurrence")
+    asked = (checked and not any_accepted and not refusal_notes and cause == "model_done"
+             and not state.get("scheduled_occurrence"))
     if asked and _ends_with_question(kept) and (step := ledger.continuation_step()):
         if route := await _before_ending(ledger, messages):
             return route
@@ -1250,7 +1251,7 @@ def _nudge_open_step(
             f"Open step: {open_step.id} ({open_step.kind}) — {open_step.title}. "
             "Continue executing this step and close it via task_plan(action='done', ...)."
             + ("" if scheduled else " Only if it can't go on without the person's answer: "
-               "task_plan(action='block', reason=what you need from them), then ask them once.")
+               "task_plan(action='block', reason=what you need from them), then ask them, unless your answer already did.")
         )
     note_text = (block + "\n" + "\n".join(extra)).strip() if block else ("[KAZMA:TASK-LEDGER]\n" + "\n".join(extra))
     return _back_to_supervisor(

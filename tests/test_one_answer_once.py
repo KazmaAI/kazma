@@ -193,3 +193,27 @@ def test_the_model_says_that_it_waits(web, ask):
     plan, n, *texts = web("Prepare the report", _plan("Save report.md", "write"), ask, block, answer=ask)
     assert n == 2 and plan.waits_for_information and plan.waiting_on["ref"] == "s1"
     assert all(t.count(ask) == 1 and "Task stopped" not in t for t in texts), texts
+
+
+def test_a_finished_step_and_a_question_about_the_next(web):
+    def steps(*titles):
+        return _TC("plan", "task_plan", {"action": "create", "steps": [dict(title=t, kind=k) for t, k in titles]})
+
+    ask = "The total is seven. Shall I save it as PDF or Word?"
+    plan, n, *texts = web("Read it and save it", steps(("Read notes.txt", "read"), ("Save it", "write")),
+                          _TC("close", "task_plan", {"action": "done", "step_id": "s1"}), answer=ask,
+                          text_attachment=dict(name="notes.txt", text="The total is seven. " * 20))
+    assert n == 2 and plan.waiting_on["ref"] == "s2" and [s.status for s in plan.steps] == ["done", "blocked"]
+    assert all(t.strip() == ask for t in texts), texts
+
+
+@pytest.mark.parametrize("reply", ["yes", "eu", "نعم"])
+def test_the_answer_goes_on_with_the_step_that_asked(web, reply):
+    steps = [dict(title=f"Save {name}.md", kind="write") for name in ("one", "two")]
+    plan, n, *_ = web("Save both", _TC("plan", "task_plan", dict(action="create", steps=steps)), answer="eu or us?")
+    assert n == 2 and plan.waiting_on["ref"] == "s1" and [s.status for s in plan.steps] == ["blocked", "pending"]
+    calls = [c for i, name in enumerate(("one", "two"), 1) for c in (
+        _TC(f"w{i}", "file_write", {"path": f"{name}.md"}),
+        _TC(f"d{i}", "task_plan", dict(action="done", step_id=f"s{i}", call_id=f"w{i}")))]
+    plan, n, *_ = web(reply, *calls, answer="Both saved.")
+    assert n == 1 and plan.task_state == "done"
