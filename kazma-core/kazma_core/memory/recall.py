@@ -340,7 +340,7 @@ def _recall_deadline_s() -> float:
 
 _SEARCH_SLOTS = threading.BoundedSemaphore(8)
 _KEYWORD_SLOTS = threading.BoundedSemaphore(2)
-_CUT = "recall deadline reached / انتهت مهلة البحث في الذاكرة"
+_CUT = "recall deadline reached"
 
 
 @dataclass
