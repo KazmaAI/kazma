@@ -284,9 +284,8 @@ def test_chat_people_stay(store, monkeypatch, app, held):  # noqa: F811
         store._write_db_value(token, "made-up", "connectors")
     else:
         monkeypatch.setenv(f"{app.upper()}_BOT_TOKEN", "made-up")
-    file = {users: ["42", "99", "99"]}
     for preview in (True, False):
-        plan = _restore(store, file, dry_run=preview)
+        plan = _restore(store, {users: ["42", "99", "99"]}, dry_run=preview)
         assert plan["left_out"] == {users: ["99"] if held == "owner" else ["42", "99"]}
         assert not plan["changed"] and not store.get(users)
 
