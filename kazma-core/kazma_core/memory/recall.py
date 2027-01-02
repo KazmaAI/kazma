@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from kazma_core.memory import fact_days, outside_source
+from kazma_core.memory import fact_days, local_sharing, outside_source
 from kazma_core.memory.episode_text import (
     display_at,
     display_parts,
@@ -343,6 +343,7 @@ def _normalised_once(fn: Callable[..., RecallResult]) -> Callable[..., RecallRes
 
 
 @_normalised_once
+@local_sharing.borrowed_reader
 def recall(
     query: str,
     *,
@@ -1281,6 +1282,7 @@ def _recall(
     try:
         from kazma_core.memory.state_backend import is_state_primary
 
+        local_only = local_only or local_sharing.sharing_closed()
         if not local_only and is_state_primary():
             return _recall_postgres_primary(
                 query,
@@ -1419,7 +1421,7 @@ def _connect_existing(path: str) -> sqlite3.Connection | None:
         target.stat()
     except FileNotFoundError:
         return None
-    return sqlite3.connect(
+    return local_sharing.open_reader(
         f"{target.resolve().as_uri()}?mode=rw", uri=True, check_same_thread=False
     )
 
