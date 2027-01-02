@@ -6,7 +6,7 @@
 - Match each key's own slot and saved or built-in destination. Protect environment keys before assignment. List reentries. Require vaulted mail sign-in (`settings_restore.py`).
 - Merge mappings and named lists including mail aliases without deleting added fields or entries (`settings_restore.py`).
 - Preview inside `read_only_diagnostic`. Require matching digest before apply. On change return 409 and new plan without writing (`restore(dry_run=True)`).
-- Record raw before and after values. Undo only unchanged results and preserve credential-bearing rows (`settings_restore.py`).
+- Record before and after values with vault references, never plaintext keys. Undo only unchanged results and preserve credential-bearing rows (`settings_restore.py`).
 - Share `_rules()` across single and batch saves, restore, agent and TUI. Allow TUI fallback only when unreachable. Respect `local_api.LocalApiRefused` (`settings_validation.py`).
 - Strip tenant prefix before classification. Block agent writes outside settings (`safety.protected_config`).
 - Copy cached defaults before merging. Never expose raw import or reset bypasses (`export_yaml`).

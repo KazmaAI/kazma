@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from typing import Any, NamedTuple
 
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.memory.local_sharing import open_reader
 
 logger = logging.getLogger(__name__)
 
@@ -754,6 +755,18 @@ def _recall_kept_out() -> bool:
     return _chat_kept_out(_chat_of_call()[0], get_current_tenant_id())
 
 
+def _purge_connection(confirm: bool) -> sqlite3.Connection:
+    from kazma_core.memory.schema_v2 import ensure_primary_schema
+    from kazma_core.paths import primary_memory_db
+
+    if not confirm:
+        return open_reader(primary_memory_db(), check_same_thread=False, schema=True)
+    conn = sqlite3.connect(primary_memory_db(), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    ensure_primary_schema(conn)
+    return conn
+
+
 def register_memory_tools(registry: Any) -> None:
     """Register the memory tools onto *registry*."""
     from kazma_core.memory import word_search
@@ -768,18 +781,11 @@ def register_memory_tools(registry: Any) -> None:
         if _recall_kept_out():
             return _KEPT_OUT_READ
 
-        import sqlite3
-
-        from kazma_core.memory.schema_v2 import ensure_primary_schema
         from kazma_core.paths import primary_memory_db
         from kazma_core.safety.hitl import get_current_tenant_id
 
         try:
-            conn = sqlite3.connect(
-                primary_memory_db(), check_same_thread=False
-            )
-            conn.row_factory = sqlite3.Row
-            ensure_primary_schema(conn)
+            conn = open_reader(primary_memory_db(), check_same_thread=False, schema=True)
             tenant = get_current_tenant_id()
             lim = max(1, min(int(limit or 30), 100))
             sql = (
@@ -817,18 +823,11 @@ def register_memory_tools(registry: Any) -> None:
         if _recall_kept_out():
             return _KEPT_OUT_READ
 
-        import sqlite3
-
-        from kazma_core.memory.schema_v2 import ensure_primary_schema
         from kazma_core.paths import primary_memory_db
         from kazma_core.safety.hitl import get_current_tenant_id
 
         try:
-            conn = sqlite3.connect(
-                primary_memory_db(), check_same_thread=False
-            )
-            conn.row_factory = sqlite3.Row
-            ensure_primary_schema(conn)
+            conn = open_reader(primary_memory_db(), check_same_thread=False, schema=True)
             tenant = get_current_tenant_id()
             lim = max(1, min(int(limit or 40), 100))
             sql = """
@@ -1286,23 +1285,15 @@ def register_memory_tools(registry: Any) -> None:
         the entity's own name. It deleted every entity with no live fact,
         merge redirects and the owner's other names included.
         """
-        import sqlite3
-
         # The preview lists names. A confirmed deletion returns its receipt.
         if not confirm and _recall_kept_out():
             return _KEPT_OUT_READ
 
         from kazma_core.memory.entity_retire import plain_empty_shells, retire_empty_entities
-        from kazma_core.memory.schema_v2 import ensure_primary_schema
-        from kazma_core.paths import primary_memory_db
         from kazma_core.safety.hitl import get_current_tenant_id
 
         try:
-            conn = sqlite3.connect(
-                primary_memory_db(), check_same_thread=False
-            )
-            conn.row_factory = sqlite3.Row
-            ensure_primary_schema(conn)
+            conn = _purge_connection(confirm)
             tenant = get_current_tenant_id()
             ids = [eid for _tenant, eid in plain_empty_shells(conn, tenant_id=tenant)]
             if not confirm:

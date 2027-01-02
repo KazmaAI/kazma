@@ -151,6 +151,7 @@ def build_supervisor_graph(
             authority=authority,
             tracer=tracer,
             model_router=model_router,
+            allow_interrupt=checkpointer is not None and not (hitl_config or {}).get("auto_deny"),
             personality_prompt=_resolve_personality_prompt(),
         )
         # Attach memory explain once (iteration 0 inject) for SSE/WS clients
@@ -178,6 +179,12 @@ def build_supervisor_graph(
         return out
 
     async def _tool_worker(state: SupervisorState) -> dict[str, Any]:
+        from kazma_core.memory.local_sharing import local_sharing
+
+        with local_sharing(state.get("local_memory_mode", "closed")):
+            return await _run_worker(state)
+
+    async def _run_worker(state: SupervisorState) -> dict[str, Any]:
         try:
             from kazma_core.agent.supervisor_watchdog import record_heartbeat
 

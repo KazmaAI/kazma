@@ -498,16 +498,16 @@
     },
 
     searchArchived: function (e) {
-      var q = (e.target.value || '').toLowerCase();
+      var q = window.kazmaSearchFold(e.target.value);
       var filtered = q ? archivedTasks.filter(function (t) {
-        return (t.prompt || '').toLowerCase().indexOf(q) !== -1;
+        return window.kazmaSearchFold(t.prompt).indexOf(q) !== -1;
       }) : archivedTasks;
       renderArchivedList(filtered);
     },
 
     search: function (e) {
-      var q = (e.target.value || '').toLowerCase();
-      function matches(t) { return (t.prompt || '').toLowerCase().indexOf(q) !== -1; }
+      var q = window.kazmaSearchFold(e.target.value);
+      function matches(t) { return window.kazmaSearchFold(t.prompt).indexOf(q) !== -1; }
       renderList(q ? allTasks.filter(matches) : allTasks, q ? searchTasks.filter(matches) : searchTasks);
     },
 

@@ -48,6 +48,7 @@ import time
 import uuid
 from typing import Any
 
+from kazma_core.memory.local_sharing import open_reader
 from kazma_core.observability.log_words import words_for_log
 
 logger = logging.getLogger(__name__)
@@ -770,7 +771,7 @@ def read_changes_note(*, tenant_id: str, thread_id: str) -> tuple[str, list[str]
     keys = [k for k in (chat_keys(thread_id) or [thread_id]) if k]
     tenant = tenant_id
     marks = ",".join("?" for _ in keys)
-    conn = _open()
+    conn = open_reader(connect=_open)
     try:
         found = conn.execute(
             f"SELECT {', '.join(_COLUMNS)} FROM memory_changes WHERE tenant_id = ? AND state = 'open' "  # nosec B608 - fixed columns, placeholders only
@@ -852,7 +853,7 @@ def resolve_ref(conn: sqlite3.Connection, ref: str, *, tenant_id: str) -> str:
 
 def open_changes(*, tenant_id: str, limit: int = 20) -> list[dict[str, Any]]:
     """The tenant's open changes, newest first, on a connection of its own."""
-    conn = _open()
+    conn = open_reader(connect=_open)
     try:
         return list_changes(conn, tenant_id=tenant_id, limit=limit)
     finally:

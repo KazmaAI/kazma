@@ -3311,38 +3311,55 @@ class KnowledgeStore:
         # variants match at all. The fold MUST be the same function used at
         # index time — a fold applied to only one side is worse than no fold.
         terms = [f'content : "{t}"' for t in _tokens(query)]
-        terms += [f'folded : "{t}"' for t in _tokens(_fold(query))]
+        folded = dict.fromkeys(_tokens(_fold(query)))
+        terms += [f'folded : "{t}"' for t in folded]
         if not terms:
             return []
-        match_expr = " OR ".join(dict.fromkeys(terms))
+        # Search the unchanged index in two passes. Even the rarest prefix
+        # variant cannot crowd an exact hit out of the requested page.
+        from kazma_core.memory.query_terms import prefix_forms
+
+        variants = {v for t in folded if not t.isascii() for v in prefix_forms(t)}
+        extra = [f'folded : "{v}"' for v in sorted(variants.difference(folded))]
+        if document_id is None:
+            statement = (
+                """SELECT chunk_id, bm25(knowledge_chunks_fts) AS score
+                   FROM knowledge_chunks_fts
+                   WHERE knowledge_chunks_fts MATCH ?
+                     AND library_id = ?
+                   ORDER BY score
+                   LIMIT ?""",
+                (library_id,),
+            )
+        else:
+            statement = (
+                """SELECT knowledge_chunks_fts.chunk_id,
+                          bm25(knowledge_chunks_fts) AS score
+                   FROM knowledge_chunks_fts
+                   JOIN knowledge_chunks AS c
+                     ON c.id = knowledge_chunks_fts.chunk_id
+                   WHERE knowledge_chunks_fts MATCH ?
+                     AND knowledge_chunks_fts.library_id = ?
+                     AND c.document_id = ?
+                     AND c.active = 1 AND c.tombstoned = 0
+                   ORDER BY score
+                   LIMIT ?""",
+                (library_id, document_id),
+            )
+        sql, scope = statement
         with self._lock:
             conn = self._get_conn()
             try:
-                if document_id is None:
-                    rows = conn.execute(
-                        """SELECT chunk_id, bm25(knowledge_chunks_fts) AS score
-                           FROM knowledge_chunks_fts
-                           WHERE knowledge_chunks_fts MATCH ?
-                             AND library_id = ?
-                           ORDER BY score
-                           LIMIT ?""",
-                        (match_expr, library_id, int(limit)),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        """SELECT knowledge_chunks_fts.chunk_id,
-                                  bm25(knowledge_chunks_fts) AS score
-                           FROM knowledge_chunks_fts
-                           JOIN knowledge_chunks AS c
-                             ON c.id = knowledge_chunks_fts.chunk_id
-                           WHERE knowledge_chunks_fts MATCH ?
-                             AND knowledge_chunks_fts.library_id = ?
-                             AND c.document_id = ?
-                             AND c.active = 1 AND c.tombstoned = 0
-                           ORDER BY score
-                           LIMIT ?""",
-                        (match_expr, library_id, document_id, int(limit)),
-                    ).fetchall()
+                rows = []
+                for terms in (terms, extra):
+                    if not terms or 0 <= limit <= len(rows):
+                        break
+                    match_expr = " OR ".join(dict.fromkeys(terms))
+                    seen = {row[0] for row in rows}
+                    hits = conn.execute(sql, (match_expr, *scope, int(limit))).fetchall()
+                    rows.extend(row for row in hits if row[0] not in seen)
+                    if limit >= 0:
+                        rows = rows[:limit]
             except sqlite3.DatabaseError as exc:  # OperationalError too; a corrupt index
                 if isinstance(exc, sqlite3.OperationalError) and _is_fts_syntax_error(exc):
                     logger.debug("[KnowledgeStore] FTS5 query could not be parsed (%s): %s", query, exc)

@@ -228,7 +228,7 @@ def _ender(sched: Sched, chat: Any, way: str):
     def run() -> None:
         sched.point("start")
         if way == "delete":
-            chat_runs_end.chat_went_away(chat.thread_id, reason="chat_deleted")
+            chat_runs_end._chat_went_away(chat.thread_id, reason="chat_deleted")
         elif way == "delete_loop":
             asyncio.run(chat_runs_end.end_chat_runs(chat.thread_id, reason="chat_deleted"))
         else:

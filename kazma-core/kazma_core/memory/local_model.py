@@ -70,15 +70,21 @@ def embedding_filter(kind: str, emb: Any = None) -> str:
     unmarked = f" AND COALESCE({LOCAL_MARK}, '') = ''"
     if kind != "beliefs":
         return unmarked
+    return unmarked + ordinary_source("beliefs")
+
+
+def ordinary_source(table: str) -> str:
+    """Even before a row had its own mark, its source turn can have one."""
     from kazma_core.memory.forget import _EPISODE_TURN_UID
 
     # Both lookups are indexed ("+": SQLite would take the tenant-only prefix).
-    uid = _EPISODE_TURN_UID.replace("metadata_json", "beliefs.metadata_json")
-    return unmarked + (
-        f" AND CASE WHEN {uid} != '' THEN NOT EXISTS (SELECT 1 FROM episodes e "
-        f"WHERE e.tenant_id=beliefs.tenant_id AND {_EPISODE_TURN_UID}={uid} AND e.local_model!='') "
-        "ELSE NOT EXISTS (SELECT 1 FROM episodes e WHERE e.session_id=beliefs.source_session "
-        "AND e.turn_number=beliefs.source_turn AND +e.tenant_id=beliefs.tenant_id AND e.local_model!='') END")
+    uid = (_EPISODE_TURN_UID.replace("metadata_json", "beliefs.metadata_json")
+           if table == "beliefs" else "+memory_changes.source_turn_uid")
+    return (
+        f" AND CASE WHEN {uid} != '' THEN NOT EXISTS (SELECT 1 FROM main.episodes e "
+        f"WHERE e.tenant_id={table}.tenant_id AND {_EPISODE_TURN_UID}={uid} AND e.local_model!='') "
+        f"ELSE NOT EXISTS (SELECT 1 FROM main.episodes e WHERE e.session_id={table}.source_session "
+        f"AND e.turn_number={table}.source_turn AND +e.tenant_id={table}.tenant_id AND e.local_model!='') END")
 
 
 def fact_model(conn: Any, tenant: str, session: str | None, turn: int | None, uid: str) -> str:

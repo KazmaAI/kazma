@@ -7927,11 +7927,11 @@
   function highlightTitle(title, q) {
     if (!q) return escapeHtml(title || '');
     var text = title || '';
-    var idx = text.toLowerCase().indexOf(q);
-    if (idx === -1) return escapeHtml(text);
-    return escapeHtml(text.slice(0, idx)) + '<mark>' +
-      escapeHtml(text.slice(idx, idx + q.length)) + '</mark>' +
-      escapeHtml(text.slice(idx + q.length));
+    var span = window.kazmaSearchRange(text, q);
+    if (!span) return escapeHtml(text);
+    return escapeHtml(text.slice(0, span[0])) + '<mark>' +
+      escapeHtml(text.slice(span[0], span[1])) + '</mark>' +
+      escapeHtml(text.slice(span[1]));
   }
 
   function sessionRowHtml(s, q) {
@@ -8002,12 +8002,12 @@
     // pinned to the top: clicking a season must not reorder the list —
     // only real activity (a sent message) bumps updated_at and moves it up.
     // Explicitly pinned sessions (server-side `pinned`) are grouped on top.
-    var q = searchQuery ? searchQuery.toLowerCase() : '';
+    var q = searchQuery;
     var filtered = sessions;
     if (q) {
       filtered = sessions.filter(function(s) {
-        return ((s.title || '').toLowerCase().includes(q) ||
-                (s.session_id || '').toLowerCase().includes(q));
+        return window.kazmaSearchFold(s.title).includes(q) ||
+               window.kazmaSearchFold(s.session_id).includes(q);
       });
     }
     filtered = filtered.slice().sort(function(a, b) {
@@ -8526,9 +8526,20 @@
     var seq = ++st.seq;
     _paintMemoryChoice();
     var err = null;
-    try {
-      var r = await window.kazmaSave('/api/memory/v2/chats/' + encodeURIComponent(sid) + '/memory',
+    var save = function() {
+      return window.kazmaSave('/api/memory/v2/chats/' + encodeURIComponent(sid) + '/memory',
         { method: 'PUT', body: { remember: remember } });
+    };
+    try {
+      var r = await save().catch(async function(e) {
+        if (!e || !e.body || e.body.code !== 'not_found') throw e;
+        // An empty chat is tidied away after a while, its page still open:
+        // register it again, as its first message would. A deleted one is refused.
+        try {
+          await window.kazmaSave('/api/chat/sessions', { method: 'POST', body: { session_id: sid } });
+        } catch (_) { throw e; }
+        return save();
+      });
       if (!r || !r.ok) err = new Error((r && r.error) || 'failed');
     } catch (e) {
       err = e || new Error('failed');
@@ -8731,7 +8742,7 @@
 
   function _setSessionFilter(raw) {
     var q = String(raw || '').trim();
-    var next = q.toLowerCase();
+    var next = window.kazmaSearchFold(q);
     var chip = document.getElementById('session-filter');
     if (chip) {
       var text = chip.querySelector('.session-filter-text');

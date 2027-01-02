@@ -248,7 +248,7 @@ ROWS: dict[str, tuple[str, tuple[str, ...]]] = {
         ("statements_of(tenant_id)",)),
     "kazma-ui/kazma_ui/session_manager.py::SessionManager._drain_spool": (
         "statements: the spooled chat's own space",
-        ("statements_of(tenant_id)",)),
+        ("statements_of(tenant_id)", "statements_of(tenant_id)",)),
     "kazma-ui/kazma_ui/session_manager.py::SessionManager.hand_over": (
         "statements: the space a chat moves to, whose rule the move asked",
         ("statements_of(to.tenant_id)", "statements_of(to.tenant_id)",)),

@@ -12,7 +12,7 @@ and the ops alert recorded): a chat deleted mid-approval leaves no open turn,
 no live gate and no incident, and Running work lists the turn cancelled with
 why, in English and Arabic; the same for a running turn (cancelled and waited
 for, bounded), an archive, ``/reset``, the Dashboard's thread delete, the
-store's own limit and a space erased. The old delete -- the chat's work left
+erasure of a space. The old delete -- the chat's work left
 as it was -- is the control: it pages the incident.
 
 The class gate reads the product source: every way a chat goes away -- a
@@ -355,7 +355,7 @@ def test_a_turn_that_absorbs_its_cancel_is_waited_for_with_a_bound(store, monkey
 def test_from_a_thread_the_cancel_is_handed_to_the_turns_loop(store) -> None:
     """The chat store's own removals run in a thread: the turn's loop
     cancels it and waits for it there."""
-    from kazma_ui.chat_runs_end import chat_went_away
+    from kazma_ui.chat_runs_end import _chat_went_away
 
     loop = asyncio.new_event_loop()
     runner = threading.Thread(target=loop.run_forever, daemon=True)
@@ -367,7 +367,7 @@ def test_from_a_thread_the_cancel_is_handed_to_the_turns_loop(store) -> None:
 
         task = asyncio.run_coroutine_threadsafe(_make_task(turn()), loop).result(5)
         active_turns.register_turn(thread, task)
-        ended = chat_went_away(thread, reason="space_erased", title="")
+        ended = _chat_went_away(thread, reason="space_erased", title="")
         assert ended.cancelled and ended.recorded
         deadline = time.monotonic() + 5
         while not task.done() and time.monotonic() < deadline:
@@ -443,7 +443,7 @@ def test_the_dashboards_clear_all_ends_every_turn(store, web) -> None:
         _ended_cleanly(chat, "chat_cleared")
 
 
-def test_the_stores_limit_ends_the_turn_of_the_chat_it_removes(tmp_path) -> None:
+def test_a_turn_and_its_approval_survive_eviction(tmp_path) -> None:
     before = session_manager.peek_session_manager()
     small = SessionManager(max_sessions=1, db_path=str(tmp_path / "small.db"))
     session_manager.set_session_manager(small)
@@ -451,10 +451,23 @@ def test_the_stores_limit_ends_the_turn_of_the_chat_it_removes(tmp_path) -> None
     try:
         chat = _waiting_chat(small)
         with as_owner():
+            turn = small.get(chat.session_id)
             small.update_from_dict(f"s-{uuid4().hex[:8]}", {"messages": [{"role": "user", "content": "x"}],
                                                             "thread_id": f"t-{uuid4().hex[:8]}"})
-        assert small.held(chat.session_id) is None
-        _ended_cleanly(chat, "chat_store_full")
+            assert turn not in small._sessions.values()
+            turn.add_message("assistant", "in progress")
+            assert small.rename(chat.session_id, "renamed") is turn
+            small.put(turn)
+            small.get_or_create("another")
+            assert small.get_by_thread_id(chat.thread_id) is turn and turn.title == "renamed"
+            assert small.held(chat.session_id) == turn and turn.messages[-1]["content"] == "in progress"
+            assert chat.thread_id in reply_sink.open_turns_snapshot()
+            hitl_gates.claim_gate(chat.gate_id, "approve", "owner")
+            assert hitl_gates.gate_for(chat.gate_id).decision == "approve"
+            small.get_or_create("next")
+            small.delete(chat.session_id)
+            small.put(turn)
+            assert small.get(chat.session_id) is small.held(chat.session_id) is None
     finally:
         _clean()
         session_manager.set_session_manager(before)
@@ -796,8 +809,6 @@ def test_control_two_ends_without_the_end_lock_both_report(store, monkeypatch, c
 
 # ── the class gate ───────────────────────────────────────────────────────
 
-#: What ends a chat's runs (kazma_ui/chat_runs_end.py, and the chat store's
-#: own way to it).
 ENDERS = frozenset({"end_chat_runs", "chat_went_away", "end_space_runs", "end_every_chat_run",
                     "_chat_went_away"})
 #: Chat-store methods whose caller names the chat that goes (checked at the
@@ -1011,9 +1022,6 @@ def store_methods_that_end_nothing(source: str) -> list[str]:
                 and isinstance(sub.func, ast.Attribute) and isinstance(sub.func.value, ast.Name)
                 and sub.func.value.id == "self"}
 
-    # The store's own ways to an ender, closed over its methods: what the
-    # eviction queues is ended by _end_evicted, which _locked runs once the
-    # store's lock is released (the review of 974f2ae85, N1).
     store_enders = {name for name, node in methods.items()
                     if any(isinstance(sub, ast.Call) and _called_name(sub) in ENDERS for sub in _own_nodes(node))}
     while True:
@@ -1077,11 +1085,6 @@ def test_the_gate_sees_every_way_in_the_source() -> None:
     assert any(m == "kazma-gateway/kazma_gateway/agent_handler/graph.py" for m, _q in removing)
     assert any(m == "kazma-ui/kazma_ui/routes_direct/misc.py" for m, _q in removing)
     assert ("kazma-core/kazma_core/spaces/space_data.py", "erase_space") in removing
-    tree = ast.parse(sources[STORE_MODULE])
-    manager = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "SessionManager")
-    ends_itself = {n.name for n in manager.body if isinstance(n, ast.FunctionDef)
-                   and any(isinstance(s, ast.Call) and _called_name(s) in ENDERS for s in _own_nodes(n))}
-    assert "_end_evicted" in ends_itself
 
 
 def test_every_declaration_is_still_needed() -> None:
@@ -1160,13 +1163,8 @@ def test_control_a_store_method_that_deletes_and_ends_nothing_is_caught() -> Non
         "    def clear(self) -> None:", 1)
     assert planted != source
     assert store_methods_that_end_nothing(planted) == ["SessionManager.forget_old"]
-    # And the eviction without its ender, as it was: every save that can
-    # evict a chat removes one (a private method's removal is its callers').
-    old = source.replace('self._chat_went_away(held, session_id, "chat_store_full")', "pass", 1)
-    assert old != source
-    assert store_methods_that_end_nothing(old) == [
-        "SessionManager.add_usage", "SessionManager.get_or_create", "SessionManager.put",
-        "SessionManager.transact", "SessionManager.update_from_dict"]
+    old = source.replace("tenant_keys =", 'self._conn.execute("DELETE FROM sessions")\n        tenant_keys =', 1)
+    assert "SessionManager.put" in store_methods_that_end_nothing(old)
 
 
 # ── the words ────────────────────────────────────────────────────────────

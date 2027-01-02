@@ -690,10 +690,10 @@
         shownModelDetails() {
             let rows = this.modelDetails || [];
             if (this.modelDetailsProvider) rows = rows.filter(m => m.provider === this.modelDetailsProvider);
-            const words = String(this.modelDetailsQuery || '').toLowerCase().split(/\s+/).filter(Boolean);
+            const words = window.kazmaSearchFold(this.modelDetailsQuery).split(/\s+/).filter(Boolean);
             if (words.length) {
                 rows = rows.filter(m => {
-                    const text = (String(m.ref) + ' ' + String(m.provider_label || '')).toLowerCase();
+                    const text = window.kazmaSearchFold(String(m.ref) + ' ' + String(m.provider_label || ''));
                     return words.every(w => text.includes(w));
                 });
             } else if (!this.modelDetailsShowAll && !this.modelDetailsProvider) {
@@ -1450,10 +1450,10 @@
                 if (m && typeof m === 'object') return String(m.id || m.name || m);
                 return String(m);
             }).filter(Boolean);
-            var q = String(provider._modelQuery || '').trim().toLowerCase();
+            var q = window.kazmaSearchFold(provider._modelQuery);
             if (!q) return models;
             return models.filter(function (m) {
-                return m.toLowerCase().indexOf(q) !== -1;
+                return window.kazmaSearchFold(m).indexOf(q) !== -1;
             });
         },
 

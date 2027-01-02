@@ -123,12 +123,14 @@ def _user_sources() -> frozenset[str]:
 
 
 def _candidates(conn: sqlite3.Connection, tenant: str, subject: str) -> list[sqlite3.Row]:
+    from kazma_core.memory.local_model import LOCAL_MARK, ordinary_source
+
     sources = sorted(_user_sources())
     return conn.execute(
         "SELECT id, predicate, object, valid_from, source_session, source_turn FROM beliefs "
         f"WHERE tenant_id = ? AND subject = ? AND valid_until IS NULL AND object != '' "
         f"AND extraction_method IN ({','.join('?' for _ in sources)}) "
-        "ORDER BY valid_from DESC",
+        f"AND COALESCE({LOCAL_MARK}, '')='' {ordinary_source('beliefs')} ORDER BY valid_from DESC",
         (tenant, subject, *sources),
     ).fetchall()
 

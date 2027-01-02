@@ -82,8 +82,8 @@ def test_a_chat_app_approves_only_drafts_it_showed_to_their_end(chat, monkeypatc
     sets, fits = CARDS[kind]
     calls, drafts = _calls(sets)
     card = {**asyncio.run(_card_of(monkeypatch, *calls)), "card_lang": lang, "interrupt_id": "gate-1"}
-    for app in APPS:
-        bodies, _ident, pressed = chat.card(app, card)
+    for i, app in enumerate(APPS, 1):  # an approval belongs to one chat, so each app has its own
+        bodies, _ident, pressed = chat.card(app, {**card, "interrupt_id": f"gate-{i}"})
         seen = _squeezed(HEAD.sub("", read(app, bodies)[0]))
         assert any("approve" in button for button in pressed) is (fits is not None), f"{app}: {pressed}"
         assert any("deny" in button for button in pressed), f"{app} offers no Deny"
