@@ -285,6 +285,11 @@ def _check_pair(authorize, days, en_day, ar_day, due, en, ar):
     ("remind me from 9am - 11 tomorrow", None), ("ذكرني 9 الصبح ولا 11 باجر", None),
     ("remind me to read chapter 7 tomorrow at 9am", "09:00"), ("remind me on 3/5 tomorrow at 9am", None), ("ذكرني باجر حوالي 3 أتصل بدانة", None),
     ("remind me tomorrow between 3pm and 5pm to call Dana", None), ("ذكرني باجر بين 3 م و5 م أتصل بدانة", None),
+    ("remind me tomorrow to pay 5 at noon", None), ("remind me tomorrow to pay 10.50 at midnight", None),
+    ("remind me tomorrow at 12 noon to call Dana", "12:00"), ("remind me tomorrow at lunch to call Dana", None),
+    ("remind me to pay for dinner tomorrow at 7pm", "19:00"), ("remind me tomorrow at 12pm for lunch", "12:00"),
+    ("remind me tomorrow at 8 for dinner", None), ("remind me tomorrow evening at 8 for dinner", "20:00"),
+    ("ذكرني أدفع حق الغداء باجر الساعة 1 الظهر", "13:00"), ("ذكرني باجر الساعة 6 المسا حق الغروب", "18:00"),
 ])
 def test_an_amount_is_no_clock(text, due):
     res = rt.resolve_remind(text, request_at=START, zone=ZONE)

@@ -543,8 +543,10 @@ def _fractions_in_digits(text: str) -> str:
 def _read_hour(raw: str, minute: int, marker: str | None) -> tuple[int, int] | None:
     from kazma_core.cron.timing import clock_hour
 
-    period = _PERIODS[marker.replace(".", "").split()[-1]] if marker else None
-    hour = clock_hour(int(raw), period)
+    word = marker.replace(".", "").split()[-1] if marker else ""
+    if word in ("noon", "midday", "midnight") and int(raw) != 12:
+        return None  # "pay 5 at noon" holds no clock at five.
+    hour = clock_hour(int(raw), _PERIODS.get(word))
     return (hour, minute) if hour is not None and 0 <= minute <= 59 else None
 
 
@@ -1458,12 +1460,13 @@ def _times_said(text: str, request_at: datetime, zone: tzinfo | None, matched: b
 _FILLER = frozenset("on for in the please exactly sharp around في عند حق خلال لو سمحت بالضبط من حوالي".split())
 _TIME_HINTS = set(_PERIODS) | set(_HOURS) | {
     "at", "or", "او", "between", "بين", "الساعه", "half", "quarter", "ونص", "وربع", "نصف", "نص", "منتصف",
-    "lunch", "breakfast", "dinner", "sunset", "sunrise", "dawn", "dusk", "tonight",
-    "الغدا", "الغداء", "الغروب", "الشروق", "الليله", "الضحي", "ظهر", "عصر", "ليل",
+    "tonight", "الليله", "الضحي", "ظهر", "عصر", "ليل",
 }
+#: They say nothing more once the hour and its half of the day are said: "pay for dinner tomorrow at 7pm".
+_EVENT_TIMES = frozenset("lunch breakfast dinner sunset sunrise dawn dusk الغدا الغداء الغروب الشروق".split())
 
 
-def _unread(side: str, timing_only: bool, *, before: bool) -> bool:
+def _unread(side: str, timing_only: bool, *, before: bool, said: bool) -> bool:
     """A tool argument contains only time words. The person's sentence also has an errand."""
     if not timing_only and not before and (_RE_N_UNITS_EN.match(side.lstrip()) or _RE_AR_UNIT.match(side.lstrip())):
         return False  # Another duration belongs to the errand, e.g. "2 hours before the flight".
@@ -1475,7 +1478,8 @@ def _unread(side: str, timing_only: bool, *, before: bool) -> bool:
             continue
         if word in _FILLER:
             continue
-        return timing_only or word in _TIME_HINTS or any(c.isdecimal() for c in word)
+        return (timing_only or word in _TIME_HINTS or (word in _EVENT_TIMES and not said)
+                or any(c.isdecimal() for c in word))
     return False
 
 
@@ -1504,7 +1508,9 @@ def _day_clock(words: str, expr: TimeExpression, res: RemindResolution, zone: tz
     # "Tomorrow night at 7 am" names two parts of the day.
     two = (clock and found[3] and part and part.end() <= found.start()
            and _read_hour(found[1], clock[1], part[part.lastindex]) != clock)
-    if not (beside or two or day and (_unread(left, timing_only, before=True) or _unread(right, timing_only, before=False))):
+    said = bool(clock and (found[3] or part or clock[0] > 12))  # "at 8 for dinner": which eight?
+    if not (beside or two or day and (_unread(left, timing_only, before=True, said=said)
+                                      or _unread(right, timing_only, before=False, said=said))):
         if clock is not None:
             return clock
         if not found and fire.astimezone(zone).hour in hours and not _RE_CLOCK_NAMED.search(words):
