@@ -31,6 +31,7 @@ from typing import Any
 
 import httpx
 
+from kazma_core.http_tls import trust_env
 from kazma_core.llm_stream import GenerationClock, StreamDelta, answer_deltas, tool_delta_size
 from kazma_core.reasoning_text import (
     ThinkFilter,
@@ -1407,7 +1408,7 @@ class LLMProvider:
             from kazma_core.call_bounds import bound_request
 
             self._http = httpx.AsyncClient(
-                base_url=base,
+                base_url=base, trust_env=trust_env(base),
                 headers=headers,
                 timeout=httpx.Timeout(self.config.timeout, connect=10.0),
                 verify=await _shared_ssl_context(),

@@ -62,7 +62,7 @@ from kazma_core.background import spawn_background
 from kazma_core.bounded_cancel import cancel_all_and_wait, wait_then_cancel
 from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import described_error, redact_secrets
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import shared_ssl_context, trust_env
 from kazma_core.mcp.command_key import CommandKeyRequired, checked_command
 from kazma_core.mcp.child_env import MCP_CHILD_ENV_ALLOWLIST, mcp_child_env
 from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values
@@ -112,6 +112,14 @@ class _MCPClient(httpx.AsyncClient):
 #: guarantees the process goes away.
 _TERMINATE_GRACE_SECONDS = 2.0
 _LOST_CONNECTION = (httpx.NetworkError, httpx.RemoteProtocolError)
+#: No connection was made, so the server got nothing.
+_NOT_REACHED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+def _time_limits(seconds: float) -> httpx.Timeout:
+    """A connection that can't be made ends before the whole call does: then it is known that nothing was sent."""
+    return httpx.Timeout(seconds, connect=seconds * 0.9, pool=seconds * 0.9)
+
 
 _active_mcp_manager: AsyncMCPManager | None = None
 
@@ -1856,7 +1864,13 @@ class AsyncMCPManager:
         try:
             params: dict[str, Any] = {"name": raw_tool_name, "arguments": arguments if arguments is not None else {}}
 
-            result = await self._send(handle, "tools/call", params)
+            try:
+                result = await self._send(handle, "tools/call", params)
+            except (MCPBridgeError, httpx.HTTPError) as exc:
+                if not any(isinstance(e, _NOT_REACHED) for e in (exc, exc.__cause__)):
+                    raise
+                logger.warning("[MCP] '%s' can't be reached: %s", server_name, await self._failure(handle, exc))
+                raise _NotSent("it can't be reached") from None
 
             duration_ms = (time.monotonic() - start) * 1000
 
@@ -2266,9 +2280,9 @@ class AsyncMCPManager:
             headers[auth["name"]] = auth["value"]
 
         http = _MCPClient(
-            base_url=url,
+            base_url=url, trust_env=trust_env(url),
             headers=headers,
-            timeout=timeout,
+            timeout=_time_limits(timeout),
             verify=shared_ssl_context(),
         )
 
@@ -2609,9 +2623,9 @@ class AsyncMCPManager:
                 logger.debug("[MCP] OAuth token lookup skipped for '%s' (%s)", name, type(exc).__name__)
 
         http = _MCPClient(
-            base_url=url,
+            base_url=url, trust_env=trust_env(url),
             headers=headers,
-            timeout=timeout,
+            timeout=_time_limits(timeout),
             verify=shared_ssl_context(),
         )
 

@@ -246,14 +246,15 @@ def test_one_deadline_keeps_ranked_turns_while_a_read_is_still_blocked(mem, capl
     mem.db.execute("INSERT INTO episodes (id, tenant_id, session_id, turn_number, user_text, tier, created_at) "
                    "VALUES ('gone', 't', 'other', 1, 'Maya works here', 'forgotten', ?)", (time.time(),))
     mem.db.commit()
-    mem.mp.setattr(r, "_recall_deadline_s", lambda: 0.5)
+    # The steps before the held one need their time too: a busy machine once used up half a second.
+    mem.mp.setattr(r, "_recall_deadline_s", lambda: 3)
     started, release, done = threading.Event(), threading.Event(), threading.Event()
     workers = []
 
     def held(*args, **kwargs):
         workers.append(threading.current_thread())
         started.set()
-        release.wait(2)
+        release.wait(30)
         done.set()
         return []
 

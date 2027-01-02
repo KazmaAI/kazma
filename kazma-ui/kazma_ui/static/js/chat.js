@@ -8526,9 +8526,20 @@
     var seq = ++st.seq;
     _paintMemoryChoice();
     var err = null;
-    try {
-      var r = await window.kazmaSave('/api/memory/v2/chats/' + encodeURIComponent(sid) + '/memory',
+    var save = function() {
+      return window.kazmaSave('/api/memory/v2/chats/' + encodeURIComponent(sid) + '/memory',
         { method: 'PUT', body: { remember: remember } });
+    };
+    try {
+      var r = await save().catch(async function(e) {
+        if (!e || !e.body || e.body.code !== 'not_found') throw e;
+        // An empty chat is tidied away after a while, its page still open:
+        // register it again, as its first message would. A deleted one is refused.
+        try {
+          await window.kazmaSave('/api/chat/sessions', { method: 'POST', body: { session_id: sid } });
+        } catch (_) { throw e; }
+        return save();
+      });
       if (!r || !r.ok) err = new Error((r && r.error) || 'failed');
     } catch (e) {
       err = e || new Error('failed');

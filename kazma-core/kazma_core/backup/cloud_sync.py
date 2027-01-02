@@ -46,7 +46,7 @@ from typing import Any, Protocol
 from urllib.parse import quote, unquote
 
 import httpx
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import server_client, shared_ssl_context
 from kazma_core.security.url_credentials import display_address
 
 logger = logging.getLogger(__name__)
@@ -935,7 +935,7 @@ class WebDAVSync:
         host = display_address(url).partition("://")[2]
         display = f"webdav:{host}/{self._ROOT_FOLDER}/{remote_name}"
         size = await asyncio.to_thread(lambda: local.stat().st_size)
-        async with httpx.AsyncClient(timeout=300, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
+        async with server_client(url, timeout=300, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
             # MKCOL the root folder — idempotent (405/409 = already exists)
             await client.request("MKCOL", f"{url}/{self._ROOT_FOLDER}", auth=auth)
             # Streamed, a chunk at a time read off the loop (audit 2026-10-26
@@ -959,7 +959,7 @@ class WebDAVSync:
         auth = (username, password) if username else None
         folder = f"{url}/{self._ROOT_FOLDER}/"
         try:
-            async with httpx.AsyncClient(timeout=30, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
+            async with server_client(url, timeout=30, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
                 resp = await client.request("PROPFIND", folder, auth=auth, headers={"Depth": "1"})
         except PROVIDER_ERRORS as exc:  # the answer carries it
             return {"ok": False, "error": str(exc)[:300]}
@@ -980,7 +980,7 @@ class WebDAVSync:
             return {"ok": False, "error": "WebDAV address not usable" if url is None else "WebDAV URL not configured"}
         auth = (username, password) if username else None
         try:
-            async with httpx.AsyncClient(timeout=60, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
+            async with server_client(url, timeout=60, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
                 resp = await client.delete(f"{url}/{self._ROOT_FOLDER}/{quote(name)}", auth=auth)
         except PROVIDER_ERRORS as exc:  # the answer carries it
             return {"ok": False, "error": str(exc)[:300]}
@@ -994,7 +994,7 @@ class WebDAVSync:
             return {"ok": False, "error": "WebDAV address not usable" if url is None else "WebDAV URL not configured"}
         auth = (username, password) if username else None
         try:
-            async with httpx.AsyncClient(timeout=10, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
+            async with server_client(url, timeout=10, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
                 resp = await client.request(
                     "PROPFIND", url, auth=auth, headers={"Depth": "0"}
                 )
@@ -1462,7 +1462,7 @@ class S3Sync:
         url = self._build_url(config, key)
         display = f"s3:{config['bucket']}/{key}"
         size = await asyncio.to_thread(lambda: local.stat().st_size)
-        async with httpx.AsyncClient(timeout=300, verify=shared_ssl_context()) as client:
+        async with server_client(url, timeout=300) as client:
             if size <= _S3_SINGLE_PUT_MAX:
                 base_headers = {"content-type": "application/octet-stream"}
                 payload = await asyncio.to_thread(local.read_bytes)
@@ -1574,7 +1574,7 @@ class S3Sync:
         url = self._build_url(config, key)
         try:
             signed = self._sign_request("HEAD", url, {}, None, config)
-            async with httpx.AsyncClient(timeout=30, verify=shared_ssl_context()) as client:
+            async with server_client(url, timeout=30) as client:
                 resp = await client.head(url, headers=signed)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)[:200]}
@@ -1597,7 +1597,7 @@ class S3Sync:
         names: list[str] = []
         token = ""
         try:
-            async with httpx.AsyncClient(timeout=30, verify=shared_ssl_context()) as client:
+            async with server_client(base, timeout=30) as client:
                 for _ in range(_LIST_MAX_PAGES):
                     url = base + (f"&continuation-token={quote(token, safe='')}" if token else "")
                     signed = await asyncio.to_thread(self._sign_request, "GET", url, {}, None, config)
@@ -1624,7 +1624,7 @@ class S3Sync:
         url = self._build_url(config, f"{self._ROOT_FOLDER}/{name}")
         try:
             signed = await asyncio.to_thread(self._sign_request, "DELETE", url, {}, None, config)
-            async with httpx.AsyncClient(timeout=30, verify=shared_ssl_context()) as client:
+            async with server_client(url, timeout=30) as client:
                 resp = await client.delete(url, headers=signed)
         except PROVIDER_ERRORS as exc:  # the answer carries it
             return {"ok": False, "error": str(exc)[:300]}
@@ -1640,7 +1640,7 @@ class S3Sync:
         url = self._build_url(config, "")
         try:
             signed = self._sign_request("HEAD", url, {}, None, config)
-            async with httpx.AsyncClient(timeout=10, verify=shared_ssl_context()) as client:
+            async with server_client(url, timeout=10) as client:
                 resp = await client.head(url, headers=signed)
                 if resp.status_code in (200, 403):
                     # 403 means the bucket exists but access is restricted — still connected

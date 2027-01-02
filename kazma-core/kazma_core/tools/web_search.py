@@ -110,19 +110,10 @@ def _searxng_candidate_bases() -> list[str]:
 
 def _is_loopback_base(base: str) -> bool:
     """True for local SearXNG — must not hairpin through residential proxy."""
-    import ipaddress
-    from urllib.parse import urlsplit
+    from kazma_core.http_tls import trust_env
+    from kazma_core.url_utils import dialled
 
-    try:
-        host = (urlsplit(base).hostname or '').lower().rstrip('.')
-    except ValueError:
-        return False
-    if host in {'localhost', 'host.docker.internal', 'searxng', '0.0.0.0'}:
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return not trust_env(base) or dialled(base)[0] in {"host.docker.internal", "searxng"}
 
 
 def _note_rank(note: str) -> int:

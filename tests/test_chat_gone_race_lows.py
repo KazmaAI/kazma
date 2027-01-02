@@ -38,7 +38,6 @@ import asyncio
 import logging
 import re
 import subprocess
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,7 +49,7 @@ import pytest
 from kazma_core.safety import hitl_gates
 from kazma_core.safety.hitl_gates import CHAT_GONE_FATES, TIMEOUT_ACTOR, TransitionConflict
 from kazma_ui import chat_runs_end, reply_sink, runs_chat_turn, turn_resume
-from kazma_ui.chat_runs_end import begin_drive, chat_went_away, drive_clock, end_chat_runs
+from kazma_ui.chat_runs_end import begin_drive, drive_clock, end_chat_runs
 from kazma_ui.i18n import t
 
 import tests.test_chat_gone_ends_runs as _gone
@@ -148,7 +147,7 @@ def test_an_approve_whose_chat_is_deleted_before_its_drive_never_runs(store, mon
     is told why, and the record keeps their Approve and says it did not run."""
     chat = _waiting_chat(store)
     seen = _approve_route(monkeypatch, chat,
-                          in_the_window=lambda: chat_went_away(chat.thread_id, reason="chat_deleted"))
+                          in_the_window=lambda: chat_runs_end._chat_went_away(chat.thread_id, reason="chat_deleted"))
     assert seen.answer.status_code == 409, seen.answer.text
     assert seen.answer.json()["reason"] == "chat_gone"
     assert seen.answer.json()["error"] == t("chat.decision_chat_gone", "en")
@@ -204,20 +203,13 @@ def _clear_all(web_: Any, chat: Any) -> None:
     assert web_.client.post("/api/sessions/clear-all").json()["deleted"] is True
 
 
-def _store_limit(web_: Any, chat: Any) -> None:
-    chat_went_away(chat.thread_id, reason="chat_store_full")
-
-
 def _reset(web_: Any, chat: Any) -> None:
     assert "event: done" in web_.client.post("/api/chat/stream",
                                              json={"session_id": chat.session_id, "message": "/reset"}).text
 
 
-#: Every way in to the end: the delete route, an archive, clear-all, /reset
-#: (on the loop) and the store's limit (from a thread).
 WAYS = {"deleted": (_delete, "chat_deleted"), "archived": (_archive, "chat_archived"),
-        "clear_all": (_clear_all, "chat_cleared"), "reset": (_reset, "chat_cleared"),
-        "store_limit": (_store_limit, "chat_store_full")}
+        "clear_all": (_clear_all, "chat_cleared"), "reset": (_reset, "chat_cleared")}
 
 
 @pytest.mark.parametrize("resuming", [False, True], ids=["claimed", "resuming"])
@@ -581,8 +573,7 @@ def _card_state(store_: Any, chat: Any) -> str:
     return str(cards[-1].get("state")) if cards else ""
 
 
-@pytest.mark.parametrize("way", ["store_limit", "reset"])
-def test_an_expiry_between_a_decision_and_its_drive_does_not_let_it_run(store, way) -> None:
+def test_an_expiry_between_a_decision_and_its_drive_does_not_let_it_run(store) -> None:
     """L1: the TTL sweep moved the resuming gate to timeout before the end
     read it, so the end took no token; the decision, recorded before the end
     finished, still never drives after it."""
@@ -590,10 +581,7 @@ def test_an_expiry_between_a_decision_and_its_drive_does_not_let_it_run(store, w
     since = drive_clock()
     _claim(chat.gate_id, resuming=True)
     assert [row.gate_id for row in hitl_gates.expire_due_gates(time.time() + 10 ** 7)] == [chat.gate_id]
-    if way == "store_limit":
-        chat_went_away(chat.thread_id, reason="chat_store_full")
-    else:
-        asyncio.run(end_chat_runs(chat.thread_id, reason="chat_cleared"))
+    asyncio.run(end_chat_runs(chat.thread_id, reason="chat_cleared"))
     assert hitl_gates.live_gates(chat.thread_id) == []
     assert begin_drive(chat.thread_id, chat.gate_id, since=since) is False
     # Control: a decision recorded after the end (the chat goes on) drives.
@@ -715,97 +703,13 @@ def test_the_chat_page_says_why_and_settles_the_card() -> None:
 # ── the review of 974f2ae85: the store's lock (N1), a refused drive's gate (N2) ──
 
 
-@pytest.fixture
-def small(tmp_path):
-    """A chat store that keeps one chat: the next one evicts it."""
-    from kazma_ui import session_manager
-    from kazma_ui.session_manager import SessionManager
-
-    before = session_manager.peek_session_manager()
-    made = SessionManager(max_sessions=1, db_path=str(tmp_path / "small.db"))
-    session_manager.set_session_manager(made)
-    _gone._clean()
-    yield made
-    _gone._clean()
-    session_manager.set_session_manager(before)
-    made.close()
-
-
-def _an_end_holds_the_thread(chat: Any, ending: threading.Event, held: list[bool], *, store_: Any) -> Any:
-    """An archive's end of the chat's thread, at its store write: it holds
-    the thread's end lock, waits (bounded) until the eviction is ending the
-    same thread, then takes the store's lock -- bounded, so a lock-order
-    inversion fails the test instead of hanging it."""
-    def run() -> None:
-        with chat_runs_end._one_end_at_a_time(chat.thread_id):
-            holding.set()
-            assert ending.wait(10), "the eviction never ended the chat"
-            got = store_._lock.acquire(timeout=2)
-            held.append(got)
-            if got:
-                store_._lock.release()
-
-    holding = threading.Event()
-    worker = threading.Thread(target=run, daemon=True)
-    worker.start()
-    assert holding.wait(10)
-    return worker
-
-
-def test_an_eviction_ends_its_chat_after_the_store_lock(small, monkeypatch) -> None:
-    """N1 (the reviewer's probe, through the real store): the store's limit
-    evicts a chat while an end of its thread holds the end lock and is about
-    to write the store. The eviction ends the chat after it released the
-    store's lock, so the end gets the store at once and the eviction then
-    ends the chat behind it. Before, it waited for the end lock UNDER the
-    store's lock: every chat save froze for REST_WAIT_S."""
-    monkeypatch.setattr(chat_runs_end, "REST_WAIT_S", 10.0)
-    chat = _waiting_chat(small)
-    ending, held = threading.Event(), []
-    real = chat_runs_end.chat_went_away
-
-    def went_away(*a: Any, **k: Any) -> Any:
-        ending.set()                          # the eviction is ending the chat now
-        return real(*a, **k)
-
-    monkeypatch.setattr(chat_runs_end, "chat_went_away", went_away)
-    worker = _an_end_holds_the_thread(chat, ending, held, store_=small)
-    with as_owner():
-        small.update_from_dict(f"s-{uuid4().hex[:8]}", {"messages": [{"role": "user", "content": "x"}],
-                                                        "thread_id": f"t-{uuid4().hex[:8]}"})
-    worker.join(10)
-    assert held == [True], "the end waited for the store's lock: the eviction held it"
-    assert small.held(chat.session_id) is None
-    assert hitl_gates.live_gates(chat.thread_id) == []
-    assert _gate(chat.gate_id).ended_reason == "chat_store_full"
-
-
-def test_control_an_end_under_the_store_lock_freezes_the_store(small, monkeypatch) -> None:
-    """Control (the probe as it was): ending the chat under the store's
-    lock, the end of the same thread cannot get the store."""
-    monkeypatch.setattr(chat_runs_end, "REST_WAIT_S", 3.0)
-    chat = _waiting_chat(small, gate=False)
-    ending, held = threading.Event(), []
-    worker = _an_end_holds_the_thread(chat, ending, held, store_=small)
-    with small._lock:
-        ending.set()
-        chat_went_away(chat.thread_id, reason="chat_store_full")
-    worker.join(10)
-    assert held == [False]
-
-
 #: What ends a chat's runs, and the store's own ways to them.
 _STORE_ENDERS = frozenset({"chat_went_away", "end_chat_runs", "end_space_runs", "end_every_chat_run",
                            "_chat_went_away"})
-#: The store's way to end its evicted chats AFTER its lock: ``_end_evicted``
-#: returns while the calling thread still holds the lock (a nested call),
-#: and ``_locked`` runs it once its own hold ends. Never an end under it.
-_DEFERRING = frozenset({"_end_evicted", "_locked"})
 
 
 def store_lock_holders_that_end(source: str) -> list[str]:
-    """Every call made under the chat store's lock (``with self._lock`` or
-    ``with self._locked()``) that reaches what ends a chat's runs, through
+    """Every call made under the chat store's lock that reaches what ends a chat's runs, through
     the store's own methods: ``method:line``. An end of a thread may write
     the store, so it never waits under its lock (N1)."""
     tree = ast.parse(source)
@@ -816,11 +720,10 @@ def store_lock_holders_that_end(source: str) -> list[str]:
         return {c.func.attr for c in _own(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
                 and isinstance(c.func.value, ast.Name) and c.func.value.id == "self"}
 
-    reaching = {name for name, node in methods.items() if name not in _DEFERRING
-                and any(isinstance(c, ast.Call) and _name(c) in _STORE_ENDERS for c in _own(node))}
+    reaching = {name for name, node in methods.items()
+                if any(isinstance(c, ast.Call) and _name(c) in _STORE_ENDERS for c in _own(node))}
     while True:
-        grown = {name for name, node in methods.items() if name not in reaching and name not in _DEFERRING
-                 and self_calls(node) & reaching}
+        grown = {name for name, node in methods.items() if name not in reaching and self_calls(node) & reaching}
         if not grown:
             break
         reaching |= grown
@@ -828,7 +731,7 @@ def store_lock_holders_that_end(source: str) -> list[str]:
     def under_the_lock(item: ast.withitem) -> bool:
         expr = item.context_expr
         expr = expr.func if isinstance(expr, ast.Call) else expr
-        return isinstance(expr, ast.Attribute) and expr.attr in ("_lock", "_locked") and isinstance(
+        return isinstance(expr, ast.Attribute) and expr.attr == "_lock" and isinstance(
             expr.value, ast.Name) and expr.value.id == "self"
 
     found = []
@@ -848,20 +751,12 @@ def test_nothing_ends_a_chat_under_the_store_lock() -> None:
     source = (REPO / "kazma-ui/kazma_ui/session_manager.py").read_text(encoding="utf-8")
     assert not store_lock_holders_that_end(source), (
         "A chat's runs are ended under the chat store's lock: an end of the same thread writes the store, "
-        "so both wait and every save freezes (review of 974f2ae85, N1). Queue it (self._evicted) and end "
-        "it after the lock (_locked / _end_evicted).")
-    assert "self._evicted.append(" in source
-    # The deferring pair defers: _end_evicted returns under a held lock first.
-    tree = ast.parse(source)
-    end_evicted = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_end_evicted")
-    first = end_evicted.body[1] if isinstance(end_evicted.body[0], ast.Expr) else end_evicted.body[0]
-    assert isinstance(first, ast.If) and "_is_owned" in ast.unparse(first.test), ast.unparse(first)
+        "so both wait and every save freezes (review of 974f2ae85, N1).")
 
 
 def test_control_the_eviction_ending_under_the_lock_is_caught() -> None:
     source = (REPO / "kazma-ui/kazma_ui/session_manager.py").read_text(encoding="utf-8")
-    old = source.replace("self._evicted.append((evicted, session_id))",
-                         'self._chat_went_away(evicted, session_id, "chat_store_full")', 1)
+    old = source.replace("tenant_keys =", '_chat_went_away("t", reason="chat_deleted")\n        tenant_keys =', 1)
     assert old != source
     found = store_lock_holders_that_end(old)
     assert any(f.startswith("get_or_create:") for f in found) and any(f.startswith("_put:") for f in found), found

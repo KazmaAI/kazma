@@ -796,10 +796,10 @@ def _approved_forget(tc: Any, approval: Any) -> Any:
 # and it decides every call its card showed.
 
 
-def _card_answer(asked: int) -> dict[str, Any] | None:
+def _card_answer(asked: int, *, field: str = "approved") -> dict[str, Any] | None:
     """The answer a person gave to this step's approval card, when the step
     runs again to carry it out; None on a first run, outside a graph run, or
-    when what waits is not a security card's answer (a semantic choice).
+    when the answer does not carry *field* (security by default).
 
     Read without taking it: the ``interrupt()`` below takes it. *asked* is
     how many interrupts this run of the step has made before (the semantic
@@ -825,7 +825,7 @@ def _card_answer(asked: int) -> dict[str, Any] | None:
     else:
         peek = getattr(pad, "get_null_resume", None)
         value = peek(False) if callable(peek) else None
-    return value if isinstance(value, dict) and "approved" in value else None
+    return value if isinstance(value, dict) and field in value else None
 
 
 def _calls_answered(answer: dict[str, Any] | None) -> set[str] | None:

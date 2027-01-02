@@ -242,7 +242,7 @@ class OtlpHttpExporter:
         try:
             from kazma_core.http_pool import get_http_client
 
-            client = get_http_client()
+            client = get_http_client(self._endpoint)
             resp = await client.post(
                 f"{self._endpoint}/v1/traces",
                 json=self._to_otlp(batch),
