@@ -2146,6 +2146,7 @@ class SettingsRouterBuilder:
             request: Request,
             dry_run: bool = Query(False),
             sections: str = Query(""),
+            yes: list[str] | None = Query(None),
             expect: str = Query(""),
         ) -> Any:
             """Preview (``dry_run=true``) or apply a restore of the settings
@@ -2156,7 +2157,8 @@ class SettingsRouterBuilder:
             where its reference opens in this vault; Kazma's own state and
             credentials are never written; nothing is deleted. ``expect`` is
             the preview's ``digest``: a plan that changed since is refused with
-            409 and nothing is written."""
+            409 and nothing is written. For waiting settings repeat ``yes``
+            for the selected names and pass ``waiting_digest`` as ``expect``."""
             text = await _read_backup_body(request)
             if is_volatile_store(config_store):
                 raise HTTPException(status_code=503, detail=_VOLATILE_SETTINGS)
@@ -2164,7 +2166,7 @@ class SettingsRouterBuilder:
             try:
                 result = await asyncio.to_thread(
                     _get_sm().restore_backup, text,
-                    dry_run=dry_run, sections=wanted, expect=expect,
+                    dry_run=dry_run, sections=wanted, expect=expect, yes=yes,
                 )
             except NotABackup as exc:
                 raise HTTPException(status_code=400, detail=validation_error(exc)) from None

@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from kazma_core import settings_restore as sr
+from tests._restore_all import restore
 from kazma_core.config_store import ConfigStore
 from kazma_core.settings_manager import SettingsManager
 
@@ -73,7 +74,7 @@ def _seed(cs: ConfigStore) -> None:
 
 
 def _restore(cs, text, **kw):
-    return sr.restore(text, cs, vault_has=opens, **kw)
+    return restore(text, cs, vault_has=opens, **kw)
 
 
 def _rows(cs: ConfigStore) -> dict:
@@ -321,7 +322,8 @@ def test_a_plan_that_changed_since_the_preview_writes_nothing(store) -> None:
     with pytest.raises(sr.PlanChanged) as caught:
         _restore(store, backup, expect=digest)
     assert _rows(store) == before
-    assert set(caught.value.summary["changed"]) == {"agent.language", "memory.v2.working_ttl_hours"}
+    assert caught.value.summary["changed"] == ["agent.language"]
+    assert [one["key"] for one in caught.value.summary["waiting"]] == ["memory.v2.working_ttl_hours"]
 
 
 def test_a_restore_deletes_nothing(store) -> None:
@@ -494,7 +496,8 @@ def test_concurrent_edit_wins_over_restore_and_undo_delete(store, monkeypatch, u
         if undoing:
             sr.undo(store, expect=sr.undo(store, dry_run=True)["plan"]["digest"])
         else:
-            _restore(store, backup, expect=_restore(store, backup, dry_run=True)["plan"]["digest"])
+            digest = _restore(store, backup, dry_run=True)["plan"]["waiting_digest"]
+            sr.restore(backup, store, yes=[key], expect=digest, vault_has=opens)
     assert _rows(store) == {**before, key: 9}
 
 

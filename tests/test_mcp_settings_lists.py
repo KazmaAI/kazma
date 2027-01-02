@@ -104,7 +104,11 @@ def _apply(client, rows):
     data = {settings_restore.BACKUP_MARKER: 1, "settings": {**rows, "agent.language": "ar"}}
     preview = client.post(RESTORE + "?dry_run=true", json=data)
     assert preview.status_code == 200 and TOKEN not in preview.text
-    return client.post(RESTORE, params={"expect": preview.json()["plan"]["digest"]}, json=data)
+    plan = preview.json()["plan"]
+    done = client.post(RESTORE, params={"expect": plan["digest"]}, json=data)
+    assert done.status_code == 200, done.text
+    waiting = {"expect": plan["waiting_digest"], "yes": [one["key"] for one in plan["waiting"]]}
+    return client.post(RESTORE, params=waiting, json=data) if waiting["yes"] else done
 
 
 def test_restore_replaces_only_readable_input_and_undo_keeps_it(store, client, monkeypatch, caplog):
@@ -114,7 +118,7 @@ def test_restore_replaces_only_readable_input_and_undo_keeps_it(store, client, m
     monkeypatch.setattr(oauth, "clear_oauth", clear)
     rows = {KEY: json.dumps([{"name": "notes"}]), REMOVED: ["old"]}
     done = _apply(client, rows)
-    assert done.status_code == 200 and done.json()["restored"] == 3
+    assert done.status_code == 200 and done.json()["restored"] == 2
     clear.assert_not_called()
     assert TOKEN not in done.text + caplog.text + repr(store.get_all())
     undo = client.get(RESTORE + "/undo").json()["plan"]
@@ -136,7 +140,7 @@ def test_omitted_list_leaves_the_other_list_restorable(store, client, monkeypatc
     clear = Mock(return_value=True)
     monkeypatch.setattr(oauth, "clear_oauth", clear)
     done = _apply(client, {"mcp.removed_servers": ["old"]})
-    assert done.status_code == 200 and done.json()["restored"] == 2
+    assert done.status_code == 200 and done.json()["restored"] == 1
     assert store._stored_row(KEY)[0] == CUT
     assert store.get("mcp.removed_servers") == ["old"]
     clear.assert_not_called()
@@ -200,7 +204,7 @@ def test_restore_refusal_names_the_list_before_writing(store, client, monkeypatc
     response = _apply(client, {KEY: [{"name": "notes"}]})
     assert response.status_code == 400 and TOKEN not in response.text
     assert word in response.json()["detail"] and "MCP" in response.json()["detail"]
-    assert not store.get_all()
+    assert "mcp" not in store.get_all() and store.get("agent.language") == "ar"
 
 
 def test_sign_ins_follow_the_merged_files(store, monkeypatch, caplog):
