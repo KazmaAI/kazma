@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -211,6 +212,26 @@ async def test_a_provably_unsent_post_is_retried_bounded(x_env, monkeypatch):
     assert states[:2] == ["deferred", "deferred"]  # retried a minute later
     assert states[2] == "failed_permanent"  # bounded: three attempts in all
     assert _stored(store, ident)["outcome"] == "not_sent"
+
+
+@pytest.mark.parametrize("switch", ["KAZMA_X_POST", "KAZMA_X_SCHEDULE", ""])
+async def test_old_unpublished_posts_leave_whatever_is_switched_off(x_env, monkeypatch, switch):
+    from kazma_core.x_api import notifications
+
+    service, store = x_env
+    old, recent, live = (service.schedule(text=text, fire_at=time.time() + 3600)[1]
+                         for text in ("قديم", "Cancelled last week", "Still booked"))
+    for row, days in ((old, 91), (recent, 7)):
+        assert service.cancel_schedule(row["id"])
+        with store._connection(transaction=True) as conn:  # noqa: SLF001 — age the cancelled row
+            conn.execute("UPDATE x_operations SET updated_at = ? WHERE id = ?",
+                         (time.time() - days * 86400, row["operation_id"]))
+    monkeypatch.setattr(service, "_last_retention", 0.0)
+    monkeypatch.setattr(notifications, "drain_notifications", AsyncMock())
+    if switch:
+        monkeypatch.setenv(switch, "0")
+    await service.fire_due_operations()
+    assert [_stored(store, row["operation_id"]) is None for row in (old, recent, live)] == [True, False, False]
 
 
 def test_retention_prunes_finished_operations_by_age(x_env):
