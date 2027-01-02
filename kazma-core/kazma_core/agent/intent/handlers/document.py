@@ -192,8 +192,7 @@ async def run_document(decision: TurnDecision, state: dict[str, Any], **ctx: Any
             return await _run_tool()
 
     # ── Step 3: WRITE markdown (via execute) ─────────────────────────
-    md_name = f"document_output_{int(time.time())}.md"
-    out = await _exec_doc_tool("file_write", {"path": md_name, "content": structured_md})
+    md_name, out = await _write_document(_exec_doc_tool, structured_md)
     if out.get("is_error") or str(out.get("content", "")).startswith("Error:"):
         return HandlerResult(ok=False, escalate=True, message=f"file_write failed: {out.get('content', '')[:200]}")
     steps_log.append(f"Wrote markdown: {md_name}")
@@ -390,12 +389,27 @@ def _basic_structure(text: str) -> str:
     return result
 
 
+async def _write_document(execute, text):
+    """Authorize each name separately. Only an exclusive-create refusal is retryable."""
+    from kazma_core.output_files import numbered
+    from kazma_core.tools.file_write import NAME_TAKEN, new_document
+
+    for path in numbered(Path(f"document_output_{int(time.time())}.md")):
+        token = new_document.set(path.name)
+        try:
+            result = await execute("file_write", {"path": path.name, "content": text})
+        finally:
+            new_document.reset(token)
+        if not (result.get("refused") and result.get("content") == NAME_TAKEN):
+            return path.name, result
+
+
 def _derive_title(content: str) -> str:
     for line in content.split("\n"):
         s = line.strip()
         if s.startswith("#"):
             return s.lstrip("#").strip()[:80]
-        if len(s) > 10:
+        if s:
             return s[:60]
     return "Generated Document"
 

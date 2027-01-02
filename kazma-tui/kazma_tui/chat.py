@@ -925,16 +925,17 @@ class ChatPanel(Vertical):
     @staticmethod
     def _export_files(sid: str, rows: list[dict], tokens: int, cost: float) -> str:
         import json
+        from kazma_core.output_files import write_output
         from kazma_core.paths import exports_dir
         from kazma_core.security.file_access import write_private
 
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        prefix = exports_dir() / f"chat_{stamp}"
         lines = ["# " + word("nav.chat") + " · " + sid, word("usage.cost", amount=f"{cost:.4f}"),
                  word("usage.billed", tokens=tokens, count=len(rows))]
         for row in rows:
             lines.extend(("", "## " + str(row.get("role") or "—"), "", str(row.get("content") or "")))
         payload = {"session_id": sid, "total_tokens": tokens, "total_cost": cost, "messages": rows}
+        prefix = write_output(exports_dir() / f"chat_{stamp}.md", companion=".json").with_suffix("")
         for ext, content in ((".md", "\n".join(lines)), (".json", json.dumps(payload, indent=2, ensure_ascii=False))):
             if not write_private(prefix.with_suffix(ext), content):
                 raise OSError("Could not confirm export permissions")

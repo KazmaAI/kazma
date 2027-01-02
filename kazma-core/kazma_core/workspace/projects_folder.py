@@ -32,9 +32,9 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import sqlite3
 import subprocess
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -140,7 +140,6 @@ PROBLEMS: dict[str, dict[str, str]] = {
     },
 }
 
-_SAFE_NAME = re.compile(r"[^\w.\-]+", re.UNICODE)
 _WINDOWS_RESERVED = frozenset(
     {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 )
@@ -354,10 +353,21 @@ def _project_dir_name(name: str) -> str | None:
     can be one: letters and digits of any language, ``.``, ``-`` and ``_``;
     every other run of characters is one ``-``; never ``.``/``..``, a name
     Windows keeps for a device, or more than 100 characters."""
-    cleaned = _SAFE_NAME.sub("-", (name or "").strip()).strip("-.")[:100].strip("-.")
-    if not cleaned or cleaned.lower().split(".")[0] in _WINDOWS_RESERVED:
-        return None
-    return cleaned
+    return output_stem(name, "", 240, project=True) or None
+
+
+def output_stem(text: str, fallback: str, limit: int = 60, *, project: bool = False) -> str:
+    """The same portable name for projects and made files, bounded in UTF-8 bytes."""
+    parts = []
+    for ch in unicodedata.normalize("NFC", text or ""):
+        mark = parts and parts[-1] != "-" and unicodedata.category(ch).startswith("M")
+        if ch.isalnum() or (project and ch in "._-") or mark:
+            parts.append(ch)
+        elif parts and parts[-1] != "-":
+            parts.append("-")
+    cleaned = "".join(parts).strip("-.")[:100].encode()[:limit].decode(errors="ignore").rstrip("-.")
+    device = unicodedata.normalize("NFKC", cleaned.split(".")[0]).lower()
+    return fallback if not cleaned or device in _WINDOWS_RESERVED else cleaned
 
 
 def new_project_dir(name: str, *, fallback: str = "") -> Path:

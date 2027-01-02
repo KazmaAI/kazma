@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from kazma_core.web_acquire import accounting
+from kazma_core.output_files import output_stem
 from kazma_core.web_acquire.crawl_jobs import call
 from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
 from kazma_core.web_acquire.research_pipeline_job import gather_owned, pipeline_job, UncertainEffect
@@ -33,8 +34,7 @@ ProgressCb = Callable[[str, str], Awaitable[None] | None]
 
 
 def _slug(topic: str) -> str:
-    s = re.sub(r"[^a-zA-Z0-9]+", "-", (topic or "topic").strip().lower()).strip("-")
-    return (s[:48] or "topic")
+    return output_stem((topic or "").lower(), "topic", 48)
 
 
 def _get_ws_root() -> Path:
