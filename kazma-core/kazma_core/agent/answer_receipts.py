@@ -183,7 +183,8 @@ def check_answer_receipts(messages: list[dict[str, Any]], state: dict[str, Any])
         if not lead:
             return messages
         if text.startswith("⚠️"):
-            text = text.removesuffix(retry_hint(prompt))
+            for words in ("go on", "تابع"):  # another member of a shared chat may use the other language
+                text = text.removesuffix(retry_hint(words))
             text += failure_words(prompt, " I couldn't finish the answer. Send **continue** to finish.",
                                   " لم أتمكن من إكمال الإجابة. أرسل «كمّل» لإتمام العمل.")
         return [*messages[:-1], {**final, "content": f"⚠️ {lead}\n\n{text.removeprefix('⚠️').strip()}"}]
