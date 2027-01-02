@@ -893,8 +893,8 @@ class _StreamProgress:
         extensions = getattr(getattr(resp, "request", None), "extensions", {})
         self.idle = (extensions.get("timeout") or {}).get("read", default)
         self.loop = asyncio.get_running_loop()
-        self.expired = False
-        self.advance()
+        # Before output, HTTP read timeouts still allow a queue to send keepalives.
+        self.deadline: float | None = None
 
     def advance(self) -> None:
         self.deadline = None if self.idle is None else self.loop.time() + float(self.idle)
@@ -911,7 +911,6 @@ class _StreamProgress:
             except TimeoutError:
                 if not timer.expired():
                     raise
-                self.expired = True
                 return  # the same end as a cut connection, including a late usage frame
             yield event
 
@@ -2540,7 +2539,7 @@ class LLMProvider:
                         yield out
                     if isinstance(tcs, list) and tcs:
                         self._accumulate_tool_delta(tool_acc, tcs)
-            if not frames and not progress.expired:
+            if not frames:
                 # Not one stream frame: the body was something else. A whole
                 # JSON answer (a server that does not stream) is the answer;
                 # anything else is named, never read as an empty answer that
@@ -2559,7 +2558,7 @@ class LLMProvider:
                     yield StreamDelta(response=response)
                     return
                 raise _unusable_answer(self, _describe_body(self._log_text(text, spaces=True)))
-            if not answered and not tool_acc and not progress.expired:
+            if not answered and not tool_acc:
                 raise _unusable_answer(
                     self, "a stream with no choices in it (no answer)"
                 )

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -110,11 +112,20 @@ def test_the_old_iterator_could_not_tell_a_cut_from_an_end():
     assert llm_provider._SSE_DONE in asyncio.run(read(new, WHOLE))
 
 
+@asynccontextmanager
+async def _timed_stream(monkeypatch, body):
+    prov = _provider(monkeypatch, "")
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, stream=body))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=60) as client:
+        monkeypatch.setattr(prov, "_get_client", AsyncMock(return_value=client))
+        # Payload construction is off-loop, outside the simulated clock.
+        monkeypatch.setattr(asyncio, "to_thread", AsyncMock(return_value={"model": "stub"}))
+        yield prov.chat_stream([])
+
+
 @pytest.mark.parametrize("word", ["answer", "الجواب"])
 @in_moved_time
 async def test_only_output_extends_the_stream_read_limit(monkeypatch, word):
-    from unittest.mock import AsyncMock
-
     class Body(httpx.AsyncByteStream):
         async def __aiter__(self):
             for delta in [{"content": word}, {"reasoning": word}, {"reasoning_content": word},
@@ -132,15 +143,34 @@ async def test_only_output_extends_the_stream_read_limit(monkeypatch, word):
                 await asyncio.sleep(20)
             yield DONE_LINE.encode()
 
-    prov = LLMProvider(LLMConfig(base_url="http://test", model="stub", api_key="k"))
-    transport = httpx.MockTransport(lambda req: httpx.Response(200, stream=Body()))
-    async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=60) as client:
-        monkeypatch.setattr(prov, "_get_client", AsyncMock(return_value=client))
-        monkeypatch.setattr(prov, "_sync_gateway_async", AsyncMock())
-        # Payload construction is off-loop, outside the simulated clock.
-        monkeypatch.setattr(asyncio, "to_thread", AsyncMock(return_value={"model": "stub"}))
+    async with _timed_stream(monkeypatch, Body()) as stream:
         with pytest.raises(LLMError) as cut:
-            async for delta in prov.chat_stream([]):
+            async for delta in stream:
                 assert delta.response is None
         assert cut.value.transient and cut.value.kind == "stream_truncated"
         assert now() == pytest.approx(6 * 40 + 60)
+
+
+@pytest.mark.parametrize("complete", [True, False])
+@in_moved_time
+async def test_comments_keep_a_queued_stream_open_until_output(monkeypatch, complete):
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield _chunk({"choices": [{"delta": {"role": "assistant"}}]}).encode()
+            for _ in range(10):
+                await asyncio.sleep(20)
+                yield b": queued\n\n"
+            yield (WHOLE if complete else CUT).encode()
+            for _ in range(10):
+                await asyncio.sleep(20)
+                yield b": still here\n\n"
+
+    async with _timed_stream(monkeypatch, Body()) as stream:
+        if complete:
+            chunks = [delta async for delta in stream]
+            assert chunks[-1].response.content == "AUDIT-2611 fault" and now() == pytest.approx(200)
+        else:
+            with pytest.raises(LLMError) as cut:
+                async for delta in stream:
+                    assert delta.response is None
+            assert cut.value.kind == "stream_truncated" and now() == pytest.approx(260)
