@@ -14,7 +14,7 @@ import pytest
 from kazma_core.background import drain_background
 from kazma_core.config_store import get_config_store
 from kazma_core.safety.protected_config import is_protected_config_key
-from kazma_core.settings_restore import backup_text, restore
+from tests._restore_all import backup_text, restore
 from kazma_core.settings_scope import INSTALL, _scope_of_key
 from kazma_core.settings_validation import SettingRejected, validate_setting
 from kazma_core.spaces import chat_links, scope

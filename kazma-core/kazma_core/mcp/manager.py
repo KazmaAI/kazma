@@ -62,7 +62,7 @@ from kazma_core.background import spawn_background
 from kazma_core.bounded_cancel import cancel_all_and_wait, wait_then_cancel
 from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import described_error, redact_secrets
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import shared_ssl_context, trust_env
 from kazma_core.mcp.command_key import CommandKeyRequired, checked_command
 from kazma_core.mcp.child_env import MCP_CHILD_ENV_ALLOWLIST, mcp_child_env
 from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values
@@ -2280,7 +2280,7 @@ class AsyncMCPManager:
             headers[auth["name"]] = auth["value"]
 
         http = _MCPClient(
-            base_url=url,
+            base_url=url, trust_env=trust_env(url),
             headers=headers,
             timeout=_time_limits(timeout),
             verify=shared_ssl_context(),
@@ -2623,7 +2623,7 @@ class AsyncMCPManager:
                 logger.debug("[MCP] OAuth token lookup skipped for '%s' (%s)", name, type(exc).__name__)
 
         http = _MCPClient(
-            base_url=url,
+            base_url=url, trust_env=trust_env(url),
             headers=headers,
             timeout=_time_limits(timeout),
             verify=shared_ssl_context(),

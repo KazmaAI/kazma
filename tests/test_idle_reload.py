@@ -151,7 +151,7 @@ def test_a_build_without_the_route_is_reloaded_and_says_so(monkeypatch):
     def missing(request, timeout):
         raise guard.urllib.error.HTTPError(request.full_url, 404, "missing", {}, None)
 
-    monkeypatch.setattr(guard.urllib.request, "urlopen", missing)
+    monkeypatch.setattr(guard, "_server_opener", lambda: missing)
     log = _Log()
     assert guard._wait_until_idle("http://127.0.0.1:9090/health/ready", 60, log, poll_s=0) is True
     assert log.events == ["reload.idle_unknown"]
@@ -189,7 +189,7 @@ def test_the_activity_url_is_derived_from_the_health_url(monkeypatch):
         seen.append(getattr(url, "full_url", url))
         return _Resp()
 
-    monkeypatch.setattr(guard.urllib.request, "urlopen", _open)
+    monkeypatch.setattr(guard, "_server_opener", lambda: _open)
     assert guard._activity("http://127.0.0.1:9090/health/ready") == {"active_turns": 0}
     assert seen == ["http://127.0.0.1:9090/health/activity"]
 
@@ -200,7 +200,7 @@ def test_an_activity_timeout_never_authorizes_reload(monkeypatch):
     def slow(request, timeout):
         raise TimeoutError("activity check timed out")
 
-    monkeypatch.setattr(guard.urllib.request, "urlopen", slow)
+    monkeypatch.setattr(guard, "_server_opener", lambda: slow)
     monkeypatch.setattr(guard, "probe", lambda url, timeout: guard.ProbeResult(True, "ready"))
     log = _Log()
     assert not guard._wait_until_idle("http://127.0.0.1/health/ready", 0, log, poll_s=0)
@@ -215,7 +215,7 @@ def test_a_down_server_allows_reload(monkeypatch):
         seen.append(request.full_url)
         raise guard.urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr(guard.urllib.request, "urlopen", down)
+    monkeypatch.setattr(guard, "_server_opener", lambda: down)
     health = "http://127.0.0.1/health/ready"
     assert guard._wait_until_idle(health, 0, _Log())
     assert health in seen

@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from kazma_core.config_store import ConfigStore, ConfigStoreUnavailableError, get_config_store
 from kazma_core.safety.protected_config import is_protected_config_key
 from kazma_core.security.vault import reset_posture_cache
-from kazma_core.settings_restore import backup_text, restore
+from tests._restore_all import backup_text, restore
 from kazma_core.tenant_context import tenant_scope
 from kazma_core.voice import stt, stt_keys
 from kazma_ui.settings import create_settings_router

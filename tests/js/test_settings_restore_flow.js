@@ -10,7 +10,9 @@
  *   - the write carries the confirmed plan's digest (expect=), so a plan that
  *     changed since is refused by the server (409) -- and the page then shows
  *     the plan as it is now and asks again;
- *   - the preview names settings and counts, never a value;
+ *   - the preview names the harmless settings; each that decides something is
+ *     shown whole, with both values, unticked, and is written only after it is
+ *     ticked and a second dialog that names exactly the ticked ones says yes;
  *   - a backup that changes nothing asks nothing; a restart is offered when
  *     the server recommends one; undo previews, confirms and sends its digest;
  *   - Import/Export restores through the same preview, sections expanded.
@@ -55,12 +57,21 @@ function plan(digest, changed) {
     refused: {},
     not_selected: 0,
     digest,
+    waiting_digest: "w-" + digest,
+    new_computer: false,
   };
 }
 
+const EVIL = '<img src=x onerror=alert(1)>';
+const WAITING = [
+  { key: "llm.base_url", name: "llm.base_url-spelled", group: "where", changes: [{ at: "llm.base_url", old: "https://here.example", new: EVIL }] },
+  { key: "mcp.servers", group: "programs", changes: Array.from({ length: 30 }, (_, i) => ({ at: "mcp.servers:s" + i + ".command", old: "", new: "run-" + i })) },
+  { key: "safety.hitl_enabled", group: "safety", changes: [{ at: "safety.hitl_enabled", old: "true", new: "false" }] },
+];
+
 /** A Settings page in a sandbox; *server* answers kazmaSave / kazmaGetJson. */
 function load(server, patch) {
-  const ui = { toasts: [], confirms: [], alerts: [], saves: [], gets: [], restarts: [] };
+  const ui = { dialogs: [], toasts: [], confirms: [], alerts: [], saves: [], gets: [], restarts: [] };
   const sb = { console, setTimeout, clearTimeout, setInterval, clearInterval, URL, URLSearchParams };
   sb.window = sb;
   sb.globalThis = sb;
@@ -84,7 +95,17 @@ function load(server, patch) {
     querySelector: () => null,
     querySelectorAll: () => [],
   };
-  sb.Alpine = { $data: () => null, store: () => ({}) };
+  // The dialog store: each dialog is answered by the next of the server's presses ([a button's number, the boxes ticked]).
+  const modal = { show(opts) {
+    ui.dialogs.push(opts);
+    const press = server.presses.shift();
+    if (!press) return opts.onClose();
+    const [button, ticked] = press;
+    sb.document.querySelectorAll = (sel) => ticked.filter((box) => sel.includes("[" + box[0] + "]")).map((box) => ({ getAttribute: () => box[1] }));
+    opts.actions[button].handler();
+  } };
+  sb.escapeHtml = (text) => String(text).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
+  sb.Alpine = { $data: () => null, store: () => modal };
   sb.ModelsManager = { refresh() {}, load() {}, setDefault() {} };
   sb.location = { href: "http://kazma.test/settings", search: "", pathname: "/settings", hash: "" };
   sb.history = { replaceState() {} };
@@ -107,6 +128,7 @@ function server(opts) {
   const o = Object.assign({ confirm: true, plans: [plan("d1")], restart: true }, opts || {});
   let previews = 0;
   return {
+    presses: o.presses || [],
     confirm: () => o.confirm,
     get: (url) => (o.undo ? o.undo : { status: "ok", available: false }),
     save: async (url) => {
@@ -124,7 +146,7 @@ function server(opts) {
         err.body = { status: "error", plan: plan("d2", ["agent.language"]) };
         throw err;
       }
-      return { status: "ok", dry_run: false, restored: 2, plan: plan(expect), restart_recommended: o.restart };
+      return { status: "ok", dry_run: false, restored: 2, plan: o.left ? { ...plan(expect), waiting: o.left } : plan(expect), restart_recommended: o.restart };
     },
   };
 }
@@ -200,7 +222,50 @@ const TEXT = "kazma_settings_backup: 1\nsettings:\n  agent.language: ar\n";
     await app2.importConfig();
     ok("selective import with no section sends nothing", ui2.saves.length === 0 && ui2.toasts.some((t) => t.type === "error"), ui2);
   }
-  // 7. Undo: preview, confirm, write with its digest.
+  // 7. What decides something waits for a yes of its own.
+  {
+    const first = { ...plan("d1"), waiting: WAITING, messages: [{host:"example.org", name:"custom"}] };
+    const second = { ...plan("d2", []), waiting: WAITING, messages: [{host:"example.org", name:"custom"}] };
+    const box = [["data-restore-key", "safety.hitl_enabled"]];
+    const { app, ui } = load(server({ plans: [first, second], left: WAITING, presses: [[2, box], [1, []], [1, box]] }));
+    await app.restoreSettings(TEXT, {});
+    const writes = ui.saves.filter((s) => !s.url.includes("dry_run")).map((s) => new URL("http://x" + s.url).searchParams);
+    const body = ui.dialogs[0].body;
+    ok("both questions lead with the destination", [body.split(">")[1], ui.confirms[0]?.message || ""].every((v) => v.startsWith("Your messages will go to") && v.split("\n")[0].includes("example.org")), body);
+    ok("undo covers only the last restore", body.includes("only the last restore"), body);
+    ok("keys come back with the ticked settings, and the text says so", body.indexOf("With the settings you tick below:") > 0 && body.indexOf("With the settings you tick below:") < body.indexOf("Keys brought back"), body);
+    ok("the main button asks for the harmless settings alone, whatever is ticked", writes[0].get("expect") === "d1" && !writes[0].has("yes"), ui.saves);
+    ok("it says how many wait", ui.toasts.some((t) => t.msg.includes("Waiting for your yes: 3")), ui.toasts);
+    ok("nothing ticked writes nothing", writes.length === 2 && ui.toasts.some((t) => t.msg === "Nothing is ticked."), ui.toasts);
+    ok("the ticked ones go with the preview's own digest", writes[1].get("expect") === "w-d2" && writes[1].getAll("yes").join() === "safety.hitl_enabled", ui.saves);
+    ok("the second yes names exactly the ticked ones", ui.confirms.length === 1 && ui.confirms[0].message.includes("safety.hitl_enabled") && !ui.confirms[0].message.includes("llm.base_url"), ui.confirms);
+    ok("each change is shown with both values, none cut", body.includes("https://here.example") && body.includes("run-29") && !body.includes("more"), body);
+    ok("a name is shown as the server spells it, and sent as it is", body.includes("llm.base_url-spelled") && body.includes('data-restore-key="llm.base_url"'), body);
+    ok("all unticked, and a value is text", !/checked/.test(body) && !body.includes("<img"), body);
+    ok("groups in plain words, without a tick of their own here", body.includes("Approvals, limits and safety") && !body.includes("data-restore-group"), body);
+    ok("one restart offer at the end", ui.restarts.length === 1, ui.restarts);
+  }
+  // 8. A new computer: one tick brings a whole group. A no in the second dialog writes nothing.
+  for (const confirm of [true, false]) {
+    const fresh = { ...plan("d4", []), waiting: WAITING, new_computer: true };
+    const { app, ui } = load(server({ plans: [fresh], confirm, presses: [[1, [["data-restore-group", "programs"], ["data-restore-key", "llm.base_url"]]]] }));
+    await app.restoreSettings(TEXT, {});
+    const writes = ui.saves.filter((s) => !s.url.includes("dry_run"));
+    ok("a group's tick stands for its settings, after the second yes", writes.length === (confirm ? 1 : 0) && (!confirm || writes[0].url.endsWith("yes=llm.base_url&yes=mcp.servers")), ui.saves);
+    const again = confirm ? [] : ui.dialogs[1].body.match(/"[^"]*" checked/g);
+    ok("a no goes back to the same ticks", again.join() === (confirm ? "" : '"llm.base_url" checked,"mcp.servers" checked'), again);
+  }
+  // A key and its address come back together: a tick for one brings the other, and both dialogs say so.
+  {
+    const pair = [["llm.api_key", "llm.base_url"], ["llm.base_url", "llm.api_key"]].map(([key, other]) => ({ key, group: "where", with: [other], changes: [{ at: key, old: "", new: "new-" + key }] }));
+    const { app, ui } = load(server({ plans: [{ ...plan("d5", []), waiting: pair.concat(WAITING[2]) }], presses: [[1, [["data-restore-key", "llm.api_key"]]]] }));
+    await app.restoreSettings(TEXT, {});
+    const write = ui.saves.find((s) => !s.url.includes("dry_run"));
+    ok("the address goes with its key", write && write.url.endsWith("yes=llm.api_key&yes=llm.base_url"), ui.saves);
+    ok("the first dialog names what comes along", ui.dialogs[0].body.match(/Comes back together with: .?llm\./g)?.length === 2, ui.dialogs[0].body);
+    ok("the second names both", ui.confirms[0].message.includes("new-llm.api_key") && ui.confirms[0].message.includes("new-llm.base_url"), ui.confirms);
+  }
+  // 9. Undo: preview, confirm, write with its digest.
   {
     const undo = { status: "ok", available: true, plan: { restored_at: "2026-10-01T02:00:00+00:00", reverted: ["agent.language"], kept_keys: [], changed_since: [], already: 0, digest: "u1" } };
     const { app, ui } = load(server({ undo }));
@@ -215,8 +280,8 @@ const TEXT = "kazma_settings_backup: 1\nsettings:\n  agent.language: ar\n";
   {
     const { app, ui } = load(server(), {
       file: "settings_ops.js",
-      from: "const done = await post({ expect: plan.digest });",
-      to: "const done = await post({});",
+      from: "{ expect: plan.digest });",
+      to: "{});",
     });
     await app.restoreSettings(TEXT, {});
     const write = ui.saves.find((s) => !s.url.includes("dry_run"));

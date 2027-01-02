@@ -3,8 +3,8 @@
 A scripted turn records a two-step plan. The card shows each step's status
 from the catalog and each title in its own direction. The scripted model
 answers without closing the steps, so the check stops the task and the
-person is told how to continue; its answers, kept as narration, read as
-Markdown. With the runtime switch off, the page has no card. Reached by the
+person is told how to continue; its answer stands once before that and reads
+as Markdown. With the runtime switch off, the page has no card. Reached by the
 sidebar.
 
 A plan whose tool the person declines on its card (live 2026-12-15): the
@@ -271,12 +271,12 @@ def test_the_plan_card_shows_each_step(harness: Harness, lang: str) -> None:
             expect(done).to_contain_text(_SECOND[lang], use_inner_text=True)
             expect(done).to_contain_text(_CONTINUE[lang], use_inner_text=True)
             expect(page.locator(".task-plan-card")).to_have_count(1)
-            # The model's answers, kept as narration beside the stop summary,
-            # read as Markdown: they showed their asterisks (live 2026-12-15).
+            # The model's answer stands once, before the stop summary, and reads
+            # as Markdown: it showed its asterisks (live 2026-12-15).
             expect(done).not_to_contain_text("**", use_inner_text=True)
-            bold = page.locator(".message-assistant").last.locator(".turn-narration strong")
-            expect(bold.first).to_be_attached()
-            expect(bold.first).to_contain_text(_BOLD[lang])
+            bold = done.locator("strong").filter(has_text=_BOLD[lang])
+            expect(bold).to_have_count(1)
+            expect(bold).to_be_visible()
             # Nothing runs under the finished turn.
             stays_absent(page.locator(".task-plan-step[data-status='running']"))
             # The header counts only the tools on screen: the turn's one tool

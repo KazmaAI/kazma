@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from copy import deepcopy
 from typing import Any, Awaitable, Callable
@@ -117,7 +118,8 @@ def _format_approval_paused_note(ledger: TaskLedger) -> str:
     return language_lock.in_their_language(ledger.goal or "", en, ar)
 
 
-def _format_effect_uncertain_question(ledger: TaskLedger, *, tool_name: str = "", effect_id: str = "") -> str:
+def _format_effect_uncertain_question(ledger: TaskLedger, *, tool_name: str = "", effect_id: str = "",
+                                      user_text: str = "") -> str:
     """EN/AR question when a side-effecting call has an unknown outcome (§30 G):
     the step, that it was not run again, how to check what it did (by its
     effect, ``unknown_outcome.check_line``; it gave none, 2026-12), and
@@ -137,7 +139,11 @@ def _format_effect_uncertain_question(ledger: TaskLedger, *, tool_name: str = ""
         prefix = t("task.another_effect", lang, when=_when(at), total=total, position=position) if at else ""
         return prefix + t("task.effect_uncertain", lang, label=label, check=check_line(tool_name, lang))
 
-    return language_lock.in_their_language(ledger.goal or "", asked("en"), asked("ar"))
+    from kazma_core.agent.task_check import _said, message_words
+
+    # A message with no words of its own, such as a file name, leaves the language to the task.
+    words = " ".join(w for w in message_words(user_text).split() if not re.search(r"[.@/\\]\w", w))
+    return _said(user_text if language_lock.language_by_words(words) else ledger.goal, asked)
 
 
 def record_active_seconds(thread_id: str, elapsed_s: float) -> float:

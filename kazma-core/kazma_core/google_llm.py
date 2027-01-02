@@ -40,7 +40,7 @@ import httpx
 from kazma_core.llm_provider import LLMConfig, LLMProvider, provider_text
 from kazma_core.providers import GEMINI_MODELS
 from kazma_core.call_bounds import bound_request
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.http_tls import shared_ssl_context, trust_env
 
 __all__ = ["GeminiAPIError", "GeminiProvider", "GoogleGeminiClient"]
 
@@ -327,7 +327,7 @@ class GeminiProvider(LLMProvider):
 
         if self._http is None or self._http.is_closed:
             self._http = httpx.AsyncClient(
-                base_url=self.config.base_url,
+                base_url=self.config.base_url, trust_env=trust_env(self.config.base_url),
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Content-Type": "application/json",

@@ -236,7 +236,8 @@ def _reachable(host: str, port: int = 443, timeout: float = 5.0) -> bool:
 
 def _answers(url: str) -> bool:
     try:
-        with urllib.request.urlopen(url, timeout=3) as response:  # noqa: S310 -- this machine's own Kazma
+        from kazma_core.security.peer_integrity import open_server
+        with open_server(urllib.request.Request(url), timeout=3) as response:
             return 200 <= response.status < 300
     except (OSError, ValueError):
         return False

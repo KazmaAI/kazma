@@ -53,7 +53,8 @@ def _guard(*args: str, timeout: float = 1200) -> tuple[int, str]:
 def _deep_ok(url: str | None = None) -> bool:
     url = url or _health_deep()
     try:
-        with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310 -- loopback, fixed scheme
+        from kazma_core.security.peer_integrity import open_server
+        with open_server(urllib.request.Request(url), timeout=30) as resp:
             return resp.status == 200
     except (urllib.error.URLError, OSError):
         return False

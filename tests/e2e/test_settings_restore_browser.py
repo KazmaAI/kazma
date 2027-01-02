@@ -23,7 +23,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
-from tests.e2e._waits import eventually  # noqa: E402
+from tests.e2e._waits import at_rest, eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -102,7 +102,7 @@ def test_the_preview_reads_in_arabic(harness: Harness, tmp_path: Path) -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         host = harness.base.split("//", 1)[1].split(":", 1)[0]
-        context = browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US")
+        context = browser.new_context(viewport={"width": 375, "height": 812}, locale="en-US")
         context.add_cookies([{"name": "kazma-lang", "value": "ar", "domain": host, "path": "/"}])
         try:
             pg = context.new_page()
@@ -114,10 +114,29 @@ def test_the_preview_reads_in_arabic(harness: Harness, tmp_path: Path) -> None:
             pg.evaluate(_SAVE, [KEY, 9, "memory"])
             file = tmp_path / "backup.yaml"
             file.write_text(backup, encoding="utf-8")
+            # Exercise the new reply even while the installed server still offers one button.
+            plan = dict(changed=[], keys_to_reenter=[], keys_restored=[], waiting_digest="w",
+                        messages=[dict(host="chat.example", name="demo")],
+                        waiting=[dict(key=KEY, group="safety", changes=[dict(at=KEY, old="9", new="4")])])
+            pg.route("**/system/restore?*", lambda route: route.fulfill(json={"status": "ok", "plan": plan}))
             pg.set_input_files("#settings-restore-file", str(file))
             pg.locator(".modal .confirm-message").wait_for(timeout=15000)
             pg.screenshot(path=str(tmp_path / "restore-preview-ar.png"))
-            _answer(pg, "إلغاء", "الإعدادات التي ستتغير", "لا يُحذف شيء")
+            group = pg.locator(".restore-waiting")
+            group.wait_for(timeout=5000)
+            expect(group).to_contain_text("الموافقات والحدود والأمان")
+            at_rest(pg)
+            assert group.evaluate("(el) => getComputedStyle(el).direction") == "rtl"
+            assert group.evaluate("(el) => { const b = el.closest('.modal-body'); return b.scrollWidth <= b.clientWidth; }")
+            box = group.get_by_role("checkbox", name=KEY)
+            expect(box).not_to_be_checked()
+            pg.wait_for_function("() => !!document.activeElement.closest('.confirmation-layer')", timeout=5000)
+            pg.keyboard.press("Tab")
+            pg.keyboard.press("Space")
+            expect(box).to_be_checked()
+            _answer(pg, "استعادة الإعدادات المحددة", "ستذهب رسائلك إلى", "chat.example", "لا يُحذف شيء")
+            _answer(pg, "إلغاء", "ستذهب رسائلك إلى", "chat.example", KEY)
+            _answer(pg, "إلغاء", "الإعدادات التي ستتغير")
             assert pg.evaluate(_READ, KEY) == 9, "a cancelled preview writes nothing"
         finally:
             context.close()

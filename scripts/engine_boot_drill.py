@@ -400,7 +400,8 @@ def env_value(name):
 
 def get(url, timeout=8):
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        from kazma_core.security.peer_integrity import open_server
+        with open_server(url, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", "replace")

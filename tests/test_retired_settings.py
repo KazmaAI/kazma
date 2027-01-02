@@ -14,7 +14,7 @@ from kazma_core.config_defaults import RETIRED_DEFAULTS
 from kazma_core.config_schema import SwarmConfig
 from kazma_core.config_store import ConfigStore
 from kazma_core.memory import config, health
-from kazma_core.settings_restore import BACKUP_MARKER, backup_text, restore
+from tests._restore_all import BACKUP_MARKER, backup_text, restore
 from kazma_core.settings_validation import shipped_values
 
 OLD = {
