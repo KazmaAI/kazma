@@ -24,6 +24,7 @@ from kazma_core.swarm.bus import (
 from kazma_core.http_tls import shared_ssl_context
 from kazma_gateway.adapters.markup import drawn
 from kazma_gateway.adapters.whole_card import block_end, whole_card
+from kazma_gateway.approval_words import worker_card_words
 
 logger = logging.getLogger(__name__)
 
@@ -330,6 +331,7 @@ class TelegramBusAdapter(BusAdapter):
         """
         if timeout is None:
             timeout = _APPROVAL_TIMEOUT
+        words = worker_card_words(approval, timeout)
         safe_name = _escape_md(approval.worker_name)
         safe_task = _escape_md(approval.task_description[:200])
         # Inside a MarkdownV2 ``` code block only `` ` `` and `` \ `` need
@@ -341,10 +343,10 @@ class TelegramBusAdapter(BusAdapter):
         safe_output = _raw_output.replace("\\", "\\\\").replace("`", "\\`")
 
         text = (
-            "⚠️ *APPROVAL REQUIRED*\n"
+            f"*{_escape_md(words['heading'])}*\n"
             "━━━━━━━━━━━━━━━━━━━━━\n"
-            f"*Worker:* {safe_name}\n"
-            f"*Task:* {safe_task}\n"
+            f"*{_escape_md(words['worker'])}:* {safe_name}\n"
+            f"*{_escape_md(words['task'])}* {safe_task}\n"
         )
         if approval.web_link:
             # A MarkdownV2 link: inside its (...) only ")" and "\" are escaped,
@@ -352,11 +354,11 @@ class TelegramBusAdapter(BusAdapter):
             link = approval.web_link.replace("\\", "\\\\")
             if link.startswith("http"):
                 target = link.replace(")", "\\)")
-                text += f"*Full call:* [open in Kazma]({target})\n"
+                text += f"*{_escape_md(words['call'])}:* [{_escape_md(words['open'])}]({target})\n"
             else:
                 shown = link.replace("`", "\\`")
-                text += f"*Full call:* `{shown}`\n"
-        foot = f"━━━━━━━━━━━━━━━━━━━━━\n\\(times out in {int(timeout)}s; the tool does not run unless approved\\)"
+                text += f"*{_escape_md(words['call'])}:* `{shown}`\n"
+        foot = f"━━━━━━━━━━━━━━━━━━━━━\n\\({_escape_md(words['timeout'])}\\)"
         if safe_output:
             text, foot = f"{text}```\n", f"\n```\n{foot}"
         text = whole_card(text, safe_output, foot, 4096)
@@ -367,11 +369,11 @@ class TelegramBusAdapter(BusAdapter):
         reply_markup = {
             "inline_keyboard": [[
                 {
-                    "text": "👍 Approve",
+                    "text": f"👍 {words['approve_label']}",
                     "callback_data": encode_callback_data(f"swarm_approve_{approval.task_id}"),
                 },
                 {
-                    "text": "👎 Reject",
+                    "text": f"👎 {words['deny_label']}",
                     "callback_data": encode_callback_data(f"swarm_reject_{approval.task_id}"),
                 },
             ]]
@@ -402,7 +404,7 @@ class TelegramBusAdapter(BusAdapter):
             if msg_id:
                 header = _escape_md(shared_approvals.outcome_text(row))
                 body = text.rsplit(chr(10), 1)[0]  # the card without its "times out" line
-                await self._edit_message(msg_id, body.replace("⚠️ *APPROVAL REQUIRED*", f"*{header}*"))
+                await self._edit_message(msg_id, f"*{header}*\n" + body.split("\n", 1)[1])
 
         try:
             return await shared_approvals.await_card(approval.task_id, _edit)

@@ -219,6 +219,45 @@ def test_the_page_routes_preview_then_import(memory, tmp_path, monkeypatch) -> N
     assert bad.status_code == 422 and bad.json()["code"] == "not_an_export"
 
 
+@pytest.mark.asyncio
+async def test_heartbeat_expires_uploads_at_boot_and_next_tick(tmp_path, monkeypatch):
+    import asyncio
+    import os
+    from unittest.mock import AsyncMock
+
+    from kazma_core import background
+    from kazma_core.db import availability
+    from kazma_ui import history_import_api as api
+    from kazma_ui.app import KazmaAppBuilder
+
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    old, running, later = (api._folder() / f"upload-{key}" for key in ("old", "running", "later"))
+    for path in (old, running, later):
+        path.touch()
+        os.utime(path, (1, 1))
+    held = (running, 1, {}, "s", "")
+    monkeypatch.setattr(api, "_UPLOADS", {"running": held, "later": (later, time.time(), {}, "s", "")})
+    monkeypatch.setattr(api, "_JOBS", {})
+    monkeypatch.setattr(api, "_run", lambda *args: None)
+    assert api._claim("s", "running", held)
+    api._job("s").thread.join()
+
+    async def tick(seconds):
+        assert seconds == 60 and not old.exists() and running.exists() and later.exists()
+        api._UPLOADS["later"] = (later, 1, {}, "s", "")
+
+    monkeypatch.setattr(asyncio, "sleep", tick)
+    monkeypatch.setattr(availability, "wait_while_away", AsyncMock(side_effect=[False, True]))
+    monkeypatch.setattr(background, "spawn_background", lambda coro, **kw: coro)
+    monkeypatch.setattr(KazmaAppBuilder, "_heartbeat_started", False, raising=False)
+    monkeypatch.setattr(KazmaAppBuilder, "_heartbeat_task", None, raising=False)
+    builder = KazmaAppBuilder.__new__(KazmaAppBuilder)
+    builder.swarm_manager = None
+    builder._start_background_loops()
+    await builder._heartbeat_task
+    assert not later.exists() and running.exists() and set(api._UPLOADS) == {"running"}
+
+
 def test_the_routes_refuse_on_an_install_with_platform_users(monkeypatch) -> None:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

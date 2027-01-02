@@ -23,6 +23,7 @@ from kazma_core.swarm.bus import (
 )
 from kazma_gateway.adapters.slack_send import sanitize_outbound
 from kazma_gateway.adapters.whole_card import block_end, whole_card
+from kazma_gateway.approval_words import worker_card_words
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
 from kazma_gateway.adapters.markup import drawn
@@ -280,18 +281,19 @@ class SlackBusAdapter(BusAdapter):
         """
         if timeout is None:
             timeout = _APPROVAL_TIMEOUT
+        words = worker_card_words(approval, timeout)
         text = (
-            "⚠️ *APPROVAL REQUIRED*\n"
-            f"*Worker:* {escape_markup(approval.worker_name)}\n"
-            f"*Task:* {escape_markup(approval.task_description[:300])}\n"
+            f"*{escape_markup(words['heading'])}*\n"
+            f"*{escape_markup(words['worker'])}:* {escape_markup(approval.worker_name)}\n"
+            f"*{escape_markup(words['task'])}* {escape_markup(approval.task_description[:300])}\n"
         )
         if approval.web_link:
             # Before the arguments block: the section's cut never reaches it.
             link = approval.web_link
-            text += (f"*Full call:* <{link}|open in Kazma>\n" if link.startswith("http")
-                     else f"*Full call:* `{link}`\n")
+            target = f"<{link}|{escape_markup(words['open'])}>" if link.startswith("http") else f"`{link}`"
+            text += f"*{escape_markup(words['call'])}:* {target}\n"
         call = fence_safe(approval.proposed_output or "")
-        foot = f"\n_(times out in {int(timeout)}s; the tool does not run unless approved)_"
+        foot = f"\n_({escape_markup(words['timeout'])})_"
         if call:
             text, foot = f"{text}```\n", f"\n```\n{foot}"
         text = whole_card(text, call, foot, 2900, sanitize_outbound)
@@ -305,14 +307,14 @@ class SlackBusAdapter(BusAdapter):
                 "elements": [
                     {
                         "type": "button",
-                        "text": {"type": "plain_text", "text": "Approve"},
+                        "text": {"type": "plain_text", "text": words["approve_label"]},
                         "style": "primary",
                         "value": f"swarm_approve_{approval.task_id}",
                         "action_id": f"swarm_approve_{approval.task_id}",
                     },
                     {
                         "type": "button",
-                        "text": {"type": "plain_text", "text": "Reject"},
+                        "text": {"type": "plain_text", "text": words["deny_label"]},
                         "style": "danger",
                         "value": f"swarm_reject_{approval.task_id}",
                         "action_id": f"swarm_reject_{approval.task_id}",

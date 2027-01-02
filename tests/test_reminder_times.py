@@ -1,6 +1,7 @@
 """Keep the reminder's own time separate from the errand and the reported event."""
 from __future__ import annotations
 
+import random
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -212,3 +213,108 @@ def test_a_length_no_date_can_hold():
 ])
 def test_everyday_times_stay_linear(make):
     assert stays_linear(lambda s: rt.resolve_remind(s, request_at=NOW, zone=ZONE), make, 64)
+
+
+START = datetime(2027, 1, 2, 9, tzinfo=ZONE)
+DAYS = [(1, "tomorrow", "غدًا"), (1, "tomorrow", "باجر"), (1, "tomorrow", "بكرة"),
+        (1, "tomorrow", "باچر"), (2, "day after tomorrow", "بعد غد")]
+
+
+@pytest.mark.parametrize("due,en,ar", [
+    ("09:00", "", ""), ("15:30", "3:30 pm", "٣:٣٠ م"), ("15:30", "3:30pm", "٣:٣٠م"),
+    ("15:30", "3:30 in the afternoon", "٣:٣٠ مساءً"), ("15:30", "3:30 pm", "3:30 pm"),
+    ("15:30", "at 3:30 p.m.", "الساعة ۳:۳۰ م"), ("15:30", "15:30", "15:30"),
+    ("15:30", "at 15:30", "الساعة ١٥:٣٠"), ("15:30", "at half past 3pm", "الساعة ٣ ونص العصر"),
+    ("00:30", "at 12:30 am", "الساعة ١٢:٣٠ صباحًا"), ("00:30", "12:30am", "۱۲:۳۰ص"),
+    (None, "at 12:30 at night", "الساعة ١٢:٣٠ بالليل"), ("00:30", "at 12:30 am", "الساعة 12:30 ص"),
+    (None, "at 12 at night", "الساعة ١٢ بالليل"), ("12:00", "at 12 noon", "الساعة ١٢ الظهر"),
+    ("12:30", "12:30 pm", "١٢:٣٠ م"), ("12:00", "at 12pm", "الساعة ١٢ م"),
+    ("00:15", "at 12:15 in the morning", "الساعة ١٢:١٥ في الصباح"),
+    (None, "night at 12", "بالليل الساعة ١٢"), ("03:30", "03:30", "۰۳:۳۰"),
+    (None, "after lunch", "بعد الغداء"), (None, "after the afternoon", "بعد العصر"),
+    (None, "before sunset", "قبل المغرب"), (None, "3:75 pm", "٣:٧٥ م"), (None, "pm", "م"),
+    (None, "3pm or 5pm", "٣ م أو ٥ م"), (None, "before 3pm", "قبل ٣ م"),
+    (None, "1530", "١٥٣٠"), (None, "at 12:30 am pm", "الساعة ١٢:٣٠ ص م"),
+])
+def test_day_and_clock(monkeypatch, due, en, ar):
+    from kazma_core.safety.commitment import authorize, store
+
+    monkeypatch.setattr(authorize, "_operator_zone", lambda: ZONE)
+    monkeypatch.setattr(store, "create_commitment", lambda *a, **kw: "test")
+    for days, en_day, ar_day in DAYS:
+        _check_pair(authorize, days, en_day, ar_day, due, en, ar)
+
+
+def _check_pair(authorize, days, en_day, ar_day, due, en, ar):
+    date = (START + timedelta(days=days)).date().isoformat()
+    expected = datetime.fromisoformat(f"{date}T{due}+03:00") if due else None
+    for day, clock, sentence in [(en_day, en, "remind me {} to call Dana"), (ar_day, ar, "ذكرني {} أتصل بدانة")]:
+        words = f"{day} {clock}".strip()
+        text = sentence.format(words)
+        result = rt.resolve_remind(text, request_at=START, zone=ZONE)
+        assert (result.decision, result.fire_at) == ("allow" if due else "clarify", expected), text
+        for mode in ("balanced", "strict"):
+            def decide(timing, user=text, policy=mode, memory=None):
+                return authorize.authorize_effect("schedule_task", {"timing": timing}, user_text=user,
+                                                  request_at=START, cfg={"mode": policy}, memory_beliefs=memory or [])
+
+            exact = decide(f"{date}T{due or '17:30'}")  # the model's own reading, when Kazma has none
+            assert exact.decision == "allow" and exact.rewritten_args["timing"] == f"{date}T{due or '17:30'}:00+03:00"
+            for d in (decide(""), decide(words), decide(words, "yes")):
+                if due:
+                    assert d.decision == "allow" and datetime.fromisoformat(d.rewritten_args["timing"]) == expected, (text, d)
+                else:
+                    assert d.decision == "deny" and "ask" in d.reason, (text, d)
+            if clock and due:
+                wrong = f"{date}T17:30"
+                assert decide(wrong, memory=[{"predicate": "passport_expires", "object": "2027-04-01"}]).decision == "clarify"
+                assert decide(wrong).decision == ("clarify" if mode == "strict" else "allow")
+            for extra in (" unparsed", " غيرمفهوم"):
+                assert decide(words + extra, "yes").decision == "deny"
+
+
+@pytest.mark.parametrize("text,due", [
+    ("remind me tomorrow to pay 20.00 kd", "09:00"), ("ذكرني باجر أحول 10.00 دينار", "09:00"),
+    ("remind me to pay the 8.50 invoice tomorrow at 4pm", "16:00"),
+    ("ذكرني أشتري 1.50 كيلو باجر الساعة 4 العصر", "16:00"),
+    ("remind me tomorrow at 8.30 to call Dana", "08:30"), ("ذكرني باجر 3.30 العصر أتصل بدانة", "15:30"),
+    ("remind me to pay 20.00 tomorrow at 9am", "09:00"), ("ذكرني أحول 20.00 باجر الساعة 9 الصبح", "09:00"),
+    ("remind me tomorrow around 3pm to call Dana", "15:00"), ("remind me tomorrow around 3 to call Dana", None),
+    ("remind me to call Dana at 5 tomorrow at 9am", None), ("remind me between 9am and 11 tomorrow", None),
+    ("ذكرني بين 3 العصر و 5 باجر", None), ("ذكرني من 9 الصبح إلى 11 باجر", None),
+    ("remind me from 9am - 11 tomorrow", None), ("ذكرني 9 الصبح ولا 11 باجر", None),
+    ("remind me to read chapter 7 tomorrow at 9am", "09:00"), ("remind me on 3/5 tomorrow at 9am", None), ("ذكرني باجر حوالي 3 أتصل بدانة", None),
+    ("remind me tomorrow between 3pm and 5pm to call Dana", None), ("ذكرني باجر بين 3 م و5 م أتصل بدانة", None),
+    ("remind me tomorrow to pay 5 at noon", None), ("remind me tomorrow to pay 10.50 at midnight", None),
+    ("remind me tomorrow at 12 noon to call Dana", "12:00"), ("remind me tomorrow at lunch to call Dana", None),
+    ("remind me to pay for dinner tomorrow at 7pm", "19:00"), ("remind me tomorrow at 12pm for lunch", "12:00"),
+    ("remind me tomorrow at 8 for dinner", None), ("remind me tomorrow evening at 8 for dinner", "20:00"),
+    ("ذكرني أدفع حق الغداء باجر الساعة 1 الظهر", "13:00"), ("ذكرني باجر الساعة 6 المسا حق الغروب", "18:00"),
+])
+def test_an_amount_is_no_clock(text, due):
+    res = rt.resolve_remind(text, request_at=START, zone=ZONE)
+    expected = datetime.fromisoformat(f"2027-01-03T{due}+03:00") if due else None
+    assert (res.decision, res.fire_at) == ("allow" if due else "clarify", expected), text
+
+
+def test_random_clock_is_right_or_asks():
+    rng = random.Random(20270102)
+    for _ in range(500):
+        days, *names = rng.choice(DAYS)
+        hour, minute = rng.randrange(1, 13), rng.randrange(60)
+        pm = rng.randrange(2)
+        period = rng.choice(("pm", "م", "مساءً") if pm else ("am", "ص", "صباحًا"))
+        digits = rng.choice(("0123456789", "٠١٢٣٤٥٦٧٨٩", "۰۱۲۳۴۵۶۷۸۹"))
+        clock = f"{hour}:{minute:02}".translate(str.maketrans("0123456789", digits))
+        words = f"{rng.choice(names)} {rng.choice(('', 'at ', 'الساعة '))}{clock}{rng.choice(('', ' '))}{period}"
+        res = rt.resolve_remind(words, request_at=START, zone=ZONE)
+        expected = START.replace(hour=hour % 12 + 12 * pm, minute=minute) + timedelta(days=days)
+        assert (res.decision, res.fire_at) in (("allow", expected), ("clarify", None)), words
+
+
+def test_daily_clocks_agree_with_one_offs():
+    from kazma_core.cron.timing import parse_recurrence
+
+    for en, ar, expected in [("12:30am", "١٢:٣٠ ص", 0), ("12:30pm", "۱۲:۳۰ م", 12), ("15:30", "١٥:٣٠", 15)]:
+        series = parse_recurrence("every day at " + en)
+        assert (series.hour, series.minute) == rt._clock_in_text("باجر " + ar) == (expected, 30)
